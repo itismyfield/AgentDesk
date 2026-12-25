@@ -99,7 +99,7 @@ pub fn registrations() -> Result<Arc<[RegisteredChannelBinding]>, String> {
 pub struct Files {
     fallback: Arc<[RegisteredChannelBinding]>,
     bindings: Vec<BindingEvent>,
-    metadata: binding_metadata::Snapshot,
+    metadata: Vec<crate::services::tui_prompt_dedupe::binding_events::BindingEvent>,
     pub candidates: Result<Candidates, String>,
     pristine_child: Option<crate::services::tui_o::store::Initialized>,
     seq: u64,
@@ -124,11 +124,7 @@ impl Files {
             let log = ChannelBindingLog::new(channel, shadow);
             let bindings = log.binding_events_since(channel, 0)?;
             let candidates = observe_candidates(channel, provider, core, &fallback, &bindings);
-            let metadata = binding_metadata::collect(channel, provider, &bindings, &candidates)?;
-            let candidates = candidates.and_then(|mut candidates| {
-                metadata.supplement(&mut candidates)?;
-                Ok(candidates)
-            });
+            let metadata = binding_metadata::collect(channel, provider)?;
             let traces = candidates
                 .as_ref()
                 .map(|c| {
@@ -306,7 +302,7 @@ pub struct Snapshot {
     config: Arc<Config>,
     registration: Option<u64>,
     policy_host: PolicyHost,
-    child_session_free: bool,
+    nameless_session_free: bool,
     pub files: Files,
     pub exact: HostedLookup,
     pub canonical: HostedLookup,
@@ -354,7 +350,10 @@ impl Snapshot {
         let channel_text = channel.to_string();
         let key = herdr_bound::canonical_key(shared, provider, &channel_text);
         let canonical = load_hosted_execution_pg(pool, key).await;
-        let child_session_free = files.pristine_child.is_some()
+        let nameless_session_free = files
+            .candidates
+            .as_ref()
+            .is_ok_and(|candidates| candidates.names.is_empty())
             && matches!(canonical, HostedLookup::Missing)
             && core_basis.session_id.is_none()
             && crate::db::o_channel_activation::saved_provider_session(
@@ -455,7 +454,7 @@ impl Snapshot {
             config,
             registration,
             policy_host,
-            child_session_free,
+            nameless_session_free,
             files,
             exact,
             canonical,
@@ -517,8 +516,8 @@ impl Snapshot {
             && Arc::ptr_eq(&self.config, &other.config)
             && self.registration == other.registration
             && self.policy_host == other.policy_host
-            && self.child_session_free == other.child_session_free
-            && (!self.child_session_free || self.core_basis == other.core_basis)
+            && self.nameless_session_free == other.nameless_session_free
+            && (!self.nameless_session_free || self.core_basis == other.core_basis)
             && self.files.same(&other.files)
             && self.exact == other.exact
             && self.canonical == other.canonical
@@ -570,7 +569,7 @@ impl Snapshot {
         }
         let core = shared.core.try_lock().map_err(|_| "core_busy")?;
         let session = core.sessions.get(&self.channel);
-        if check == MemoryCheck::Publication && !self.child_session_free {
+        if check == MemoryCheck::Publication && !self.nameless_session_free {
             if session.and_then(|s| s.channel_name.as_ref()) != self.basis.as_ref() {
                 return Err("core.channel_name");
             }

@@ -88,6 +88,9 @@ async fn thread_worker_dispatch_and_recursion_guard_pg() {
     host.mock.add_thread_kind(requester, parent.get(), 12);
     host.mock.add_thread_kind(thread.get(), parent.get(), 12);
     let due = chrono::Utc::now() + chrono::Duration::minutes(10);
+    let secret = ["ghp", "0123456789abcdefABCDEF0123456789abcd"].join("_");
+    let first_line = format!("환불 {secret} 내역 {}", "가".repeat(60));
+    let prompt = format!("{first_line}\n시험 표식");
     let delegate = async |to: &str, origin: &str, channel: Option<u64>, report: Option<&str>| {
         let broadcast_tx = crate::eventbus::new_broadcast();
         let state = AppState {
@@ -99,7 +102,7 @@ async fn thread_worker_dispatch_and_recursion_guard_pg() {
             cluster_instance_id: None,
         };
         let body = serde_json::from_value(serde_json::json!({
-            "from_agent_id":AGENT, "prompt":"환불 내역\n시험 표식", "delegation":true,
+            "from_agent_id":AGENT, "prompt":prompt, "delegation":true,
             "origin_id":origin, "requester_channel_id":channel.map(|id| id.to_string()),
             "message_kind":"user_decision",
             "report_by":report, "next_check_at":report.map(|_| due.to_rfc3339())
@@ -160,11 +163,12 @@ async fn thread_worker_dispatch_and_recursion_guard_pg() {
     assert_eq!(host.mock.opened_threads.load(Ordering::SeqCst), 1);
     let created = host.mock.thread_creates.lock().unwrap()[0].clone();
     assert_eq!(created["type"], 12);
-    assert!(!created["name"].as_str().unwrap().contains("환불"));
+    let title = format!("위임 · 환불 *** 내역 {}", "가".repeat(30));
+    assert_eq!(created["name"], title);
     let header = format!("↪ {AGENT} → {AGENT} · 사용자 결정");
     assert_eq!(submitted.matches(header.as_str()).count(), 1);
     assert!(
-        submitted.contains(&format!("{header}\n\n> 환불 내역\n> 시험 표식")),
+        submitted.contains(&format!("{header}\n\n> {first_line}\n> 시험 표식")),
         "{submitted}"
     );
     assert!(submitted.contains(&requester.to_string()), "{submitted}");

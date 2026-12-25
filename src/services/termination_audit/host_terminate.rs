@@ -1,5 +1,3 @@
-//! Host-boundary termination warrants. Operator close authority stays distinct from turn stop.
-
 mod contract;
 
 pub use contract::CloseAuthority;
@@ -144,7 +142,6 @@ pub mod herdr_terminate {
         }
     }
 
-    /// Consumes the operator proof; no locator or cancel verdict can replace it.
     pub fn terminate_herdr_once(warrant: OperatorTerminateWarrant<'_>) -> HerdrTerminateResult {
         terminate_herdr(HerdrTermination::Checked(
             warrant.into_proof(),

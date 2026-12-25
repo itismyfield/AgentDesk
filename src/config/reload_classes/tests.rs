@@ -335,7 +335,7 @@ fn retired_dm_agent_is_ignored_without_changing_owner_settings() {
 fn retired_cluster_keys_keep_existing_yaml_parseable() {
     let config: Config = serde_yaml::from_str(
         "server: {}\ncluster:\n  enabled: true\n  role: hub\n  preferred_leader: node-a\n  \
-         execution_slots: 2\n  intake_routing: {enabled: true, capacity_aware: true}\n",
+         execution_slots: 2\n  intake_routing: {enabled: true}\n",
     )
     .unwrap();
     assert!(config.cluster.enabled);
@@ -347,6 +347,29 @@ fn retired_cluster_keys_keep_existing_yaml_parseable() {
             .get("preferred_leader")
             .is_none()
     );
+}
+
+#[test]
+fn intake_routing_rejects_capacity_aware() {
+    let error = serde_yaml::from_str::<Config>(
+        "server: {}\ncluster:\n  intake_routing: {capacity_aware: true}\n",
+    )
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("unknown field `capacity_aware`"),
+        "{error}"
+    );
+}
+
+#[test]
+fn removed_unread_keys_keep_existing_yaml_parseable() {
+    let config: Config = serde_yaml::from_str(
+        "server: {}\nreview_mcp_allowlist: [memento]\nonboarding:\n  provider_options: [codex]\n  \
+         default_provider: codex\nmemory:\n  file: {sam_path: old/sam, ltm_root: kept/ltm}\n",
+    )
+    .unwrap();
+    assert_eq!(config.onboarding.default_provider.as_deref(), Some("codex"));
+    assert_eq!(config.memory.unwrap().file.ltm_root, "kept/ltm");
 }
 
 #[test]
@@ -394,7 +417,6 @@ fn memory_config_types_preserve_yaml_defaults() {
         file.sak_path,
         "memories/shared-agent-knowledge/shared_knowledge.md"
     );
-    assert_eq!(file.sam_path, "memories/shared-agent-memory");
     assert_eq!(file.ltm_root, "memories/long-term");
     assert_eq!(memory.mcp, mcp);
     assert!(mcp.endpoint.is_empty());

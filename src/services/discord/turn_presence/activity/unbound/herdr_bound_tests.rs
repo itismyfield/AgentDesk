@@ -529,6 +529,86 @@ async fn restarted_herdr_legacy_row_holds_only_while_it_may_run_pg() {
     }
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn restarted_nameless_channel_without_a_session_row_reads_no_session_pg() {
+    use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
+    let make = crate::services::discord::make_shared_data_for_tests_with_storage;
+    for (id, thread) in [(71_340_430, false), (71_340_431, true)] {
+        let rig = Rig::new_on(make, id, true, false).await;
+        rig.shared.core.lock().await.sessions.remove(&rig.channel);
+        let parent = if thread { id + 1_000 } else { id };
+        let _hosts = crate::config::session_hosts::force_for_test(
+            Some("test-node"),
+            &[(parent, "test-node")],
+        );
+        let _relation = thread.then(|| force_relation_for_test(id, Relation::Child { parent }));
+        unname(&rig, parent);
+        let _rest = thread_rest(id, parent).await;
+        let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
+        assert_eq!(
+            settle_and_take(&rig, thread).await,
+            ("no_session", true),
+            "thread={thread}"
+        );
+        seed_row(&rig, &rig.name(), Case::Pending).await;
+        assert_eq!(
+            tick(&rig).await.reason,
+            "session_identity_unresolved",
+            "thread={thread}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn restarted_channel_with_only_an_old_hosted_candidate_trace_reads_no_session_pg() {
+    use crate::services::session_backend::{
+        SessionHandle, insert_process_session, remove_process_session,
+    };
+    let make = crate::services::discord::make_shared_data_for_tests_with_storage;
+    for (id, named, host) in [
+        (71_340_440, true, "herdr"),
+        (71_340_441, false, "herdr"),
+        (71_340_442, true, "rex"),
+        (71_340_443, false, "rex"),
+    ] {
+        let rig = Rig::new_on(make, id, true, false).await;
+        if !named {
+            rig.shared.core.lock().await.sessions.remove(&rig.channel);
+            unname(&rig, id);
+        }
+        let old = ProviderKind::Claude.build_tmux_session_name(&format!("before-rename-{id}"));
+        rig.history(&old);
+        let marker = marker_path(&old, "host_kind");
+        std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+        std::fs::write(marker, host).unwrap();
+        let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
+        assert_eq!(
+            settle_and_take(&rig, named).await,
+            ("no_session", true),
+            "named={named} host={host}"
+        );
+        insert_process_session(
+            &old,
+            SessionHandle::TestProcess {
+                pid: 42,
+                alive: Arc::new(true.into()),
+            },
+        );
+        let running = tick(&rig).await;
+        assert!(remove_process_session(&old).is_some());
+        assert_eq!(
+            running.reason, "session_identity_unresolved",
+            "named={named} host={host}"
+        );
+        seed_row(&rig, &old, Case::Pending).await;
+        assert_eq!(
+            tick(&rig).await.reason,
+            "session_identity_unresolved",
+            "named={named} host={host}"
+        );
+    }
+}
+
 /// A thread with only a nameless history, registered only through its parent, stays on Hold
 /// when the parent read fails, and that read was attempted.
 #[tokio::test(flavor = "current_thread")]

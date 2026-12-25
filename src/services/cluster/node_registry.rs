@@ -264,18 +264,36 @@ pub(crate) async fn run_leader_intake_retry_maintenance_once(
     super::attachment_transfer::store::cleanup(pool)
         .await
         .map_err(|e| format!("attachment cleanup: {e}"))?;
-    let Some((max_attempts, retry_authorization_secs)) = retry() else {
-        return Ok(None);
+    let stale_claim_secs =
+        super::intake_routing_config::effective_intake_routing_config().stale_claim_recovery_secs;
+    let recovered =
+        crate::db::intake_outbox::sweep_stale_pre_accept_claims(pool, stale_claim_secs as i64)
+            .await
+            .map_err(|error| format!("recover stale intake claims: {error}"))?;
+    if recovered > 0 {
+        tracing::warn!(
+            recovered,
+            "[cluster] returned stale intake claims to pending"
+        );
+    }
+    let retry = retry();
+    let outcome = match retry {
+        Some((max_attempts, retry_authorization_secs)) => Some(
+            super::pre_accept_sweep::sweep_failed_pre_accept_once(
+                pool,
+                max_attempts,
+                lease_ttl_secs,
+                Some(retry_authorization_secs),
+            )
+            .await
+            .map_err(|error| format!("sweep failed pre-accept intake routes: {error}"))?,
+        ),
+        None => None,
     };
-    super::pre_accept_sweep::sweep_failed_pre_accept_once(
-        pool,
-        max_attempts,
-        lease_ttl_secs,
-        Some(retry_authorization_secs),
-    )
-    .await
-    .map(Some)
-    .map_err(|error| format!("sweep failed pre-accept intake routes: {error}"))
+    super::pre_accept_sweep::notify_exhausted_once(pool, retry)
+        .await
+        .map_err(|error| format!("notify exhausted intake routes: {error}"))?;
+    Ok(outcome)
 }
 
 fn current_intake_retry_config() -> Option<(u32, u64)> {
@@ -313,7 +331,7 @@ fn spawn_heartbeat_loop(
         let mut interval = tokio::time::interval(Duration::from_secs(interval_secs));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         interval.tick().await;
-        let mut last_pressure_log = Instant::now() - crate::db::postgres::BACKPRESSURE_LOG_THROTTLE;
+        let mut last_pressure_log: Option<Instant> = None;
         loop {
             interval.tick().await;
             leader_lease.on_heartbeat(&pool, &instance_id).await;
@@ -347,9 +365,9 @@ fn spawn_heartbeat_loop(
             if leadership.epoch().is_some() {
                 let throttle = crate::db::postgres::BACKPRESSURE_LOG_THROTTLE;
                 if crate::db::postgres::background_should_yield(&pool) {
-                    if last_pressure_log.elapsed() >= throttle {
+                    if last_pressure_log.is_none_or(|at| at.elapsed() >= throttle) {
                         tracing::debug!("[cluster] stale GC yielding under pool pressure");
-                        last_pressure_log = Instant::now();
+                        last_pressure_log = Some(Instant::now());
                     }
                 } else {
                     match run_leader_intake_retry_maintenance_once(

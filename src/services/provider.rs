@@ -4,7 +4,6 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
 pub mod cancel_token_claude_interrupt;
 pub mod cancel_token_cleanup;
-mod cancel_token_codex_owed;
 mod cancel_watchdog;
 pub(crate) mod channel_rules;
 #[cfg(all(test, target_os = "linux"))]
@@ -37,14 +36,6 @@ pub use runtime::{ProviderRuntimeExt, ProviderRuntimeProbe};
 
 pub use crate::domain::session_identity::naming::parse_provider_and_channel_from_tmux_name;
 
-pub fn compact_resumed_provider_turn_prompt(
-    _provider: &ProviderKind,
-    _session_id: Option<&str>,
-    prompt: String,
-) -> String {
-    prompt
-}
-
 pub fn is_readonly_tool_policy(allowed_tools: Option<&[String]>) -> bool {
     let Some(allowed_tools) = allowed_tools.filter(|tools| !tools.is_empty()) else {
         return false;
@@ -56,31 +47,6 @@ pub fn is_readonly_tool_policy(allowed_tools: Option<&[String]>) -> bool {
             "read" | "grep" | "glob"
         )
     })
-}
-
-#[cfg(test)]
-mod prompt_reuse_tests {
-    use super::{ProviderKind, compact_resumed_provider_turn_prompt};
-
-    #[test]
-    fn codex_resume_context_preserves_payload_without_reuse_prologue() {
-        let prompt = compact_resumed_provider_turn_prompt(
-            &ProviderKind::Codex,
-            Some("thread-1"),
-            "[User Request]\nhello".to_string(),
-        );
-
-        assert_eq!(prompt, "[User Request]\nhello");
-        assert!(!prompt.contains("[Provider Session Reuse]"));
-        assert!(!prompt.contains("[Authoritative Instructions]"));
-
-        let fresh = compact_resumed_provider_turn_prompt(
-            &ProviderKind::Codex,
-            None,
-            "[User Request]\nhello".to_string(),
-        );
-        assert_eq!(fresh, "[User Request]\nhello");
-    }
 }
 
 /// Coarse-grained classification of who triggered a cancellation.
@@ -172,8 +138,6 @@ pub struct CancelToken {
     pub(crate) pid_kill_claim: AtomicU8,
     /// Set when a destructive cleanup is admitted: the turn's process must end, not only stop.
     termination_requested: AtomicBool,
-    /// The exact Codex episode record owed delivery checks; unset on every current path.
-    codex_owed: std::sync::OnceLock<std::sync::Arc<cancel_token_codex_owed::Record>>,
 }
 
 impl CancelToken {
@@ -217,7 +181,6 @@ impl CancelToken {
             native_stop: Default::default(),
             pid_kill_claim: AtomicU8::new(0),
             termination_requested: AtomicBool::new(false),
-            codex_owed: std::sync::OnceLock::new(),
         }
     }
 
@@ -391,7 +354,6 @@ impl CancelToken {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         self.set_cancel_source_locked(source);
-        let _record = self.codex_owed_publication();
         self.cancelled.store(true, Ordering::Release);
     }
 
@@ -401,7 +363,6 @@ impl CancelToken {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         self.set_cancel_source_if_absent_locked(source);
-        let _record = self.codex_owed_publication();
         self.cancelled.store(true, Ordering::Release);
     }
 

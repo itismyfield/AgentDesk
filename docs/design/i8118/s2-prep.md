@@ -1,4 +1,5 @@
 <!-- doc-path-refs: removed src/services/discord/router/herdr_consent/admission.rs src/services/discord/turn_presence/activity/unbound/completed_scheduled.rs src/services/scheduled_messages.rs -->
+<!-- doc-path-refs: removed src/services/discord/tui_direct_pending_start.rs -->
 <!-- doc-path-refs: removed src/services/discord/router/herdr_consent/admission.rs -->
 <!-- doc-path-refs: removed src/services/auto_queue/control_routes.rs src/services/auto_queue/runtime.rs src/services/discord/health/managed_reset_port.rs -->
 <!-- doc-path-refs: removed src/services/dispatches/discord_delivery/orchestration.rs src/services/dispatches/discord_delivery/transport.rs -->
@@ -111,7 +112,7 @@ S1a·S1b는 소비자만 바꿨다. **Herdr 부모 아래 스레드의 새 실�
 | E8 | 핵심 | `turn_host.rs:200-252` | `resolve` | 자기 boot → configured. 스레드: `is_live_thread_endpoint`(`:255`) Bound만 configured. 행 오류 → 거절. Herdr 흔적 → `HostedHerdrUnconfigured`(`:239-241`). 그 밖 **Tmux(`:242`)** | Tmux | **A: 판정 지점**(§5) | S2 `Launch`, `Rejudge` |
 | E9 | 핵심 | `turn_host.rs:282,306` | `refusal_before_turn`/`intake_refusal_before_turn` | 부모 정책 Tmux면 통과, 아니면 `for_turn` | Bound 없음 → 통과 | A. 사전 판정은 허가를 소비하지 않는다(개정 3 I6) | S2 `Launch` |
 | E10 | 핵심 | `turn_host.rs:412-466` | `configured_plan` | provider 스위치(`:423`), 로컬 노드(`:431`), admission(`:445`), `o_writer_ready`(`:446`) | 도달 안 함 | A: late 자식 첫 launch 허가(개정 3 §2.1) | S2 `PermitMissing` |
-| E11 | 핵심 | `session_host/host_decision.rs:75,86,105,151,183,200-202` | `host_decision*`/`decide` | 행 + Bound 일치 + tmux probe. **실행 없음 → Tmux(`:200-202`)** | Bound 일치 → Herdr. Pending·불일치 → Hold. 없음 → Tmux | A: `Observed::Nothing`을 `next_host`에 연결(S1b 인계 3) | S1 `Decision`, S2 `SlotReset` |
+| E11 | 핵심 | [조사 당시 host decision L75–L203](https://github.com/itismyfield/AgentDesk/blob/b04ea56650e5397989d33f1be199be21a83c8d0e/src/services/session_host/host_decision.rs#L75-L203) | `host_decision*`/`decide` | 행 + Bound 일치 + tmux probe. **실행 없음 → Tmux([당시 L201–L203](https://github.com/itismyfield/AgentDesk/blob/b04ea56650e5397989d33f1be199be21a83c8d0e/src/services/session_host/host_decision.rs#L201-L203))** | Bound 일치 → Herdr. Pending·불일치 → Hold. 없음 → Tmux | A: `Observed::Nothing`을 `next_host`에 연결(S1b 인계 3) | S1 `Decision`, S2 `SlotReset` |
 | E12 | 핵심 | `discord/host_defer_gate.rs,298,309` | `returning_session_key`/`host_decision_of`/`configured_refusal` | E6/E11 | E11 | B | S1 |
 | E13 | 첫 턴 | `discord/router/message_handler/intake_turn/host_refusal.rs:19` | `admitted_owner_uploads` | `intake_refusal_before_turn` | 통과 | A | S2 `Launch` |
 | E14 | 첫 턴 | `intake_turn.rs` | `handle_text_message` | `for_turn` | **Tmux** | A | S2 `Launch` |
@@ -137,7 +138,7 @@ S1a·S1b는 소비자만 바꿨다. **Herdr 부모 아래 스레드의 새 실�
 | E34 | 복구 서버 선택 | `discord/recovery_engine/consent_endpoint.rs` | `endpoint` | 자기 매핑 우선, 부모 경유 시 현재 실행과 endpoint 일치 필수 | 확인된 Herdr 자식만 부모의 user-default 서버 사용 | C 판정 사용: `parent_policy` + `current_execution_cached`. 부모는 서버 선택에만 사용 | 모델 밖 |
 | E35 | intake | `discord/router/intake_dispatch.rs:203–220,278–301,310–359` | `admission_waits_for_custody` / `finish_deferred` | 보류 또는 owner 인수 판정이 `Ok(false)`가 아니면 대기 | 보관 성공 뒤 checkpoint 전진 | C 판정 사용: 자기 boot 대신 custody 결과. 오류·owner Pending·WriterBlocked에서는 미전진 | 모델 밖 |
 | E36 | busy 주입 | `discord/router/intake_gate/busy_inject.rs:87–110` | `covers` / `queued_head_covers` | 자기·부모 중 하나라도 Herdr 설정이면 legacy live 제안 제외 | 기존 tmux라도 owner·큐 경로는 유지 | C 남김 근거: 즉시 제안만 보수적으로 제외. `next_is_herdr`는 busy 표시 지연 판단 | 모델 밖 |
-| E37 | busy 주입 | `busy_inject.rs:103-109`(호출 `intake_turn.rs:1123`) | `defer_owned_busy_view` | `!next_is_herdr` | 미판정 → tmux 쪽 | D | S1 `SyncRead` |
+| E37 | busy 주입 | `busy_inject.rs:103-109`(호출 `intake_turn.rs`) | `defer_owned_busy_view` | `!next_is_herdr` | 미판정 → tmux 쪽 | D | S1 `SyncRead` |
 | E38 | busy 재시도 | `discord/router/message_handler/busy_retry.rs (T3 이전 251행),269` → `busy_inject.rs:95` | `queued_head_covers` | 판정 없음 | — | E | — |
 | E39 | 세션 생성 | `discord/session_runtime.rs:415-418` | `bootstrap_thread_session` | 스레드 자신의 boot | None → tmux 쪽 세션·worktree 준비 | A? 새 Herdr 자식의 worktree·행 준비(Q14) | S2 입구 |
 | E40 | 관계 기록 | `discord/router/intake_gate.rs:230,239-246`; `session_runtime.rs:426`; `intake_turn/adk_thread.rs`; `src/server/routes/discord.rs:125`; `discord/recovery_engine/manual_rebind/mod.rs:298`; `tui_o/cutover/claude_thread.rs`의 `record_restored` → `tui_o/cutover.rs:166,175` | `record_thread_child(_by_id)` | 부모가 O 선택 TUI 채널이어야 Child | E1·E8·E11의 Child 판정 원천 | B/Q14 | S2 입구 |
@@ -333,7 +334,7 @@ E34 외의 현재 실행 직접 소비자는 `discord/tui_prompt_relay/synthetic
   - 슬롯 리셋은 Bound 자식을 건너뛴다(`auto_queue/runtime.rs:498-507`).
   - 이대로 활성화하면 idle Herdr 자식 pane이 남고 슬롯 회전이 영구히 멈춘다(`S2NaiveAll` `EventuallyReleased`·`SlotRotates`).
   - idle 해제를 S2에서 할지, #7583 후속으로 넘기고 S2는 슬롯 리셋 경로만 열지 정해야 한다.
-- **Q7.** `host_decision.rs:200-202`의 `Observed::Nothing → Tmux`를 `next_host`에 연결할 때, 실행 없는 Herdr 부모 스레드에서 /restart·reset·locator(E51·E52·E66)가 어떻게 답하는가?
+- **Q7.** [조사 당시 host decision L201–L203](https://github.com/itismyfield/AgentDesk/blob/b04ea56650e5397989d33f1be199be21a83c8d0e/src/services/session_host/host_decision.rs#L201-L203)의 `Observed::Nothing → Tmux`를 `next_host`에 연결할 때, 실행 없는 Herdr 부모 스레드에서 /restart·reset·locator(E51·E52·E66)가 어떻게 답하는가?
 - **Q8. 자기 boot만 읽는 [C] 행 13곳**(E20·E32·E34·E35·E36·E47·E56·E59·E60·E74·E84·E87, E73은 Q5). 이 중 Claude Herdr 자식에서 S2가 바꿀 것과 근거를 적고 남길 것을 나눠야 한다. 특히 다음 둘이다.
   - E36 `covers`: 부모가 Herdr이면 실제가 tmux여도 false다.
   - E74 server_replaced: 자식에게는 demand·hold가 없다.

@@ -2,8 +2,8 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use super::exclusion_reason::{ExclusionReason, STALE_BACKLOG, TOOL_CALL_CARD};
-use super::{LedgerState, LocalRetryMark, PieceOutcome, latest_fingerprint};
+use super::exclusion_reason::{ExclusionReason, IMAGE_ATTEMPTED, STALE_BACKLOG, TOOL_CALL_CARD};
+use super::{LedgerState, PieceOutcome, latest_fingerprint};
 use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKeyRef, UnitKind};
 use crate::services::tui_o::size_estimate::map_bytes;
 
@@ -93,6 +93,23 @@ impl Exclusions {
 }
 
 impl LedgerState {
+    pub(super) fn index_original(&mut self, serial: u64, key: &UnitKey, index: u32, queued: bool) {
+        let previous = self.latest_piece(key, index).map(|(previous, piece)| {
+            (
+                previous,
+                matches!(piece.outcome, Some(PieceOutcome::Rejected(_))),
+            )
+        });
+        let resumes = match previous {
+            None => Some(None),
+            Some((previous, true)) => Some(self.approval(previous).map(|_| previous)),
+            Some((previous, false)) => self.unsent_originals.remove(&previous),
+        };
+        if queued && let Some(resumes) = resumes {
+            self.unsent_originals.insert(serial, resumes);
+        }
+    }
+
     pub(super) fn index_prepared(&mut self, serial: u64, key: &UnitKey, index: u32) {
         self.latest_probe
             .insert(latest_fingerprint(key, index), serial);
@@ -144,8 +161,12 @@ impl LedgerState {
             notices.covered = notices.covered.max(count);
         }
         if let Some(piece) = self.pieces.get(&serial)
-            && piece.outcome == Some(PieceOutcome::NotFound)
-            && piece.local_retry == Some(LocalRetryMark::Budget)
+            && piece.outcome != Some(PieceOutcome::NotSent)
+        {
+            self.unsent_originals.remove(&serial);
+        }
+        if let Some(piece) = self.pieces.get(&serial)
+            && piece.next_send(serial).is_some()
             && self
                 .latest_piece(&piece.unit_key, piece.piece_index)
                 .is_some_and(|(latest, _)| latest == serial)
@@ -158,12 +179,20 @@ impl LedgerState {
     }
 
     pub(super) fn record_exclusion(&mut self, key: UnitKey, reason: ExclusionReason) {
-        self.budget_roots.retain(|serial| {
+        let other_unit = |serial: &u64| {
             self.pieces
                 .get(serial)
                 .is_some_and(|piece| piece.unit_key != key)
-        });
+        };
+        self.budget_roots.retain(other_unit);
+        if reason.as_str() != IMAGE_ATTEMPTED {
+            self.unsent_originals.retain(|serial, _| other_unit(serial));
+        }
         self.excluded.record(key, reason);
+    }
+
+    pub(in crate::services::tui_o) fn settled_exclusion(&self, key: &UnitKey, index: u32) -> bool {
+        self.excluded(key).is_some() && self.unsent_original(key, index).is_none()
     }
 
     /// Native tools whose recorded disposition must survive a runtime switch change.
@@ -195,11 +224,17 @@ impl LedgerState {
 
     pub(crate) fn started_bodies(&self, wanted: impl Fn(&str) -> bool) -> HashSet<UnitKey> {
         self.latest
-            .keys()
-            .filter(|(key, index)| {
-                *index == 0 && key.kind == UnitKind::Body && wanted(&key.native_key)
+            .iter()
+            .filter(|((key, index), serial)| {
+                *index == 0
+                    && key.kind == UnitKind::Body
+                    && (wanted(&key.native_key)
+                        || self
+                            .pieces
+                            .get(*serial)
+                            .is_some_and(|piece| piece.has_thinking_label()))
             })
-            .map(|(key, _)| key.clone())
+            .map(|((key, _), _)| key.clone())
             .collect()
     }
 

@@ -205,7 +205,6 @@ pub fn current_transcript_pin(
     logical: &str,
     channel: u64,
     nonce: &str,
-    verified_codex: impl FnOnce(&BindingContext) -> Option<SourceId>,
 ) -> Option<(BindingContext, SourceId)> {
     use crate::services::tui_prompt_dedupe::binding_events;
     let context = execution_context(provider, nonce).ok()?;
@@ -232,9 +231,6 @@ pub fn current_transcript_pin(
                 return None;
             }
             pin
-        }
-        "codex" if context.source_policy.as_deref() == Some("verified") => {
-            verified_codex(&context)?
         }
         "codex"
             if matches!(

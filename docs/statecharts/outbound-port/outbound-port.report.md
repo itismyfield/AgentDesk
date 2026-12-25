@@ -92,7 +92,7 @@ correlation ID, semantic event ID로 구분한 한 작업을 대표한다.
 | NoReserveNonce | domain / enforced / 없음 / 예약 생략 / 0 | NoPostWithoutReservation |
 
 `EveryRequestSettles`는 모든 cfg에서 성립한다.
-NoNonce 두 cfg는 현재 코드의 알려진 한계다. 메모리 deduper는 재시작·재시도를 넘지 못하고, 그 경로의 중복 방지는 durable outbox와 nonce가 맡는다.
+NoNonce 두 cfg는 현재 코드의 알려진 한계다. 메모리 deduper는 재시작·재시도를 넘지 못하고, durable outbox도 게시 뒤 정산 전에 죽거나 응답을 잃으면 같은 안내를 한 번 더 보낼 수 있다. 기본 설정의 outbox 안내에는 nonce가 없다. nonce는 루틴 실패 알림·루틴 입력, headless 이미지 전달, 그리고 `AGENTDESK_HEADLESS_DISCORD_NONCE`를 켠 headless 전달에만 붙는다.
 LossyKey는 Serenity ID → 값 ID 변환이 thread parent를 버리면 다른 intent가 남의 receipt를 받는다는 것을 보인다. 변환은 단사여야 한다.
 
 ## 모델 밖

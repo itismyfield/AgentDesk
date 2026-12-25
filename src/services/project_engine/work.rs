@@ -3,7 +3,8 @@ use serde_json::{Map, Value, json};
 use crate::db::projects::items::Item;
 use crate::db::projects::runs::Open;
 use crate::domain::pipeline::{
-    Artifact, BUDGET_STAGE, Case, Criteria, Kind, Outcome, OutputKind, Part, Run, Stage, Work,
+    Artifact, BUDGET_STAGE, Case, Criteria, Executor, Kind, Outcome, OutputKind, Part, Run, Stage,
+    Work,
 };
 
 const TITLE_CHARS: usize = 100;
@@ -89,6 +90,19 @@ pub(super) fn reasons(case: &Case, run: &Run) -> Vec<String> {
         .iter()
         .flat_map(|by| by["reasons"].as_array().into_iter().flatten());
     listed.extend(given.filter_map(Value::as_str).map(str::to_owned));
+    if run.kind == Kind::Work && run.executor == Executor::Decision {
+        for (stage, runs) in case.taken_as_best(&run.input) {
+            for made in runs {
+                let failures = made.failures.iter().flatten();
+                let why: Vec<_> = failures
+                    .flat_map(|by| &by.reasons)
+                    .map(|by| &**by)
+                    .collect();
+                let place = case.place(made);
+                listed.push(format!("{} {place}: {}", stage.name, why.join("; ")));
+            }
+        }
+    }
     listed
 }
 
@@ -258,6 +272,9 @@ pub fn brief(open: &Open, run: &Run, api: &str) -> Value {
          "options": [{"key": "a", "label": "첫째", "detail": "첫째를 고르면 일어나는 일"},
             {"key": "b", "label": "둘째", "detail": "둘째를 고르면 일어나는 일"}]},
     ]);
+    brief["submit_risk_tier"] = json!(
+        "분류된 작업이면 결과 JSON 최상위에 risk_tier를 risk-low나 risk-mid로 적고, 미분류면 뺍니다."
+    );
     if run.kind == Kind::Triage {
         let watched = case
             .runs
@@ -269,6 +286,8 @@ pub fn brief(open: &Open, run: &Run, api: &str) -> Value {
                 "exception": by.evidence["exception"], "reserved_at": by.reserved_at})
         });
         brief["history"] = history.collect();
+    }
+    if run.kind == Kind::Triage || run.executor == Executor::Decision {
         brief["why"] = json!(reasons(case, run));
     }
     brief

@@ -95,6 +95,14 @@ impl ClearProgress {
         self.removed.as_ref().map(|targets| &targets.originals)
     }
 
+    pub fn discarded_waiting(&self) -> Option<BTreeSet<u64>> {
+        let discarded = self.discarded()?;
+        Some(match &self.fence.queue {
+            Some(queue) => queue.waiting(),
+            None => discarded.clone(),
+        })
+    }
+
     pub fn host_result(&self) -> Option<&ClearHostResult> {
         self.host.as_ref()
     }

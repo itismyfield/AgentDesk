@@ -318,6 +318,70 @@ async fn ready_writer_keeps_first_input_until_worker_placement_ready_pg() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn input_placed_off_the_gateway_waits_and_runs_once_when_it_returns_pg() {
+    scenario(
+        "boot_input_gateway_tests::input_placed_off_the_gateway_waits_and_runs_once_when_it_returns_pg",
+        73_369_581,
+        "mac-a",
+        |f| {
+            Box::pin(async move {
+                prepare_gateway(f).await;
+                let _env = super::enforce_intake_routing_on("mac-a");
+                let pool = f.shared.pg_pool.as_ref().unwrap();
+                let channel = f.channel.to_string();
+                let settled = sqlx::query(
+                    "UPDATE intake_outbox SET status='done', completed_at=NOW()
+                     WHERE channel_id=$1 AND routing_state='admitted'",
+                )
+                .bind(&channel).execute(pool).await.unwrap();
+                assert_eq!(settled.rows_affected(), 1);
+                sqlx::query(
+                    "INSERT INTO worker_nodes (instance_id, status, role, effective_role,
+                     labels, capabilities, last_heartbeat_at, started_at, updated_at)
+                     VALUES ('mac-b', 'online', 'worker', 'worker', '[]', $1, NOW(), NOW(), NOW())",
+                )
+                .bind(json!({"intake_worker": {"enabled": true, "providers": ["claude"],
+                    "features": ["preserve_on_cancel_v1"]}}))
+                .execute(pool).await.unwrap();
+                sqlx::query(
+                    "INSERT INTO sessions (session_key, provider, channel_id, instance_id, status, last_heartbeat)
+                     VALUES ('claude:mac-b:restart', 'claude', $1, 'mac-b', 'idle', NOW())",
+                )
+                .bind(&channel).execute(pool).await.unwrap();
+                f.release.add_permits(1);
+                crate::test_support::wait::poll_within(
+                    async || {
+                        host::channel_accepts(f.channel)
+                            .then_some(())
+                            .ok_or_else(|| "writer still starting".into())
+                    },
+                    Duration::from_secs(5),
+                    "the gateway writer is ready while placement points elsewhere",
+                )
+                .await
+                .unwrap();
+
+                let event = gateway_message(f);
+                deliver_gateway(f, &event).await;
+                let posts = f.gateway_posts.written_texts();
+                assert!(
+                    posts.iter().all(|text| !text.starts_with("⛔") && !text.contains("다시 보내")),
+                    "a brief node mismatch must not ask for a resend: {posts:?}"
+                );
+                assert_one_custody(f);
+
+                sqlx::query("DELETE FROM sessions WHERE session_key='claude:mac-b:restart'")
+                    .execute(pool).await.unwrap();
+                release_and_assert_one_effect(f).await;
+                deliver_gateway(f, &event).await;
+                assert_eq!(f.effects.load(Ordering::SeqCst), 1);
+            })
+        },
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn deferred_writer_needs_local_custody_at_commit_pg() {
     const CASE: &str = "boot_input_gateway_tests::deferred_writer_needs_local_custody_at_commit_pg";
     if !cutover::test_override::isolated_binding_case(&format!(
@@ -1292,6 +1356,11 @@ async fn ready_v2_writer_retries_locked_channel_home_with_custody_pg() {
                 use crate::services::discord::{queue_io::input_owner::ingress, runtime_store};
                 use crate::test_support::wait::poll_within;
 
+                let notice_after = Duration::from_secs(16);
+                router::boot_probe::set_custody_notice_after(
+                    serenity::ChannelId::new(f.channel),
+                    notice_after,
+                );
                 prepare_gateway(f).await;
                 // A definite rejection, followed by an unknown outcome with empty history.
                 f.discord.custody_rejections.lock().unwrap().extend([403, 503]);
@@ -1409,7 +1478,7 @@ async fn ready_v2_writer_retries_locked_channel_home_with_custody_pg() {
                             .then_some(())
                             .ok_or_else(|| "waiting for the custody notice".into())
                     },
-                    Duration::from_secs(40),
+                    notice_after + Duration::from_secs(10),
                     "one notice despite a ready writer and a healthy SQL ping",
                 )
                 .await
@@ -1461,6 +1530,8 @@ async fn ready_v2_writer_retries_locked_channel_home_with_custody_pg() {
                     &restored,
                     restart_root.path(),
                 );
+                let restarted_notice_after = Duration::from_secs(4);
+                router::boot_probe::set_custody_notice_after(channel, restarted_notice_after);
                 assert_eq!(restored.token_hash, f.shared.token_hash);
                 *restored.settings.write().await = f.shared.settings.read().await.clone();
                 crate::services::discord::host_defer_gate::tests::map_channel(
@@ -1521,12 +1592,13 @@ async fn ready_v2_writer_retries_locked_channel_home_with_custody_pg() {
                     || {
                         let retried = attempts() >= resumed + 2;
                         async move {
-                            (retried && restarted.elapsed() >= Duration::from_secs(32))
+                            (retried
+ && restarted.elapsed() >= restarted_notice_after + Duration::from_secs(2))
                                 .then_some(())
                                 .ok_or_else(|| "waiting past the restarted notice deadline".into())
                         }
                     },
-                    Duration::from_secs(37),
+                    restarted_notice_after + Duration::from_secs(7),
                     "keep retrying past a fresh notice deadline",
                 )
                 .await

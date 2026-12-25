@@ -145,17 +145,6 @@ fn contains(spans: &[Range<u64>], range: &Range<u64>) -> bool {
     range.start < range.end && spans.get(at).is_some_and(|span| span.start <= range.start)
 }
 
-fn allowed(
-    provider: ShadowProvider,
-    channel: u64,
-    source: &SourceId,
-    suspension: &Suspension,
-) -> bool {
-    !suspension.contains(source)
-        && (provider != ShadowProvider::Codex
-            || crate::services::tui_prompt_dedupe::codex_verified_o_source_allowed(channel, source))
-}
-
 impl BootBacklog {
     pub(super) fn new(
         store: &ChannelStore,
@@ -165,45 +154,41 @@ impl BootBacklog {
     ) -> Self {
         let mut scan = HashMap::new();
         let channel = store.init().channel;
-        if provider != ShadowProvider::Antigravity {
-            let mut sources: HashSet<_> = store
-                .cursors()
-                .map(|cursor| cursor.source.clone())
-                .collect();
-            if let Ok(checkpoint) = store.binding_checkpoint() {
-                let floor = store.init().binding_floor(checkpoint).unwrap_or(0);
-                if *bindings.subscribe(channel).borrow() > floor
-                    && let Ok(events) = bindings.binding_events_since(channel, floor)
-                {
-                    sources.extend(
-                        events
-                            .iter()
-                            .filter(|event| {
-                                event.channel_id == channel && event.provider == provider
-                            })
-                            .filter_map(bound_source)
-                            .cloned(),
-                    );
-                }
-            }
-            for source in sources {
-                if !allowed(provider, channel, &source, suspension) {
-                    continue;
-                }
-                let cursor = store.cursor(&source);
-                let native = (!cursor.is_some_and(|cursor| cursor.retired)
-                    && std::fs::metadata(&source.path).is_ok_and(|meta| meta.is_file()))
-                .then(|| Fingerprint::path(&source).ok())
-                .flatten();
-                scan.insert(
-                    source,
-                    BacklogScan {
-                        native,
-                        spool_through: cursor.map_or(0, |cursor| cursor.captured_through),
-                        ..BacklogScan::default()
-                    },
+        let mut sources: HashSet<_> = store
+            .cursors()
+            .map(|cursor| cursor.source.clone())
+            .collect();
+        if let Ok(checkpoint) = store.binding_checkpoint() {
+            let floor = store.init().binding_floor(checkpoint).unwrap_or(0);
+            if *bindings.subscribe(channel).borrow() > floor
+                && let Ok(events) = bindings.binding_events_since(channel, floor)
+            {
+                sources.extend(
+                    events
+                        .iter()
+                        .filter(|event| event.channel_id == channel && event.provider == provider)
+                        .filter_map(bound_source)
+                        .cloned(),
                 );
             }
+        }
+        for source in sources {
+            if suspension.contains(&source) {
+                continue;
+            }
+            let cursor = store.cursor(&source);
+            let native = (!cursor.is_some_and(|cursor| cursor.retired)
+                && std::fs::metadata(&source.path).is_ok_and(|meta| meta.is_file()))
+            .then(|| Fingerprint::path(&source).ok())
+            .flatten();
+            scan.insert(
+                source,
+                BacklogScan {
+                    native,
+                    spool_through: cursor.map_or(0, |cursor| cursor.captured_through),
+                    ..BacklogScan::default()
+                },
+            );
         }
         Self { provider, scan }
     }
@@ -245,13 +230,12 @@ impl BootBacklog {
             closed_through: HashMap::new(),
             progress: Default::default(),
         };
-        let channel = store.init().channel;
         let mut answers = HashSet::new();
         for (source, mut scan) in self.scan {
             let Some(cursor) = store.cursor(&source) else {
                 continue;
             };
-            if !allowed(self.provider, channel, &source, &result.suspension) {
+            if result.suspension.contains(&source) {
                 continue;
             }
             let at = cursor.captured_through;

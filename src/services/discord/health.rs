@@ -301,7 +301,6 @@ fn agy_gateway_restarting(shared: &SharedData) -> bool {
 
 impl HealthRegistry {
     pub fn new() -> Self {
-        runtime_registry::install_owner_actor();
         // A live registry implies the observer hook, so every registry install path publishes.
         super::tui_prompt_relay::install_observer_publication();
         Self {
@@ -507,6 +506,34 @@ impl HealthRegistry {
         provider: &ProviderKind,
     ) -> Vec<Arc<SharedData>> {
         consumer_ports::provider_runtimes_named(&self.providers, provider).await
+    }
+
+    pub async fn live_turns(
+        &self,
+        provider: &ProviderKind,
+        channel: u64,
+        after: Option<u64>,
+    ) -> (
+        Vec<adk_runtime::services::transcript_view::LiveTranscriptView>,
+        Option<String>,
+    ) {
+        #[cfg(unix)]
+        {
+            use crate::services::discord::turn_finalizer::live_turn;
+            let (mut turns, mut unreadable) = (Vec::new(), None);
+            for shared in self.all_shared_for_provider(provider).await {
+                match live_turn::read(&shared, channel, after).await {
+                    Ok(live) => turns.extend(live),
+                    Err(detail) => unreadable = Some(detail),
+                }
+            }
+            (turns, unreadable)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (provider, channel, after);
+            (Vec::new(), None)
+        }
     }
 
     /// Bot token hashes of the runtimes registered under `provider`, sorted and deduplicated.

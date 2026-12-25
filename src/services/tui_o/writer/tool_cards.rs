@@ -42,6 +42,7 @@ pub(super) struct ToolCardRun {
     recorded: HashMap<UnitKey, bool>,
     unpublished: HashMap<UnitKey, (String, Vec<String>)>,
     repl_calls: ReplCalls,
+    scripts: Scripts,
     pub(super) closed: Vec<Vec<Row>>,
     pub(super) edits: Edits,
 }
@@ -59,6 +60,7 @@ impl ToolCardRun {
             recorded: HashMap::new(),
             unpublished: HashMap::new(),
             repl_calls: ReplCalls::default(),
+            scripts: Scripts::default(),
             closed: Vec::new(),
             edits: Edits::default(),
         }
@@ -112,6 +114,15 @@ impl ToolCardRun {
             .and_then(Value::as_str)
             .and_then(|stamp| DateTime::parse_from_rfc3339(stamp).ok())
             .map(|at| at.to_utc());
+        if self.scripts.start_turn(value) {
+            self.edits.forget_settled();
+        }
+        if let Some(id) = self.scripts.observe(value, self.observed_at) {
+            if let Some(row) = self.rows.iter_mut().find(|row| row.meta.id == id) {
+                row.status = '✗';
+            }
+            self.edits.fail_settled(&id);
+        }
         if self
             .first_at
             .zip(self.observed_at)
@@ -121,6 +132,12 @@ impl ToolCardRun {
         } else {
             Vec::new()
         }
+    }
+
+    pub(super) fn script_failed(&self, value: &Value) -> Option<bool> {
+        let id = value.pointer("/payload/call_id")?.as_str()?;
+        let script = self.scripts.calls.iter().find(|script| script.id == id)?;
+        script.failed.then_some(true)
     }
 
     pub(super) fn tools(&self, provider: ShadowProvider, value: &Value) -> Vec<ToolMeta> {
@@ -133,7 +150,6 @@ impl ToolCardRun {
                 .filter(|block| block["type"] == "tool_use")
                 .collect(),
             ShadowProvider::Codex => value.get("payload").into_iter().collect(),
-            ShadowProvider::Antigravity => Vec::new(),
         };
         blocks
             .into_iter()
@@ -171,7 +187,7 @@ impl ToolCardRun {
                     skill,
                     detail,
                     claude_poll: claude && name == "Poll",
-                    repl_parent: self.repl_calls.parents.get(id).cloned(),
+                    repl_parent: self.repl_calls.parent(id),
                 }
             })
             .collect()
@@ -290,7 +306,80 @@ impl ToolCardRun {
 }
 
 #[derive(Default)]
-struct ReplCalls {
+struct Scripts {
+    turn: Option<String>,
+    calls: Vec<Script>,
+}
+
+struct Script {
+    id: String,
+    ended: Option<DateTime<Utc>>,
+    failed: bool,
+}
+
+impl Scripts {
+    fn start_turn(&mut self, value: &Value) -> bool {
+        let payload = &value["payload"];
+        let turn = payload["turn_id"].as_str();
+        let started = payload["type"] == "task_started" && turn != self.turn.as_deref();
+        if started {
+            self.turn = turn.map(Into::into);
+            self.calls.clear();
+        }
+        started
+    }
+
+    fn observe(&mut self, value: &Value, at: Option<DateTime<Utc>>) -> Option<String> {
+        let payload = &value["payload"];
+        let id = payload["call_id"].as_str();
+        let known = self
+            .calls
+            .iter_mut()
+            .find(|script| Some(script.id.as_str()) == id);
+        match (payload["type"].as_str()?, known) {
+            ("custom_tool_call", None) if payload["name"] == "exec" => self.calls.push(Script {
+                id: id?.into(),
+                ended: None,
+                failed: false,
+            }),
+            ("custom_tool_call_output", Some(script)) => {
+                script.ended.get_or_insert(at.unwrap_or_default());
+            }
+            ("item_completed", _) => return self.command_failed(payload),
+            _ => {}
+        }
+        None
+    }
+
+    fn command_failed(&mut self, payload: &Value) -> Option<String> {
+        let item = &payload["item"];
+        if item["type"] != "CommandExecution"
+            || !item["id"].as_str()?.starts_with("exec-")
+            || item["exit_code"].as_i64()? == 0
+            || payload["turn_id"].as_str() != self.turn.as_deref()
+        {
+            return None;
+        }
+        let started = payload["started_at_ms"]
+            .as_i64()
+            .and_then(DateTime::from_timestamp_millis);
+        let owner = self
+            .calls
+            .iter()
+            .position(|script| {
+                script
+                    .ended
+                    .is_none_or(|ended| started.is_some_and(|at| at <= ended))
+            })
+            .or(self.calls.len().checked_sub(1))?;
+        let script = &mut self.calls[owner];
+        script.failed = true;
+        script.ended.map(|_| script.id.clone())
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct ReplCalls {
     seen: HashSet<(String, u64)>,
     pending: Vec<(String, String)>,
     overlapped: bool,
@@ -298,7 +387,11 @@ struct ReplCalls {
 }
 
 impl ReplCalls {
-    fn observe(&mut self, value: &Value) {
+    pub fn parent(&self, id: &str) -> Option<String> {
+        self.parents.get(id).cloned()
+    }
+
+    pub fn observe(&mut self, value: &Value) {
         self.parents.clear();
         if value["type"] == "data-flow-records" {
             let live = value["snapshot"] != true;
@@ -351,30 +444,47 @@ fn piece(unit_key: UnitKey, payload: String, tool_card_members: Vec<String>) -> 
     })
 }
 
-#[cfg(unix)]
 pub fn render_activity_tool(name: &str, input: &str, cwd: Option<&str>, status: char) -> String {
-    let summary = safe_tool_summary(name, input, cwd);
-    let (skill, detail) = tool_card_extras(name, input, summary.as_deref());
-    let meta = ToolMeta {
-        id: String::new(),
-        label: tool_class(name),
-        summary,
-        repl_summary: None,
-        skill,
-        detail,
-        claude_poll: false,
-        repl_parent: None,
-    };
-    render_payload(
-        std::iter::once(Line {
-            meta: &meta,
-            status,
-        }),
-        false,
-    )
+    let mut tools = ActivityTools::default();
+    tools.push(name, input, cwd, status);
+    tools.render()
 }
 
-#[cfg(unix)]
+#[derive(Default)]
+pub(crate) struct ActivityTools(Vec<(ToolMeta, char)>);
+
+impl ActivityTools {
+    pub(crate) fn full(&self) -> bool {
+        self.0.len() >= MAX_CALLS
+    }
+
+    pub(crate) fn push(&mut self, name: &str, input: &str, cwd: Option<&str>, status: char) {
+        let summary = safe_tool_summary(name, input, cwd);
+        let (skill, detail) = tool_card_extras(name, input, summary.as_deref());
+        let meta = ToolMeta {
+            id: String::new(),
+            label: tool_class(name),
+            summary,
+            repl_summary: None,
+            skill,
+            detail,
+            claude_poll: false,
+            repl_parent: None,
+        };
+        self.0.push((meta, status));
+    }
+
+    pub(crate) fn render(&self) -> String {
+        render_payload(
+            self.0.iter().map(|(meta, status)| Line {
+                meta,
+                status: *status,
+            }),
+            false,
+        )
+    }
+}
+
 pub(crate) fn render_activity_thought(text: &str) -> Vec<String> {
     use crate::domain::message_split::{
         DISCORD_MSG_LIMIT, discord_message_units, split_message_with_limit,

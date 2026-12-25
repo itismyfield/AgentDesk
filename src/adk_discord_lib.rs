@@ -99,7 +99,6 @@ pub mod services {
     #[cfg(any(test, feature = "test-support"))]
     pub use adk_engine::services::hang_forensics;
     pub(crate) use adk_engine::services::imsg_reply;
-    pub(crate) use adk_engine::services::maintenance;
     pub(crate) use adk_engine::services::queue;
     #[cfg(any(test, feature = "test-support"))]
     pub use adk_engine::services::session_activity;
@@ -179,14 +178,12 @@ pub mod services {
         pub mod bot_settings_state;
         pub mod command_audit;
         pub mod completion_footer_metadata;
-        pub mod delete_ownership;
         pub mod discord_io;
         #[cfg(unix)]
         pub mod external_adopt;
         #[cfg(test)]
         #[path = "mod_tests/followup_retry_requeue_tests.rs"]
         pub mod followup_retry_requeue_tests;
-        pub mod footer_retirement;
         pub mod formatting;
         pub mod gateway;
         pub mod gateway_tenure;
@@ -265,20 +262,19 @@ pub mod services {
         pub mod shared_state;
         pub mod skills_scan;
         pub mod status_panel_orphan_store;
-        pub mod status_panel_singleton_store;
         pub mod subagent_events;
         pub mod task_notification_delivery;
         pub mod task_supervisor;
         #[cfg(any(test, feature = "test-support"))]
         pub mod test_fixtures;
         pub mod thread_api;
-        pub mod tui_direct_pending_start;
         pub mod turn_admission;
         pub mod turn_completion_events;
         pub mod turn_end_wip_warning;
         #[allow(clippy::too_many_arguments)]
         pub mod turn_finalizer;
         pub mod turn_presence;
+        pub mod turn_retirement;
         pub mod turn_stop;
         pub mod turn_view_reconciler;
         pub mod zombie_foreground_release;
@@ -296,9 +292,8 @@ pub mod services {
         pub use crate::services::turn_orchestrator::load_pending_queues;
         use crate::services::turn_orchestrator::{
             ActiveTurnKind, CancelActiveTurnResult, CancelQueuedMessageResult,
-            ChannelMailboxSnapshot, HydratePendingQueueResult,
-            PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER, QueueExitEvent, QueueExitKind,
-            VALVE_CLEARED_DISPATCH_MARKER_GRACE, load_channel_pending_dispatch_marker,
+            ChannelMailboxSnapshot, HydratePendingQueueResult, QueueExitEvent, QueueExitKind,
+            load_channel_pending_dispatch_marker,
         };
         pub(super) use crate::services::turn_orchestrator::{Intervention, InterventionMode};
         #[cfg(any(test, feature = "test-support"))]
@@ -396,7 +391,6 @@ pub mod services {
         pub use synthetic_headless_message_id::INTERNAL_MESSAGE_ID_START;
         #[cfg(any(test, feature = "test-support"))]
         pub use synthetic_headless_message_id::SYNTHETIC_HEADLESS_MESSAGE_ID_FLOOR;
-        pub(in crate::services::discord) use synthetic_headless_message_id::is_synthetic_headless_message_id_raw;
     }
 }
 

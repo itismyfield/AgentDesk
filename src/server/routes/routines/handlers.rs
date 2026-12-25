@@ -23,6 +23,7 @@ use super::{
     RoutineMetricsQuery, RoutineRunArchiveQuery, SearchRoutineRunResultsQuery,
 };
 use crate::error::{AppError, AppResult};
+use crate::services::automation::list::Automations;
 use crate::services::routines::discord_log::RoutineDiscordLogStatus;
 use crate::services::routines::execution_mode::{
     DEFAULT_HEADLESS_FAILURE_NOTICE_LIMIT, ExecutionProjection, RoutineExecutionMode,
@@ -32,7 +33,8 @@ use crate::services::routines::provider_choice::ProviderChoice;
 use crate::services::routines::run_diagnostics::{self, RunEntryPath};
 use crate::services::routines::runtime::RoutineRunOutcome;
 use crate::services::routines::store::{
-    ClaimedRoutineRun, RoutineLifecycle, RoutineRecord, RoutineRunDayCounts, RoutineRunRecord,
+    ClaimedRoutineRun, RoutineLifecycle, RoutineRecord, RoutineRequester, RoutineRunDayCounts,
+    RoutineRunRecord,
 };
 use crate::services::routines::{
     NewRoutine, RoutineLifecycleEvent, RoutineScriptLoader, RoutineStore,
@@ -286,7 +288,19 @@ pub async fn attach_routine(
         script_ref.as_deref(),
     )
     .map_err(unprocessable)?;
+    let requester = match body.requester_channel_id.as_deref() {
+        Some(channel) => {
+            let agent = agent_id
+                .as_deref()
+                .ok_or_else(|| unprocessable("requester_channel_id requires agent_id".into()))?;
+            Automations::new(&state)?
+                .routine_requester(agent, channel)
+                .await?
+        }
+        None => RoutineRequester::default(),
+    };
     let mut lifecycle = RoutineLifecycle {
+        requester,
         check_state: None,
         wake_on_check: body.wake_on_check.unwrap_or(false),
         one_shot: body.one_shot.unwrap_or(false),
@@ -600,7 +614,7 @@ pub async fn run_routine_now(
         &routine_id,
         &routine,
         &headers,
-        ForwardRun::Manual(caller),
+        ForwardRun::Manual(caller.clone()),
     )
     .await?
     {

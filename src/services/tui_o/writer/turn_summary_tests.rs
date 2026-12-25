@@ -159,6 +159,49 @@ fn settled_replay_preserves_codex_context_and_bodyless_turn_until_terminal_error
 }
 
 #[test]
+fn codex_model_and_login_terminal_errors_name_the_cause_and_action() {
+    let model = "⚠️ 잠시 모델을 부르지 못했어요. 같은 글을 다시 보내 주세요. 계속되면 `/model`에서 모델을 확인해 주세요.";
+    let login = "⚠️ 계정 인증에 실패했어요. 계정에 다시 로그인한 뒤 같은 요청을 보내 주세요.";
+    let safety =
+        "⚠️ Codex 안전 검토로 응답이 차단되었어요. 요청 내용을 검토한 뒤 다시 보내 주세요.";
+    let other = "⚠️ provider가 응답을 완료하지 못했어요.";
+    let source = crate::services::tui_o::shadow::SourceId {
+        session_id: "codex-cause-test".into(),
+        path: "/fixture/rollout.jsonl".into(),
+        dev: 1,
+        ino: 2,
+    };
+    for (info, expected) in [
+        (json!("model_not_found"), model),
+        (json!("unauthorized"), login),
+        (json!("cyberPolicy"), safety),
+        (json!("cyber_policy"), safety),
+        (json!({"type":"bioPolicy"}), safety),
+        (json!({"bio_policy":{}}), safety),
+        (json!({"code":"misalignmentPolicyViolation"}), safety),
+        (json!("misalignment_policy_violation"), safety),
+        (
+            json!({"http_connection_failed":{"http_status_code":401}}),
+            login,
+        ),
+        (
+            json!({"http_connection_failed":{"http_status_code":503}}),
+            other,
+        ),
+    ] {
+        let mut derive = enabled(ShadowProvider::Codex, inputs(None));
+        derive.enter_source(&source);
+        derive.derive(&event("task_started", Some("ours"), None));
+        let work = derive.derive(&record(json!({"type":"event_msg","payload":{
+            "type":"task_complete","turn_id":"ours",
+            "error":{"message":"request failed"},"codex_error_info":info
+        }})));
+        assert_eq!(work.len(), 1, "{info}");
+        assert_eq!(pieces(&work)[0].payload, expected, "{info}");
+    }
+}
+
+#[test]
 fn bodyless_codex_quota_terminal_yields_only_its_own_guidance() {
     let fixture =
         include_str!("../../../../tests/fixtures/tui_input/codex-task-complete-error.jsonl");
@@ -235,7 +278,7 @@ fn only_the_first_turn_after_a_context_restore_reports_its_pair_count() {
 mod public_translations {
     use super::*;
     use crate::services::tui_o::shadow::THINKING_LABEL;
-    use crate::services::tui_o::store::delivery_evidence;
+    use crate::services::tui_o::store::ledger::confirmed_post;
     use crate::services::tui_o::writer::{
         deliver::Step,
         test_support::{BOT, Harness, Reply, Writer},
@@ -245,7 +288,6 @@ mod public_translations {
     use axum::{Json, Router, http::StatusCode, routing::post};
     use std::sync::atomic::Ordering;
     use tokio::sync::{mpsc, oneshot};
-    use tokio::time::Instant;
 
     const EN: &str = "Checking the status of the current request.";
     const KO: &str = "현재 요청의 상태를 확인합니다.";
@@ -303,7 +345,6 @@ mod public_translations {
                     "content":[{"type":"output_text","text":body}]
                 }})
             }
-            ShadowProvider::Antigravity => unreachable!(),
         })
     }
 
@@ -336,6 +377,35 @@ mod public_translations {
             writer.advance_thoughts(thoughts).await;
         }
         work
+    }
+
+    #[tokio::test]
+    async fn a_padded_silent_turn_posts_nothing() {
+        const SILENT: &str = "\n\n\n\n\n\nNO_REPLY";
+        for (provider, row) in [
+            (
+                ShadowProvider::Claude,
+                json!({"type":"assistant","uuid":"silent","apiBlockIndex":0,"message":{
+                    "id":"silent","content":[{"type":"text","text":SILENT}]}}),
+            ),
+            (
+                ShadowProvider::Codex,
+                json!({"type":"response_item","payload":{
+                    "type":"message","role":"assistant","phase":"final_answer","id":"silent",
+                    "content":[{"type":"output_text","text":SILENT}]}}),
+            ),
+        ] {
+            let h = Harness::new();
+            h.gate.acquired();
+            h.port.use_fast_settlement();
+            let mut writer = h.writer();
+            let mut derive = begin(provider, &mut writer);
+            let work = deliver(&mut derive, &mut writer, &record(row)).await;
+            assert!(!work.is_empty(), "{provider:?}");
+            let answer = visible(provider, "answer", false);
+            deliver(&mut derive, &mut writer, &answer).await;
+            assert_eq!(h.port.posts(), [ANSWER], "{provider:?}");
+        }
     }
 
     #[tokio::test]
@@ -392,14 +462,11 @@ mod public_translations {
             drop((derive, writer));
             let mut writer = h.writer();
             assert_eq!(writer.store().ledger().violation(), None);
-            let evidence = delivery_evidence::local(
-                h._runtime.path(),
-                h.channel_id,
-                &[(key.clone(), 0)],
-                Instant::now() + WAIT_CAP,
-            )
-            .unwrap();
-            assert_eq!(evidence.confirmed_post(&key, 0, BOT), Some(message));
+            let piece = (key.clone(), 0);
+            assert_eq!(
+                confirmed_post(h._runtime.path(), h.channel_id, &piece, BOT),
+                Some(message)
+            );
             let mut replay = begin(provider, &mut writer);
             deliver(&mut replay, &mut writer, &row).await;
             deliver(
@@ -415,6 +482,95 @@ mod public_translations {
             assert!(requests.try_recv().is_err());
         }
         server.abort();
+    }
+
+    fn summarized(provider: ShadowProvider, id: &str, text: &str) -> CapturedRecord {
+        record(match provider {
+            ShadowProvider::Codex => json!({"type":"response_item","payload":{
+                "type":"reasoning","id":id,"encrypted_content":"opaque",
+                "summary":[{"type":"summary_text","text":text}]}}),
+            _ => json!({"type":"assistant","uuid":id,"apiBlockIndex":0,"message":{
+                "id":id,"content":[{"type":"thinking","thinking":text}]}}),
+        })
+    }
+
+    #[tokio::test]
+    async fn native_thoughts_follow_the_channel_switch_and_keep_posted_lines_after_restart() {
+        use crate::services::tui_o::shadow::IDENTITY_VERSION;
+        use crate::services::tui_o::store::tool_card_switch::ToolCardSwitch;
+        use crate::services::tui_o::writer::actor::fresh_resume::configured_deriver;
+
+        let _config = crate::config_live_reload::test_live_guard(
+            crate::config::test_env_lock::acquire_shared_test_env_lock(),
+        );
+        install(None);
+        for provider in [ShadowProvider::Claude, ShadowProvider::Codex] {
+            let h = Harness::new();
+            let root = h._runtime.path();
+            let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+                "AGENTDESK_ROOT_DIR",
+                root,
+            );
+            h.gate.acquired();
+            h.port.use_fast_settlement();
+            let set = |on| {
+                ToolCardSwitch::Thinking
+                    .set(root, h.channel_id, on, 456)
+                    .unwrap()
+            };
+            let start = |writer: &mut Writer| {
+                let ledger = writer.store().ledger();
+                let mut deriver = configured_deriver(h.channel_id, provider, ledger);
+                deriver.restore_started_bodies(ledger);
+                if provider == ShadowProvider::Codex {
+                    deriver.derive(&event("task_started", Some("turn"), None));
+                }
+                deriver
+            };
+            let shown = summarized(provider, "shown", "첫 생각");
+            let hidden = summarized(provider, "hidden", "숨긴 생각");
+            let mut writer = h.writer();
+            let mut derive = start(&mut writer);
+            let blank = derive.derive(&summarized(provider, "blank", " \n"));
+            assert!(blank.is_empty(), "{provider:?} {blank:?}");
+            deliver(&mut derive, &mut writer, &shown).await;
+            let first = format!("{THINKING_LABEL}첫 생각");
+            assert_eq!(h.port.posts(), [first.as_str()], "{provider:?}");
+
+            set(false);
+            let work = deliver(&mut derive, &mut writer, &hidden).await;
+            let [Derived::Excluded { unit_key, .. }] = work.as_slice() else {
+                panic!("{provider:?} {work:?}");
+            };
+            assert!(writer.store().ledger().excluded(unit_key).is_some());
+            let answer = visible(provider, "answer", false);
+            deliver(&mut derive, &mut writer, &answer).await;
+            assert_eq!(h.port.posts(), [first.as_str(), ANSWER], "{provider:?}");
+
+            for on in [false, true] {
+                set(on);
+                drop((derive, writer));
+                writer = h.writer();
+                derive = start(&mut writer);
+                let replay = deliver(&mut derive, &mut writer, &shown).await;
+                let key = &pieces(&replay)[0].unit_key;
+                assert_eq!(writer.store().ledger().excluded(key), None);
+                for row in [&hidden, &answer] {
+                    deliver(&mut derive, &mut writer, row).await;
+                }
+                assert_eq!(h.port.posts().len(), 2, "{provider:?} on={on}");
+            }
+            let next = summarized(provider, "next", "다음 생각");
+            deliver(&mut derive, &mut writer, &next).await;
+            assert_eq!(h.port.posts()[2], format!("{THINKING_LABEL}다음 생각"));
+        }
+        let old = summarized(ShadowProvider::Codex, "old", "예전 요약");
+        let mut derive = UnitDeriver::new(7, ShadowProvider::Codex);
+        assert!(
+            derive
+                .derive_with_version(&old, IDENTITY_VERSION - 1)
+                .is_empty()
+        );
     }
 
     #[tokio::test]

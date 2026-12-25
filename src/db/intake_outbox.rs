@@ -1,16 +1,3 @@
-//! `intake_outbox` table primitives — Phases 1 + 2 of the
-//! intake-node-routing design (`docs/design/intake-node-routing.md`).
-//!
-//! Phase 1 shipped only the schema (migration
-//! `0052_intake_node_routing.sql`) and a small test module that verifies
-//! the migration applies correctly and the constraints behave as designed.
-//!
-//! Phase 2 adds the claim / transition / sweep helpers that the leader
-//! intake hook (Phase 4) and the worker polling loop (Phase 3) build on.
-//! All helpers are pure SQL — no Discord/serenity types, no caches, no
-//! global state — so they can be unit-tested with PG fixtures and reused
-//! by leader and worker code paths without coupling.
-
 use super::intake_outbox_status::IntakeOutboxStatus;
 use serde_json::Value;
 use sqlx::PgPool;
@@ -18,10 +5,6 @@ use sqlx::PgPool;
 #[cfg(any(test, feature = "test-support"))]
 pub mod owner_fence_pg_tests;
 
-/// Owned snapshot of an `intake_outbox` row. The `Phase 3` worker poll
-/// claims a row, deserializes the payload columns into this struct, then
-/// hands it to `services::discord::router::execute_intake_turn_core` after
-/// converting `into_intake_request()`.
 #[derive(Clone, Debug, sqlx::FromRow)]
 pub struct IntakeOutboxRow {
     pub id: i64,
@@ -46,18 +29,12 @@ pub struct IntakeOutboxRow {
     pub wait_for_completion: bool,
     pub preserve_on_cancel: Option<bool>,
     pub agent_id: String,
-    /// Provider of the bot that forwarded this row (#4349). Carried through
-    /// `force_fail_and_retry_as_new` so a retry stays on the same bot.
     pub provider: String,
     pub status: IntakeOutboxStatus,
-    // reason: intake-outbox row column consumed by select claim/retry routes,
-    // not every compile target. See #3034.
     #[allow(dead_code)]
     pub claim_owner: Option<String>,
     pub attempt_no: i32,
     pub parent_outbox_id: Option<i64>,
-    // reason: intake-outbox row column consumed by select claim/retry routes,
-    // not every compile target. See #3034.
     #[allow(dead_code)]
     pub retry_count: i32,
     pub(crate) routing_plan: Option<Value>,
@@ -66,9 +43,6 @@ pub struct IntakeOutboxRow {
     pub admission_kind: String,
 }
 
-/// Per-message payload required to INSERT a fresh row. Mirrors the
-/// `intake_outbox` payload columns (excluding bookkeeping like status,
-/// attempt_no, parent_outbox_id which the caller computes separately).
 #[derive(Clone, Debug)]
 pub struct InsertPendingPayload {
     pub target_instance_id: String,
@@ -92,9 +66,6 @@ pub struct InsertPendingPayload {
     pub wait_for_completion: bool,
     pub preserve_on_cancel: bool,
     pub agent_id: String,
-    /// Provider of the bot that forwarded this row (#4349). Claim
-    /// eligibility is scoped on this, not on `agents.provider`, because a
-    /// cc/cdx paired agent has one `agents.provider` but two bots.
     pub provider: String,
 }
 
@@ -119,18 +90,6 @@ pub(in crate::db) const INSERT_PENDING_SQL: &str = r#"
         RETURNING id
         "#;
 
-/// INSERT a fresh `pending` row into `intake_outbox` for the given
-/// payload. Caller computes `attempt_no` as the family maximum + 1
-/// (round-3 P0 #1) and passes `parent_outbox_id = Some(parent.id)` when
-/// retrying after a `failed_pre_accept`. For the very first attempt of
-/// a `(channel_id, user_msg_id)` family, pass `attempt_no = 1` and
-/// `parent_outbox_id = None`.
-///
-/// Returns the row's `id`. May error with SQLSTATE 23505 against either
-/// `intake_outbox_unique_message_attempt` (duplicate `(channel_id,
-/// user_msg_id, attempt_no)`) or `intake_outbox_one_open_route_per_channel`
-/// (another row for the same channel is in an OPEN status). Callers
-/// distinguish via `error.constraint_name()` per the design doc §B-bis.
 pub async fn insert_pending(
     pool: &PgPool,
     payload: &InsertPendingPayload,
@@ -168,29 +127,12 @@ pub async fn insert_pending(
     Ok(id)
 }
 
-/// Discriminates the two SQLSTATE 23505 unique-constraint violations
-/// that `insert_pending` can return. Phase 4 (leader hook) uses this
-/// to decide whether to:
-/// - retry the INSERT with a fresh `attempt_no = family_max + 1` (the
-///   3-tuple constraint races a sweep-driven retry), or
-/// - fall back to running the turn locally (the partial unique index
-///   says another row for this channel is already OPEN).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum IntakeInsertConflict {
-    /// `intake_outbox_unique_message_attempt`: another row already
-    /// exists for `(channel_id, user_msg_id, attempt_no)`. Recompute
-    /// `family_max + 1` and retry.
     DuplicateMessageAttempt,
-    /// `intake_outbox_one_open_route_per_channel`: another row for the
-    /// same `channel_id` is already in an OPEN status. The leader
-    /// should fall back to local-route or refuse.
     OpenRoutePerChannel,
 }
 
-/// Map a `sqlx::Error` from `insert_pending` to its conflict class.
-/// Returns `None` for non-23505 errors (genuine DB failures the caller
-/// should surface) and for 23505 errors with an unrecognised constraint
-/// name (defensively treated as "not one of ours").
 pub(crate) fn classify_insert_pending_error(error: &sqlx::Error) -> Option<IntakeInsertConflict> {
     let db_error = error.as_database_error()?;
     let constraint = db_error.constraint()?;
@@ -224,7 +166,9 @@ pub enum FailedPreAcceptSweepOutcome {
 
 pub(crate) mod pre_accept_sweep;
 #[cfg(any(test, feature = "test-support"))]
-pub use crate::services::cluster::pre_accept_sweep::sweep_failed_pre_accept_once;
+pub use crate::services::cluster::pre_accept_sweep::{
+    notify_exhausted_once, sweep_failed_pre_accept_once,
+};
 
 mod worker_status;
 pub(crate) use worker_status::claim_pending_for_worker;
@@ -232,18 +176,30 @@ pub(crate) use worker_status::claim_pending_for_worker;
 use worker_status::confirm_claim;
 pub(crate) use worker_status::has_pending_worker_candidate;
 #[cfg(any(test, feature = "test-support"))]
-pub use worker_status::{
-    claim_pending_for_target, claim_pending_for_target_except, sweep_stale_pre_accept_claims,
-};
+pub use worker_status::{claim_pending_for_target, claim_pending_for_target_except};
 pub use worker_status::{
     mark_accepted, mark_done, mark_failed_post_accept, mark_failed_pre_accept, mark_spawned,
-    return_claimed_to_pending, sweep_stamped_claims,
+    return_claimed_to_pending, sweep_stale_pre_accept_claims,
 };
 
-/// Operator-driven status query. Returns the most recent `limit` rows
-/// (or rows for a specific channel when `channel_id_filter` is Some),
-/// ordered by `created_at DESC`. Phase 5 ops CLI uses this for
-/// `agentdesk intake-outbox status`.
+pub async fn exhausted_notice_sent(
+    pool: &PgPool,
+    provider: &str,
+    channel_id: u64,
+    user_msg_id: u64,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM intake_outbox
+          WHERE channel_id = $1 AND user_msg_id = $2 AND provider = $3
+            AND exhausted_notice_outbox_id > 0)",
+    )
+    .bind(channel_id.to_string())
+    .bind(user_msg_id.to_string())
+    .bind(provider)
+    .fetch_one(pool)
+    .await
+}
+
 pub async fn list_recent_rows(
     pool: &PgPool,
     channel_id_filter: Option<&str>,
@@ -281,16 +237,9 @@ mod migration_pg_tests {
     use serde_json::json;
     use sqlx::{AssertSqlSafe, Row};
 
-    /// Migration 0080 verbatim. Every statement is idempotent — the DDL is
-    /// `IF [NOT] EXISTS` and each backfill/fail-closed UPDATE is gated on
-    /// `provider = ''` — so replaying it over synthetic pre-#4349 rows exercises
-    /// exactly what a real deploy runs.
     const MIGRATION_0080: &str =
         include_str!("../../migrations/postgres/0080_intake_outbox_provider.sql");
 
-    /// Executed as one script over the simple query protocol, exactly how
-    /// `sqlx::migrate` runs it in production. Splitting on `;` would break on
-    /// semicolons inside comments and string literals.
     async fn replay_migration_0080(pool: &sqlx::PgPool) {
         sqlx::raw_sql(MIGRATION_0080)
             .execute(pool)
@@ -298,8 +247,6 @@ mod migration_pg_tests {
             .unwrap_or_else(|e| panic!("replay 0080 failed: {e}")); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] module
     }
 
-    /// A pre-#4349 row: `provider = ''`, which is what the column default leaves
-    /// behind for rows written before the migration ran.
     async fn seed_legacy_row(
         pool: &sqlx::PgPool,
         channel: &str,
@@ -333,17 +280,6 @@ mod migration_pg_tests {
             .expect("read row state") // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] module
     }
 
-    /// #4349 review round 1 (REJECT): an earlier draft failed *every* open row to
-    /// `failed_pre_accept`. `accepted`/`spawned` are POST-accept — the turn may
-    /// already have emitted to Discord, and auto-retry is forbidden past
-    /// `accepted` (intake_worker.rs: "a failure is post-accept and is NOT
-    /// auto-retried"). Labelling them pre-accept misclassifies an orphaned turn
-    /// as retryable.
-    ///
-    /// The migration must instead recover `provider` from `claim_owner`
-    /// ("{instance_id}:{provider}") for every row a worker ever held, and
-    /// fail-close only what is genuinely unrecoverable — pre-accept rows to
-    /// `failed_pre_accept`, post-accept rows to `failed_post_accept`.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn migration_0080_recovers_provider_from_claim_owner_and_fails_closed_by_accept_phase() {
         let pg_db = TestPostgresDb::create().await;
@@ -357,24 +293,17 @@ mod migration_pg_tests {
         .await
         .expect("seed paired agent"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] module
 
-        // Worker-held rows. `claim_owner` names the real forwarding bot, and for
-        // the claude ones it disagrees with `agents.provider` ('codex') — which
-        // is precisely the #4349 bug.
         let claimed = seed_legacy_row(&pool, "ch-a", "claimed", Some("worker-1:claude")).await;
         let accepted = seed_legacy_row(&pool, "ch-b", "accepted", Some("worker-1:claude")).await;
         let spawned = seed_legacy_row(&pool, "ch-c", "spawned", Some("worker-1:codex")).await;
         let done = seed_legacy_row(&pool, "ch-d", "done", Some("worker-1:claude")).await;
 
-        // `pending` never carries a claim_owner (the sweep nulls it on reset).
         let pending = seed_legacy_row(&pool, "ch-e", "pending", None).await;
-        // Terminal but never claimed — falls back to the agent's provider.
         let dead_terminal = seed_legacy_row(&pool, "ch-f", "failed_pre_accept", None).await;
-        // Defensive arm: post-accept with an unusable claim_owner.
         let orphan_post = seed_legacy_row(&pool, "ch-g", "spawned", Some("malformed")).await;
 
         replay_migration_0080(&pool).await;
 
-        // Recovered exactly; status untouched.
         assert_eq!(
             row_state(&pool, claimed).await,
             ("claude".to_string(), "claimed".to_string())
@@ -392,34 +321,28 @@ mod migration_pg_tests {
             ("claude".to_string(), "done".to_string())
         );
 
-        // Unrecoverable + pre-accept → retryable terminal.
         assert_eq!(
             row_state(&pool, pending).await,
             ("".to_string(), "failed_pre_accept".to_string()),
             "pending is pre-accept; failing it closed must stay retryable"
         );
 
-        // Terminal, never claimed → the agent's provider is the honest record.
         assert_eq!(
             row_state(&pool, dead_terminal).await,
             ("codex".to_string(), "failed_pre_accept".to_string())
         );
 
-        // Unrecoverable + post-accept → operator-only, NEVER pre-accept.
         let (orphan_provider, orphan_status) = row_state(&pool, orphan_post).await;
         assert_eq!(orphan_provider, "");
         assert_eq!(
             orphan_status, "failed_post_accept",
             "post-accept row must not be misclassified as retryable pre-accept"
         );
-        // It lands in a state force_fail_and_retry_as_new would otherwise accept…
         assert_eq!(
             IntakeOutboxStatus::FailedPostAccept.operator_retry(),
             OperatorRetryClass::AlreadyTerminal
         );
 
-        // …but retrying it would insert `pending` work with provider='' that no
-        // worker can claim. #4349 review r2: refuse loudly, change nothing.
         let err = force_fail_and_retry_as_new(&pool, orphan_post, "operator: retry")
             .await
             .expect_err("orphan row with no provider must be refused");
@@ -428,7 +351,6 @@ mod migration_pg_tests {
             other => panic!("expected UnknownProvider, got {other:?}"), // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] module
         }
 
-        // The refusal is total: no child row, original row untouched.
         let family: i64 = sqlx::query_scalar(
             "SELECT COUNT(*)::BIGINT FROM intake_outbox WHERE channel_id = 'ch-g'",
         )
@@ -441,7 +363,6 @@ mod migration_pg_tests {
             ("".to_string(), "failed_post_accept".to_string())
         );
 
-        // No pending row anywhere can carry an unclaimable empty provider.
         let unclaimable_sql = format!(
             "SELECT COUNT(*)::BIGINT FROM intake_outbox
              WHERE provider = '' AND status IN ({INTAKE_OUTBOX_OPEN_STATUSES_SQL})"
@@ -459,10 +380,6 @@ mod migration_pg_tests {
         pg_db.drop().await;
     }
 
-    /// The migration must add the new `agents.preferred_intake_node_labels`
-    /// column with a default of `'[]'::JSONB`. Existing agent reads must
-    /// continue to work — verified by inserting a row without referencing
-    /// the column and then reading the default back.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn agents_preferred_intake_node_labels_defaults_to_empty_array() {
         let pg_db = TestPostgresDb::create().await;
@@ -488,8 +405,6 @@ mod migration_pg_tests {
         pg_db.drop().await;
     }
 
-    /// CHECK constraint must reject an unrecognized status value. This guard
-    /// distinguishes spelling mistakes from the official terminal `unknown`.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn intake_outbox_status_check_rejects_unrecognized_value() {
         let pg_db = TestPostgresDb::create().await;
@@ -507,8 +422,6 @@ mod migration_pg_tests {
         pg_db.drop().await;
     }
 
-    /// `attempt_no` must be at least 1 (covers the underflow case where
-    /// a follow-up retry helper computes `MAX - 1` by mistake).
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn intake_outbox_attempt_no_check_rejects_zero() {
         let pg_db = TestPostgresDb::create().await;
@@ -527,18 +440,11 @@ mod migration_pg_tests {
         pg_db.drop().await;
     }
 
-    /// Two rows in the same `(channel_id, user_msg_id)` family with the
-    /// same `attempt_no` must violate the named 3-tuple constraint. This
-    /// is the constraint name Rust callers of `retry-local` /
-    /// `retry-as-new` match against to decide whether to recompute
-    /// `family_max + 1` and retry the INSERT.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn intake_outbox_unique_message_attempt_blocks_duplicate_attempt_no() {
         let pg_db = TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
 
-        // Drive the row terminal so the partial unique index does not
-        // mask the 3-tuple violation.
         insert_minimal_row(&pool, "ch-attempt", "msg-1", 1, "done")
             .await
             .expect("first attempt insert");
@@ -556,9 +462,6 @@ mod migration_pg_tests {
         pg_db.drop().await;
     }
 
-    /// At most ONE row per channel may exist in any OPEN status. The
-    /// partial unique index name is the discriminator the Rust handler
-    /// matches against to decide whether to fall back to `Local`.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn intake_outbox_one_open_route_per_channel_blocks_second_open_row() {
         let pg_db = TestPostgresDb::create().await;
@@ -577,8 +480,6 @@ mod migration_pg_tests {
             "expected partial-unique-index violation, got: {error}"
         );
 
-        // After the first row terminates, a fresh OPEN row for a
-        // different user_msg_id is allowed.
         sqlx::query(
             "UPDATE intake_outbox SET status='done', completed_at=NOW()
              WHERE channel_id='ch-open' AND user_msg_id='msg-A' AND attempt_no=1",
@@ -595,9 +496,6 @@ mod migration_pg_tests {
         pg_db.drop().await;
     }
 
-    /// T2-M is schema-only: before any writer produces `dispatched`, widening
-    /// the open-status predicate must select exactly the same rows as the
-    /// pre-T2-M predicate.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn intake_outbox_dispatched_extension_is_dormant_without_dispatched_rows() {
         let pg_db = TestPostgresDb::create().await;
@@ -667,9 +565,6 @@ mod migration_pg_tests {
         pg_db.drop().await;
     }
 
-    /// S-R1 installs the official terminal `unknown` state, dispatch clock
-    /// invariant, and both reconciler-supporting indexes without changing the
-    /// five-state open-route predicate.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn intake_outbox_sr1_schema_enforces_unknown_clock_and_indexes_pg() {
         let pg_db = TestPostgresDb::create().await;
@@ -788,8 +683,6 @@ mod migration_pg_tests {
         pg_db.drop().await;
     }
 
-    /// The BEFORE-UPDATE trigger must keep `updated_at` fresh on every
-    /// state transition without callers having to set it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn intake_outbox_touch_updated_at_trigger_advances_on_update() {
         let pg_db = TestPostgresDb::create().await;
@@ -810,7 +703,6 @@ mod migration_pg_tests {
             .try_get("updated_at")
             .expect("decode initial updated_at");
 
-        // Sleep just enough for NOW() to advance reliably.
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
 
         sqlx::query(
@@ -838,17 +730,11 @@ mod migration_pg_tests {
         pg_db.drop().await;
     }
 
-    /// `parent_outbox_id REFERENCES intake_outbox(id) ON DELETE SET NULL`
-    /// is design-required for retention safety: when a future cleanup job
-    /// prunes ancestor rows, the child's audit-chain pointer becomes NULL
-    /// rather than cascading the delete or leaving a dangling FK. Verify
-    /// the constraint actually behaves that way.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn intake_outbox_parent_on_delete_set_null_preserves_child() {
         let pg_db = TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
 
-        // Seed a terminal parent. attempt_no = 1.
         insert_minimal_row(&pool, "ch-cascade", "msg-X", 1, "failed_pre_accept")
             .await
             .expect("seed parent");
@@ -860,8 +746,6 @@ mod migration_pg_tests {
         .await
         .expect("load parent id");
 
-        // Seed a child attempt_no = 2 referencing the parent. Use a raw
-        // INSERT that includes parent_outbox_id (the helper does not).
         sqlx::query(
             "INSERT INTO intake_outbox (
                 target_instance_id, forwarded_by_instance_id, required_labels,
@@ -880,7 +764,6 @@ mod migration_pg_tests {
         .await
         .expect("seed child");
 
-        // Sanity: child references the parent.
         let pre_delete: Option<i64> = sqlx::query_scalar(
             "SELECT parent_outbox_id FROM intake_outbox
              WHERE channel_id='ch-cascade' AND user_msg_id='msg-X' AND attempt_no=2",
@@ -890,8 +773,6 @@ mod migration_pg_tests {
         .expect("read parent ref");
         assert_eq!(pre_delete, Some(parent_id));
 
-        // Delete the parent row directly. The child must remain (no
-        // cascade) but its parent_outbox_id must be NULLed.
         let deleted = sqlx::query("DELETE FROM intake_outbox WHERE id = $1")
             .bind(parent_id)
             .execute(&pool)

@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::plan::{Seal, Terminal};
@@ -105,6 +105,8 @@ impl Fixture {
 
 #[derive(Default)]
 pub(crate) struct Wire {
+    attachments: Mutex<Vec<Vec<u8>>>,
+    replies: Mutex<Vec<(String, u64)>>,
     alarms: Option<crate::services::tui_o::alarm::AlarmRouter>,
     pub(super) messages: Arc<Mutex<Vec<Evidence>>>,
     calls: AtomicUsize,
@@ -115,6 +117,7 @@ pub(crate) struct Wire {
     next: Mutex<Option<Post>>,
     lose_ack_for: Mutex<Option<String>>,
     minted: Mutex<Option<NonZeroU64>>,
+    last_issued: AtomicU64,
     after_created: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     blocked: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
 }
@@ -172,6 +175,13 @@ impl Transport for Wire {
 
     async fn post(&self, channel: u64, piece: &Piece) -> Post {
         self.calls.fetch_add(1, Ordering::Relaxed);
+        if let Some((_, bytes)) = &piece.attachment {
+            self.attachments.lock().unwrap().push(bytes.clone());
+        }
+        if let Some(message) = piece.reply_to {
+            let reply = (piece.payload.clone(), message);
+            self.replies.lock().unwrap().push(reply);
+        }
         let outcome = self.next.lock().unwrap().take();
         if let Some(Post::NotSent(_)) = outcome {
             return outcome.unwrap();
@@ -179,9 +189,11 @@ impl Transport for Wire {
         let message = {
             let mut wire = self.messages.lock().unwrap();
             let message = self.minted.lock().unwrap().take().unwrap_or_else(|| {
+                let after_deleted = self.last_issued.load(Ordering::Relaxed) + 1;
                 let unused = wire.iter().map(|sent| sent.id.get() + 1);
-                id(unused.fold(1000 + wire.len() as u64, u64::max))
+                id(unused.fold(after_deleted.max(1000 + wire.len() as u64), u64::max))
             });
+            self.last_issued.fetch_max(message.get(), Ordering::Relaxed);
             wire.push(Evidence {
                 id: message,
                 channel,
@@ -606,6 +618,253 @@ async fn journal_reopens_only_the_recorded_delivery_plan() {
 }
 
 #[tokio::test]
+async fn agy_repeated_image_reads_post_once_across_delivery_restart() {
+    use crate::services::agy_acp::relay::normalization_tests::repeated_image_reads;
+    let _config = crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    );
+    crate::config_live_reload::install(crate::config::Config::default());
+    let fixture = Fixture::new();
+    let root = fixture.root.path();
+    let gate = &fixture.gate;
+    let epoch = fixture.epoch();
+    let lease = fixture.lease;
+    let execution = Uuid::new_v4();
+    let wire = Wire::default();
+    let png = b"\x89PNG\r\n\x1a\noriginal";
+    let output = repeated_image_reads(png);
+    let mut live =
+        LiveReplay::reserve_recorded(root, gate, epoch, lease, (execution, &[], None), None)
+            .unwrap();
+    live.capture(root, &output, None).unwrap();
+    drop(live);
+    let reopen = || LiveReplay::open_recorded(root, gate, epoch, lease, execution, None).unwrap();
+    let mut live = reopen();
+    live.drain_all(&wire, &Delivery).await.unwrap();
+    drop(live);
+    let mut live = reopen();
+    live.capture(root, &output, None).unwrap();
+    live.drain_all(&wire, &Delivery).await.unwrap();
+    let posted = contents(&wire);
+    assert_eq!(posted.len(), 2);
+    assert!(posted[0].contains("Read ×2") && posted[0].contains('✓'));
+    assert!(posted[1].contains(".png"));
+    assert_eq!(*wire.attachments.lock().unwrap(), [png.to_vec()]);
+}
+
+#[test]
+fn grouped_tool_journal_names_a_version_older_readers_refuse() {
+    use crate::services::agy_acp::relay::normalization_tests::repeated_image_reads;
+    use crate::services::tui_o::store::agy_delivery::{Journal, survey};
+    let _config = crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    );
+    crate::config_live_reload::install(crate::config::Config::default());
+    let fixture = Fixture::new();
+    let (root, lease) = (fixture.root.path(), fixture.lease);
+    let turn = (Uuid::new_v4(), &[][..], None);
+    let mut live =
+        LiveReplay::reserve_recorded(root, &fixture.gate, fixture.epoch(), lease, turn, None)
+            .unwrap();
+    let output = repeated_image_reads(b"\x89PNG\r\n\x1a\ngroup");
+    live.capture(root, &output, None).unwrap();
+    drop(live);
+    let version = || {
+        let saved = std::fs::read(fixture.dir().join("100.json")).unwrap();
+        let saved: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(saved["live"]["cards"][0]["tool_end"], 2);
+        saved["version"].as_u64().unwrap()
+    };
+    assert!(version() > 9);
+    let terminal = Terminal::Done {
+        conversation: lease.key.nonce,
+        body: "answer".into(),
+        sha256: hash("answer"),
+        split_version: 1,
+        posted: 0,
+    };
+    let seal = Seal {
+        steered: Vec::new(),
+        key: lease.key,
+        last_seq: 51,
+        terminal,
+    };
+    let plan = Plan::record(seal, None, Some(DONE_FOOTER.into()), None).unwrap();
+    Journal::live_recorded(root, lease, turn, None, false)
+        .unwrap()
+        .seal(plan.stamp())
+        .unwrap();
+    assert!(version() > 9);
+    assert!(survey(root, 7).unwrap()[0].restore_plan().unwrap() == plan);
+}
+
+#[tokio::test]
+async fn lost_group_message_ends_alone_and_later_tools_are_posted_once() {
+    use crate::services::agy_acp::relay::output::{Activity, Tool, TurnOutput};
+    let _config = crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    );
+    crate::config_live_reload::install(crate::config::Config::default());
+    for deleted in [true, false] {
+        let fixture = Fixture::new();
+        let (root, gate, lease) = (fixture.root.path(), &fixture.gate, fixture.lease);
+        let (epoch, execution) = (fixture.epoch(), Uuid::new_v4());
+        let wire = Wire::default();
+        let mut output = TurnOutput::default();
+        let mut run = |live: &mut LiveReplay<'_>, command: &str| {
+            let tool = Tool {
+                kind: Some("execute".into()),
+                command: Some(command.into()),
+                status: Some("completed".into()),
+                ..Default::default()
+            };
+            output.tools.insert(command.into(), tool);
+            output.activity.push((0, Activity::Tool(command.into())));
+            live.capture(root, &output, None).unwrap();
+        };
+        let turn = (execution, &[][..], None);
+        let mut live = LiveReplay::reserve_recorded(root, gate, epoch, lease, turn, None).unwrap();
+        run(&mut live, "pwd");
+        live.drain_all(&wire, &Delivery).await.unwrap();
+        let first = contents(&wire);
+        run(&mut live, "git status");
+        if deleted {
+            wire.drop_last();
+        } else {
+            wire.lose_next();
+            live.drain_all(&wire, &Delivery).await.unwrap();
+            wire.messages.lock().unwrap()[0].content = first[0].clone();
+        }
+        let progress = live.drain_all(&wire, &Delivery).await.unwrap();
+        assert_eq!(progress, Progress::Complete, "deleted={deleted}");
+        drop(live);
+        let mut live =
+            LiveReplay::open_recorded(root, gate, epoch, lease, execution, None).unwrap();
+        for _ in 0..2 {
+            run(&mut live, "cargo test");
+            let progress = live.drain_all(&wire, &Delivery).await.unwrap();
+            assert_eq!(progress, Progress::Complete, "deleted={deleted}");
+        }
+        let sent = contents(&wire);
+        let later = sent.last().unwrap();
+        assert!(later.contains("cargo test") && !later.contains("pwd"));
+        assert_eq!(wire.posts(), 2);
+    }
+}
+
+#[tokio::test]
+async fn agy_image_finished_behind_hidden_cards_is_still_attached() {
+    use crate::services::agy_acp::relay::normalization_tests::repeated_image_reads;
+    use crate::services::tui_o::store::tool_card_switch::ToolCardSwitch;
+    let _config = crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    );
+    crate::config_live_reload::install(crate::config::Config::default());
+    let fixture = Fixture::new();
+    let root = fixture.root.path();
+    let turn = (Uuid::new_v4(), &[][..], None);
+    let epoch = fixture.epoch();
+    let mut live =
+        LiveReplay::reserve_recorded(root, &fixture.gate, epoch, fixture.lease, turn, None)
+            .unwrap();
+    ToolCardSwitch::Tool.set(root, 7, false, 456).unwrap();
+    let png = b"\x89PNG\r\n\x1a\nhidden";
+    let finished = repeated_image_reads(png);
+    let mut running = repeated_image_reads(png);
+    for tool in running.tools.values_mut() {
+        tool.images.clear();
+    }
+    let wire = Wire::default();
+    for output in [&running, &finished] {
+        live.capture(root, output, None).unwrap();
+        live.drain_all(&wire, &Delivery).await.unwrap();
+    }
+    assert_eq!(*wire.attachments.lock().unwrap(), [png.to_vec()]);
+    assert_eq!(contents(&wire).len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn agy_unconfirmed_image_does_not_hold_the_rest_of_the_turn() {
+    use crate::services::agy_acp::relay::normalization_tests::repeated_image_reads;
+    use crate::services::tui_o::store::agy_delivery::Journal;
+    use crate::services::tui_o::store::tool_card_switch::ToolCardSwitch;
+    let _config = crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    );
+    crate::config_live_reload::install(crate::config::Config::default());
+    let output = repeated_image_reads(b"\x89PNG\r\n\x1a\nunconfirmed");
+    let mut ends = Vec::new();
+    for case in ["refused", "lost", "interrupted"] {
+        let fixture = Fixture::new();
+        let (root, gate, lease) = (fixture.root.path(), &fixture.gate, fixture.lease);
+        let epoch = fixture.epoch();
+        let turn = (Uuid::new_v4(), &[][..], None);
+        let wire = Wire::default();
+        let mut live = LiveReplay::reserve_recorded(root, gate, epoch, lease, turn, None).unwrap();
+        if case == "lost" {
+            ToolCardSwitch::Tool.set(root, 7, false, 456).unwrap();
+        }
+        live.capture(root, &output, None).unwrap();
+        if case == "lost" {
+            wire.lose_next();
+        }
+        live.advance(0, &wire, &Delivery).await.unwrap();
+        if case == "refused" {
+            *wire.next.lock().unwrap() = Some(Post::NotSent("403".into()));
+        } else if case == "interrupted" {
+            let (_open, blocked) = tokio::sync::oneshot::channel();
+            *wire.blocked.lock().unwrap() = Some(blocked);
+            let post = live.advance(1, &wire, &Delivery);
+            let cut = tokio::time::timeout(std::time::Duration::from_millis(1), post).await;
+            assert!(cut.is_err());
+        }
+        if case != "refused" {
+            wire.drop_last();
+        }
+        drop(live);
+        let seal = Seal {
+            steered: Vec::new(),
+            key: lease.key,
+            last_seq: 51,
+            terminal: Terminal::Done {
+                conversation: lease.key.nonce,
+                body: "answer".into(),
+                sha256: hash("answer"),
+                split_version: 1,
+                posted: 0,
+            },
+        };
+        let plan = Plan::record(seal, None, Some(DONE_FOOTER.into()), None).unwrap();
+        Journal::live_recorded(root, lease, turn, None, false)
+            .unwrap()
+            .seal(plan.stamp())
+            .unwrap();
+        let effects = Effects::default();
+        effects.active.set(Some(lease));
+        effects.session.set(Some(lease));
+        let mut done = false;
+        for _ in 0..4 {
+            let finish = finish_recorded(root, gate, epoch, &plan, &wire, &Delivery, &effects);
+            done = done || finish.await.unwrap();
+            tokio::time::advance(SECOND_PASS_AFTER).await;
+        }
+        let posted = contents(&wire);
+        let cards = posted.iter().filter(|text| text.contains('✓')).count();
+        let answers = posted.iter().filter(|text| *text == "answer").count();
+        let images = wire.attachments.lock().unwrap().len();
+        ends.push((case, done, cards, answers, images, effects.releases.get()));
+    }
+    assert_eq!(
+        ends,
+        [
+            ("refused", true, 1, 1, 1, 1),
+            ("lost", true, 0, 1, 1, 1),
+            ("interrupted", true, 1, 1, 1, 1),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn deferred_tool_precedes_later_cards_across_a_hidden_thought() {
     use crate::services::agy_acp::relay::output::{
         Activity, RecordedTerminal, StopReason, Tool, TurnOutput,
@@ -734,12 +993,20 @@ async fn acp_display_switches_survive_replay_and_post_only_finished_thoughts() {
     let pending = observe();
     assert_eq!(pending.len(), 1);
     assert!(pending[0].1.ends_with('?'));
+    output.tools.insert("second".into(), tool());
+    output.activity.push((0, Activity::Tool("second".into())));
+    live.capture(root, &output, None).unwrap();
+    live.drain_all(&wire, &Delivery).await.unwrap();
+    let grouped = observe();
+    assert_eq!(grouped.len(), 1);
+    assert_eq!(grouped[0].0, pending[0].0);
+    assert_eq!(grouped[0].1.matches('?').count(), 2);
     drop(live);
 
     ToolCardSwitch::Thinking.set(root, 7, true, 456).unwrap();
     ToolCardSwitch::Tool.set(root, 7, false, 456).unwrap();
     let mut live = LiveReplay::open_recorded(root, &gate, epoch, lease, execution, None).unwrap();
-    output.tools.get_mut("visible").unwrap().status = Some("completed".into());
+    output.tools.get_mut("second").unwrap().status = Some("completed".into());
     output.tools.insert("hidden".into(), tool());
     output.activity.extend([
         (0, Activity::Tool("hidden".into())),
@@ -750,6 +1017,7 @@ async fn acp_display_switches_survive_replay_and_post_only_finished_thoughts() {
     let completed = observe();
     assert_eq!(completed.len(), 1);
     assert_eq!(completed[0].0, pending[0].0);
+    assert_eq!(completed[0].1.lines().count(), 2);
     assert!(completed[0].1.ends_with('✓'));
 
     ToolCardSwitch::Tool.set(root, 7, true, 456).unwrap();
@@ -768,7 +1036,7 @@ async fn acp_display_switches_survive_replay_and_post_only_finished_thoughts() {
     assert_eq!(published.len(), 2);
     assert_eq!(published[0], completed[0]);
     assert_eq!(published[1].1, "-# 💭 생각\ndisplay summary");
-    assert_eq!(wire.edits.load(Ordering::Relaxed), 1);
+    assert_eq!(wire.edits.load(Ordering::Relaxed), 2);
     drop(config);
 }
 
@@ -792,6 +1060,7 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
     let port = Wire::default();
     let effects = Effects::default();
     let revision = |text: &str| RenderedActivity {
+        tool_end: None,
         ordinal: 0,
         piece: 0,
         body_offset: 0,
@@ -826,7 +1095,7 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
     assert!(!root.join("o_store/o_era").exists());
     assert!(!root.join("o_store/7/init").exists());
     assert_eq!(
-        live.queue(revision("thinking"), true).unwrap(),
+        live.queue(revision("thinking"), true, None).unwrap(),
         Progress::More
     );
     *port.next.lock().unwrap() = Some(Post::Unknown("missing ACK".into()));
@@ -835,7 +1104,7 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
         Progress::UnconfirmedPost(UnconfirmedPost { serial, is_card: true, .. }) if serial == 1 << 62
     ));
     assert_eq!(
-        live.queue(revision("final card\n"), true).unwrap(),
+        live.queue(revision("final card\n"), true, None).unwrap(),
         Progress::More
     );
     drop(live);
@@ -855,7 +1124,7 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
         Progress::Held(_)
     ));
     assert_eq!(
-        live.queue(revision("latest card"), true).unwrap(),
+        live.queue(revision("latest card"), true, None).unwrap(),
         Progress::More
     );
     drop(live);
@@ -956,6 +1225,7 @@ async fn clear_discards_only_unposted_changes_of_the_retired_execution() {
     let execution = Uuid::new_v4();
     let successor = Uuid::new_v4();
     let card = |ordinal, text: &str| RenderedActivity {
+        tool_end: None,
         ordinal,
         piece: 0,
         body_offset: 0,
@@ -964,14 +1234,14 @@ async fn clear_discards_only_unposted_changes_of_the_retired_execution() {
     let mut live =
         LiveReplay::reserve_recorded(root, &gate, epoch, old, (execution, &[], None), None)
             .unwrap();
-    live.queue(card(0, "published"), true).unwrap();
+    live.queue(card(0, "published"), true, None).unwrap();
     assert_eq!(
         live.drain_all(&wire, &Delivery).await.unwrap(),
         Progress::Complete
     );
-    live.queue(card(0, "unpublished edit"), true).unwrap();
-    live.queue(card(0, "latest edit"), true).unwrap();
-    live.queue(card(1, "never sent"), true).unwrap();
+    live.queue(card(0, "unpublished edit"), true, None).unwrap();
+    live.queue(card(0, "latest edit"), true, None).unwrap();
+    live.queue(card(1, "never sent"), true, None).unwrap();
     drop(live);
     let receipt = wire.messages.lock().unwrap()[0].id;
     drop(
@@ -1111,12 +1381,14 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
         .unwrap();
         live.queue(
             crate::services::agy_acp::relay::output::RenderedActivity {
+                tool_end: None,
                 ordinal: 0,
                 piece: 0,
                 body_offset: 0,
                 payload: "stranded".into(),
             },
             true,
+            None,
         )
         .unwrap();
     }
@@ -1141,12 +1413,14 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
         .unwrap();
         live.queue(
             crate::services::agy_acp::relay::output::RenderedActivity {
+                tool_end: None,
                 ordinal: 0,
                 piece: 0,
                 body_offset: 0,
                 payload: "another stranded card".into(),
             },
             true,
+            None,
         )
         .unwrap();
     }
@@ -1403,12 +1677,14 @@ async fn one_boot_pass_closes_an_orphan_before_the_pool_takes_back_its_connectio
     .unwrap()
     .queue(
         crate::services::agy_acp::relay::output::RenderedActivity {
+            tool_end: None,
             ordinal: 0,
             piece: 0,
             body_offset: 0,
             payload: "stranded".into(),
         },
         true,
+        None,
     )
     .unwrap();
     boot_recovery::scan_journal_custody(&provider).unwrap();
@@ -1841,12 +2117,9 @@ async fn recovered_agy_footer_keeps_elapsed_model_effort_context_and_enabled_quo
 #[tokio::test]
 async fn recovering_historical_terminal_uses_recorded_eight_seconds_not_restart_clock() {
     let end: chrono::DateTime<chrono::Utc> = "2024-01-01T15:00:04Z".parse().unwrap();
-    for (terminal_at, expected) in [(Some(end), "-# ⏱️ 8초 (01/02 00:00)"), (None, "-# ✅ 완료")]
-    {
-        let started = end - chrono::Duration::seconds(8);
-        let footer = recover_recorded_turn(started, terminal_at, None, &Effects::default()).await;
-        assert_eq!(footer, expected);
-    }
+    let started = end - chrono::Duration::seconds(8);
+    let footer = recover_recorded_turn(started, Some(end), None, &Effects::default()).await;
+    assert_eq!(footer, "-# ⏱️ 8초 (01/02 00:00)");
 }
 
 #[tokio::test]
@@ -1876,15 +2149,15 @@ async fn recovered_agy_footer_shows_usage_collected_after_the_turn_ended_pg() {
     .await
     .unwrap();
     let end = now - Duration::seconds(30);
-    let footer = recover_recorded_turn(
-        end - Duration::seconds(8),
-        Some(end),
-        Some("gemini-demo-high"),
-        &effects,
-    )
-    .await;
-    assert!(footer.starts_with("-# ⏱️ 8초"), "{footer}");
-    assert!(footer.contains("\n-# 5h 31% ("), "{footer}");
+    for (started, terminal_at, elapsed) in [
+        (end - Duration::seconds(8), Some(end), "-# ⏱️ 8초"),
+        (now - Duration::minutes(8), None, "-# ⏱️ 8분"),
+    ] {
+        let footer =
+            recover_recorded_turn(started, terminal_at, Some("gemini-demo-high"), &effects).await;
+        assert!(footer.starts_with(elapsed), "{footer}");
+        assert!(footer.contains("\n-# 5h 31% ("), "{footer}");
+    }
     db.drop().await;
 }
 
@@ -1892,7 +2165,7 @@ async fn recovered_agy_footer_shows_usage_collected_after_the_turn_ended_pg() {
 async fn recorded_agy_tool_spans_match_live_settlement_and_journal_recovery_pg() {
     use crate::db::session_transcripts::{
         NativeTranscriptWrite, PersistSessionTranscript, SessionTranscriptEvent,
-        SessionTranscriptEventKind::{Result, ToolUse},
+        SessionTranscriptEventKind::{Result, ToolResult, ToolUse},
         capture_native_transcript_revision, persist_native_completion_cas_db,
     };
     use crate::db::turns::{TerminalOutcome, TurnReceipt, discord_turn_id};
@@ -1968,11 +2241,12 @@ async fn recorded_agy_tool_spans_match_live_settlement_and_journal_recovery_pg()
                 ),
                 (open("c"), Some(at(3500))),
                 (completed.clone(), Some(at(4000))),
-                (completed, Some(at(5000))),
+                (completed.clone(), Some(at(5000))),
                 (
                     json!({"sessionUpdate":"tool_call_update","toolCallId":"a","status":"in_progress"}),
                     Some(at(6000)),
                 ),
+                (completed, Some(at(7000))),
             ],
             (
                 Some(start + chrono::Duration::seconds(8)),
@@ -1993,14 +2267,35 @@ async fn recorded_agy_tool_spans_match_live_settlement_and_journal_recovery_pg()
         assert_eq!(recorded.model.as_deref(), Some("gemini-test"));
         assert_eq!(effects.delivered_usage.get(), Some(usage));
         assert_eq!(recorded.tool_spans.len(), 3);
+        let mut unplaced = (*recorded).clone();
+        for span in &mut unplaced.tool_spans {
+            span.ordinal = None;
+            span.summary = None;
+            span.ended = None;
+            span.exit_code = None;
+        }
+        let unplaced = TranscriptMetadata::recorded(&unplaced).events;
+        assert_eq!(
+            unplaced
+                .iter()
+                .map(|event| (event.kind, event.span_id.as_deref(), event.is_error))
+                .collect::<Vec<_>>(),
+            [
+                (ToolUse, Some("a"), false),
+                (ToolResult, Some("a"), false),
+                (ToolUse, Some("b"), false),
+                (ToolResult, Some("b"), true),
+                (ToolUse, Some("c"), false),
+            ]
+        );
         let corrupted = serde_json::to_value(state).unwrap();
-        assert_eq!(corrupted["version"], 8);
+        assert!(corrupted["version"].as_u64().unwrap() >= 9);
         let spans_json = corrupted["recorded"]["tool_spans"].to_string();
         assert!(
             !spans_json.contains("private output")
                 && !spans_json.contains("fixture-credential-secret")
         );
-        for field in ["offset_ms", "exec_ms"] {
+        for field in ["offset_ms", "exec_ms", "ordinal"] {
             let mut corrupted = corrupted.clone();
             corrupted["recorded"]["tool_spans"][0][field] = 99.into();
             assert!(
@@ -2012,7 +2307,7 @@ async fn recorded_agy_tool_spans_match_live_settlement_and_journal_recovery_pg()
         }
         let body = effects.transcript.borrow().clone().unwrap();
         let events = effects.delivered_events.borrow().clone();
-        assert_eq!(events.len(), 4);
+        assert_eq!(events.len(), 6);
         let turn_id = discord_turn_id(lease.key.destination.get(), lease.key.id.get());
         let entry = PersistSessionTranscript {
             turn_id: &turn_id,
@@ -2080,26 +2375,38 @@ async fn recorded_agy_tool_spans_match_live_settlement_and_journal_recovery_pg()
             .find(|view| view.turn_id == turn_id)
             .unwrap();
         assert_eq!(detail.events, listed.events);
-        assert_eq!(detail.events[0]["span_id"], "a");
-        assert_eq!(detail.events[0]["offset_ms"], 1000);
-        assert_eq!(detail.events[1]["span_id"], "b");
-        assert_eq!(detail.events[0]["exec_ms"], 3000);
-        assert!(detail.events[1].get("exec_ms").is_none());
-        assert!(detail.events[0].get("parent_span_id").is_none());
+        let uses: Vec<_> = detail
+            .events
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|event| event["kind"] == "tool_use")
+            .collect();
+        assert_eq!(uses[0]["span_id"], "a");
+        assert_eq!(uses[0]["offset_ms"], 1000);
+        assert_eq!(uses[1]["span_id"], "b");
+        assert_eq!(uses[0]["exec_ms"], 3000);
+        assert!(uses[1].get("exec_ms").is_none());
+        assert!(uses[0].get("parent_span_id").is_none());
         assert_eq!(detail.model, listed.model);
         assert_eq!(detail.model.as_deref(), Some("gemini-test"));
         assert_eq!(
             (detail.input_tokens, listed.output_tokens),
             (Some(15), Some(7))
         );
-        assert_eq!(events.len(), 4);
-        let [a, b, c, result] = events.as_slice() else {
+        let offsets: Vec<_> = events.iter().filter_map(|event| event.offset_ms).collect();
+        assert_eq!(offsets, [1000, 3500, 4000]);
+        let [a, b, b_result, c, a_result, result] = events.as_slice() else {
             unreachable!()
         };
         assert_eq!(
-            (a.kind, b.kind, c.kind, result.kind),
-            (ToolUse, ToolUse, ToolUse, Result)
+            [a, b, b_result, c, a_result, result].map(|event| event.kind),
+            [ToolUse, ToolUse, ToolResult, ToolUse, ToolResult, Result]
         );
+        assert_eq!(a_result.span_id.as_deref(), Some("a"));
+        assert_eq!(a_result.status.as_deref(), Some("completed"));
+        assert_eq!(b_result.span_id.as_deref(), Some("b"));
+        assert!(b_result.is_error);
         assert_eq!(a.span_id.as_deref(), Some("a"));
         assert_eq!(b.span_id.as_deref(), Some("b"));
         assert_eq!(c.span_id.as_deref(), Some("c"));
@@ -2109,7 +2416,14 @@ async fn recorded_agy_tool_spans_match_live_settlement_and_journal_recovery_pg()
         assert_eq!(a.offset_ms, Some(1000));
         assert_eq!(b.offset_ms, None);
         assert_eq!((a.exec_ms, b.exec_ms, c.exec_ms), (Some(3000), None, None));
-        assert!(!a.is_error && b.is_error);
+        assert!(!a.is_error);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| event.span_id == b.span_id && event.is_error)
+                .count(),
+            1
+        );
         assert_eq!(a.status.as_deref(), Some("completed"));
         assert_eq!(b.status.as_deref(), Some("failed"));
         assert_eq!(result.content, "answer");
@@ -2125,6 +2439,189 @@ async fn recorded_agy_tool_spans_match_live_settlement_and_journal_recovery_pg()
             normal = Some(events);
         }
     }
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn agy_transcript_keeps_public_activity_on_failure_without_raw_output_pg() {
+    use crate::db::session_transcripts::SessionTranscriptEventKind::{
+        Result, Thinking, ToolResult, ToolUse,
+    };
+    use crate::db::session_transcripts::{
+        NativeTranscriptWrite, PersistSessionTranscript, capture_native_transcript_revision,
+        persist_native_completion_cas_db,
+    };
+    use crate::services::agy_acp::relay::Header;
+    use crate::services::tui_o::store::tool_card_switch::ToolCardSwitch;
+    use serde_json::json;
+
+    let config = crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    );
+    crate::config_live_reload::install(crate::config::Config::default());
+    let mut failed_events = None;
+    for (stop, recover, visible) in [
+        ("end_turn", false, true),
+        ("end_turn", false, false),
+        ("refusal", true, true),
+        ("refusal", false, false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let key = TurnKey {
+            destination: id(7),
+            id: id(100),
+            nonce: Uuid::new_v4(),
+        };
+        let lease = TurnLease {
+            key,
+            revision: id(1),
+        };
+        ToolCardSwitch::Thinking.set(root, 7, visible, 456).unwrap();
+        ToolCardSwitch::Tool.set(root, 7, visible, 456).unwrap();
+        let header = Header::new(7, Uuid::new_v4(), "fixture".into());
+        let source = TranscriptSource {
+            session_key: "fixture".into(),
+            logical_channel: 7,
+            channel_name: None,
+            dispatch_id: None,
+            user_text: "read a fixture".into(),
+            channel_context: true,
+            started_at: "2024-01-01T00:00:00Z".into(),
+            default_usage_profile: false,
+        };
+        recorded_fixture_log(
+            root,
+            &header,
+            key,
+            None,
+            &[
+                (
+                    json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"생각 회귀 표본"}}),
+                    None,
+                ),
+                (
+                    json!({"sessionUpdate":"tool_call","toolCallId":"read","kind":"read","status":"in_progress",
+              "rawInput":{"path":"user_guide.md","ignored":"private argument"}}),
+                    None,
+                ),
+                (
+                    json!({"sessionUpdate":"tool_call_update","toolCallId":"read","title":"private update title","status":"completed",
+              "rawOutput":{"text":"private file content"},
+              "content":[{"type":"content","content":{"type":"text","text":"private output item"}}]}),
+                    None,
+                ),
+                (
+                    json!({"sessionUpdate":"tool_call","toolCallId":"run","kind":"execute","status":"in_progress",
+              "rawInput":{"CommandLine":"pwd"}}),
+                    None,
+                ),
+                (
+                    json!({"sessionUpdate":"tool_call_update","toolCallId":"run","status":"completed",
+              "rawOutput":{"exitCode":7,"combined_output":"private command output"}}),
+                    None,
+                ),
+                (
+                    json!({"sessionUpdate":"tool_call_update","toolCallId":"run","status":"in_progress",
+              "rawOutput":{"exitCode":0}}),
+                    None,
+                ),
+                (
+                    json!({"sessionUpdate":"tool_call","toolCallId":"unnamed","status":"pending"}),
+                    None,
+                ),
+                (
+                    json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"생각 회귀"}}),
+                    None,
+                ),
+                (
+                    json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":" 표본"}}),
+                    None,
+                ),
+            ],
+            (None, json!({"stopReason":stop})),
+        );
+        let effects = Effects::default();
+        settle_recorded_fixture(root, &header, lease, &source, recover, &effects).await;
+        let events = effects.delivered_events.borrow();
+        let kinds: Vec<_> = events.iter().map(|event| event.kind).collect();
+        let mut expected = vec![
+            Thinking, ToolUse, ToolResult, ToolUse, ToolResult, ToolUse, Thinking,
+        ];
+        if stop == "end_turn" {
+            expected.push(Result);
+        }
+        assert_eq!(kinds, expected);
+        assert_eq!(events[0], SessionTranscriptEvent::redacted_thinking());
+        assert_eq!(events[1].span_id.as_deref(), Some("read"));
+        assert_eq!(events[1].summary.as_deref(), Some("user_guide.md"));
+        assert_eq!(events[2].span_id, events[1].span_id);
+        assert_eq!(events[2].status.as_deref(), Some("completed"));
+        assert!(!events[2].is_error);
+        assert_eq!(events[4].span_id.as_deref(), Some("run"));
+        assert_eq!(events[4].status.as_deref(), Some("failed"));
+        assert_eq!(events[4].content, "exit code 7");
+        assert!(events[4].is_error);
+        assert_eq!(events.iter().filter(|event| event.is_error).count(), 1);
+        let stored = serde_json::to_string(&*events).unwrap();
+        assert!(!stored.contains("private") && !stored.contains("생각 회귀"));
+        if stop == "refusal" {
+            failed_events = Some(events.to_vec());
+        }
+    }
+    drop(config);
+    let events = failed_events.unwrap();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let agent = "agy-failed-fixture";
+    let turn = crate::db::turns::discord_turn_id(7, 100);
+    sqlx::query("INSERT INTO agents (id, name) VALUES ($1, $1)")
+        .bind(agent)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let expected = capture_native_transcript_revision(&pool, &turn, "7")
+        .await
+        .unwrap();
+    assert_eq!(
+        persist_native_completion_cas_db(
+            Some(&pool),
+            PersistSessionTranscript {
+                turn_id: &turn,
+                session_key: Some("fixture"),
+                channel_id: Some("7"),
+                agent_id: Some(agent),
+                provider: Some("antigravity"),
+                user_message: "read a fixture",
+                assistant_message: "",
+                events: &events,
+                duration_ms: None,
+                turn_started_at_millis: Some(1_704_067_200_000),
+            },
+            &[],
+            true,
+            &expected
+        )
+        .await
+        .unwrap(),
+        NativeTranscriptWrite::Committed
+    );
+    let detail = crate::services::transcript_view::get_transcript_pg(&pool, agent, &turn)
+        .await
+        .unwrap()
+        .unwrap();
+    let list = crate::services::transcript_view::list_transcripts_pg(&pool, agent, 1, None)
+        .await
+        .unwrap();
+    assert_eq!(list[0].events, detail.events);
+    assert_eq!(serde_json::to_value(&events).unwrap(), detail.events);
+    assert!(
+        crate::services::transcript_view::get_transcript_pg(&pool, "other-agent", &turn)
+            .await
+            .unwrap()
+            .is_none()
+    );
     pool.close().await;
     db.drop().await;
 }
@@ -2178,6 +2675,7 @@ fn recorded_fixture_log(
         let mut update = |update, observed_ms| {
             append(
                 Record::Inbound {
+                    tool_images: Default::default(),
                     terminal_at: None,
                     raw: raw(json!({"jsonrpc":"2.0","method":"session/update",
                     "params":{"sessionId":conversation,"update":update}})),
@@ -2196,13 +2694,16 @@ fn recorded_fixture_log(
         for (value, observed_ms) in updates {
             update(value.clone(), *observed_ms);
         }
-        update(
-            json!({"sessionUpdate":"agent_message_chunk",
-            "content":{"type":"text","text":"answer"}}),
-            None,
-        );
+        if result["stopReason"] == "end_turn" {
+            update(
+                json!({"sessionUpdate":"agent_message_chunk",
+                "content":{"type":"text","text":"answer"}}),
+                None,
+            );
+        }
         append(
             Record::Inbound {
+                tool_images: Default::default(),
                 terminal_at,
                 raw: raw(json!({"jsonrpc":"2.0","id":1,"result":result})),
             },
@@ -2456,6 +2957,88 @@ fn recorded_twenty_chunk_turn() -> (tempfile::TempDir, TurnLease, String, Plan) 
         .seal(plan.stamp())
         .unwrap();
     (root, lease, body, plan)
+}
+
+#[tokio::test]
+async fn only_the_first_agy_text_replies_to_the_original_discord_message() {
+    use crate::services::agy_acp::relay::output::{Activity, Tool, TurnOutput};
+    use crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE;
+    use crate::services::tui_o::store::agy_delivery::Journal;
+
+    let rest: String = ["가", "나"].map(|text| text.repeat(1_950)).concat();
+    for (message, spoken) in [
+        (100, ""),
+        (100, "먼저 확인합니다."),
+        (SYNTHETIC_KEY_BASE + 2, ""),
+        (SYNTHETIC_KEY_BASE + 2, "먼저 확인합니다."),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let lease = TurnLease {
+            key: TurnKey {
+                destination: id(7),
+                id: id(message),
+                nonce: Uuid::new_v4(),
+            },
+            revision: id(1),
+        };
+        let gate = OwnershipGate::default();
+        let epoch = gate.acquired();
+        let execution = Uuid::new_v4();
+        let recorded = (execution, [].as_slice(), None);
+        let wire = Wire::default();
+        let mut live =
+            LiveReplay::reserve_recorded(root, &gate, epoch, lease, recorded, None).unwrap();
+        let mut output = TurnOutput::default();
+        output.body.push_str(spoken);
+        output
+            .activity
+            .push((spoken.len(), Activity::Tool("one".into())));
+        let tool = Tool {
+            kind: Some("execute".into()),
+            command: Some("pwd".into()),
+            ..Default::default()
+        };
+        output.tools.insert("one".into(), tool);
+        live.capture(root, &output, None).unwrap();
+        live.drain_all(&wire, &Delivery).await.unwrap();
+        drop(live);
+
+        let body = format!("{spoken}{rest}");
+        let seal = Seal {
+            steered: Vec::new(),
+            key: lease.key,
+            last_seq: 8,
+            terminal: Terminal::Done {
+                conversation: execution,
+                sha256: hash(&body),
+                body,
+                split_version: super::plan::DONE_SPLIT_VERSION,
+                posted: spoken.len(),
+            },
+        };
+        let plan = Plan::record(seal, None, Some(DONE_FOOTER.into()), None).unwrap();
+        assert!(plan.body.len() > 1);
+        Journal::live_recorded(root, lease, recorded, None, false)
+            .unwrap()
+            .seal(plan.stamp())
+            .unwrap();
+        let effects = Effects::default();
+        assert!(
+            finish_recorded(root, &gate, epoch, &plan, &wire, &Delivery, &effects)
+                .await
+                .unwrap()
+        );
+        let first = if spoken.is_empty() {
+            plan.body[0].payload.as_str()
+        } else {
+            spoken
+        };
+        let posts = contents(&wire);
+        assert_eq!(posts.iter().filter(|text| *text == first).count(), 1);
+        let expected = (message == 100).then(|| (first.to_owned(), message));
+        assert_eq!(*wire.replies.lock().unwrap(), Vec::from_iter(expected));
+    }
 }
 
 #[tokio::test]
@@ -3225,13 +3808,14 @@ async fn lost_activity_card_is_posted_again_once_after_history_proves_it_absent(
     let mut live =
         LiveReplay::reserve_recorded(root.path(), &gate, epoch, lease, source, None).unwrap();
     let card = |ordinal, payload: &str| RenderedActivity {
+        tool_end: None,
         ordinal,
         piece: 0,
         body_offset: 0,
         payload: payload.into(),
     };
-    live.queue(card(0, "thinking"), true).unwrap();
-    live.queue(card(1, "tool ✓"), true).unwrap();
+    live.queue(card(0, "thinking"), true, None).unwrap();
+    live.queue(card(1, "tool ✓"), true, None).unwrap();
     wire.lose_next();
     live.drain_all(&wire, &Delivery).await.unwrap();
     wire.drop_last();
@@ -3255,7 +3839,7 @@ async fn lost_activity_card_is_posted_again_once_after_history_proves_it_absent(
     assert_eq!(sent, ["earlier answer", "thinking", "tool ✓"]);
     assert_eq!(wire.posts(), 3);
 
-    live.queue(card(2, "later"), true).unwrap();
+    live.queue(card(2, "later"), true, None).unwrap();
     wire.lose_next();
     live.drain_all(&wire, &Delivery).await.unwrap();
     wire.drop_last();
@@ -4122,7 +4706,10 @@ IFS= read -r stop
         };
         let start = |launch: Arc<RelayLaunch>| {
             let spec = launch.dir().parent().unwrap().join("spec.json");
-            (launch, tokio::spawn(async move { serve(&spec).await }))
+            (
+                launch,
+                tokio::spawn(async move { serve(&spec, |_, _| {}).await }),
+            )
         };
         let end = async |launch: &RelayLaunch| {
             let mut prefix = Prefix::open(launch.dir(), launch.header()).unwrap();

@@ -10,6 +10,7 @@ use crate::services::tui_prompt_dedupe::binding_context::{
     BINDING_HEADER, BindingContext, decode_binding_header, execution_context,
 };
 pub(super) use crate::services::tui_prompt_dedupe::pane_registration::claude_source_before_pin as before_pin;
+#[cfg(any(test, feature = "test-support"))]
 pub use crate::services::tui_prompt_dedupe::pane_registration::note_claude_pane_registration;
 use crate::services::tui_prompt_dedupe::pane_registration::pane_registration_failed;
 use axum::Json;
@@ -101,11 +102,6 @@ pub fn mark_boot_discovery_complete() {
     TEST_DISCOVERY_CLOCK.set((true, Duration::ZERO));
 }
 
-/// Whether a rehydrate pass has listed tmux in this process; the grace expiry does not count.
-pub fn boot_discovery_done() -> bool {
-    DISCOVERY_DONE.load(Ordering::Acquire)
-}
-
 /// `(a rehydrate pass listed tmux, time since the receiver started)`.
 fn discovery_clock() -> (bool, Duration) {
     let clock = (
@@ -160,16 +156,6 @@ pub fn observe_binding_hook(
         .get(BINDING_HEADER)
         .and_then(|h| h.to_str().ok())
         .and_then(|h| decode_binding_header(h).ok());
-    if provider == "codex"
-        && let Some(outcome) = crate::services::tui_prompt_dedupe::observe_verified_codex_hook(
-            payload_session_id,
-            payload,
-            &hook,
-            envelope.as_ref(),
-        )
-    {
-        return outcome;
-    }
     if provider == "codex"
         && crate::services::codex::codex_source_mode_snapshot()
             == crate::services::codex::CodexSourceMode::Shadow

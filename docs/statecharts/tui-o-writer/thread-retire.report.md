@@ -9,7 +9,7 @@ Values come only from the entry table below. `Observe` is the pin taken before t
 | Step | Code |
 |---|---|
 | GC judgement, pin before delete | `src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:50` (`gc_stale_thread_sessions_retiring_pg`), `ChildStore::pin` `src/services/tui_o/store/thread_children/child_store.rs:9` |
-| Row delete | `src/db/dispatched_sessions/thread_gc.rs:92` (`delete_stale_thread_cleanup_row_pg`) |
+| Row delete | `src/db/dispatched_sessions/thread_gc.rs` (`delete_stale_thread_cleanup_row_pg`) |
 | Request after the delete, successor read | `thread_gc.rs:103` (`retire_child_store`), `src/db/dispatched_sessions/thread_gc.rs:82` |
 | Production GC callers | `src/services/discord/runtime_bootstrap/session_gc.rs:10`, `src/services/dispatched_sessions.rs:148` |
 | Handle kept instead of detached | `src/services/tui_o/writer/host/child_retirement.rs:24` (`keep_stoppable`), callers `writer/host.rs:425`, `runtime_bootstrap/o_writer_host.rs:812,878` |

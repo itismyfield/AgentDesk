@@ -1,6 +1,7 @@
 use sqlx::{PgPool, Row as SqlxRow};
 
 use crate::db::agents::AgentChannelBindings;
+use crate::db::dispatched_session_canonical_identity::resolve_session_row_pg;
 pub use crate::domain::provider::naming::parse_thread_channel_name;
 use crate::domain::session_identity::SessionIdentity;
 use crate::services::provider::parse_provider_and_channel_from_tmux_name;
@@ -116,20 +117,7 @@ async fn resolve_agent_id_from_parent_session_pg(
     session_key: &str,
 ) -> Option<String> {
     let parent_key = parent_session_key_for_thread(session_key)?;
-    let parent_key =
-        crate::db::dispatched_session_canonical_identity::resolve_session_key_pg(pool, &parent_key)
-            .await
-            .ok()
-            .flatten()?;
-    let agent_id = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT agent_id FROM sessions WHERE session_key = $1",
-    )
-    .bind(parent_key)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten()
-    .flatten();
+    let (agent_id, _) = load_session_context_pg(pool, &parent_key).await?;
     resolve_known_agent_id_pg(pool, agent_id.as_deref()).await
 }
 
@@ -153,22 +141,14 @@ async fn load_session_context_pg(
     pool: &PgPool,
     session_key: &str,
 ) -> Option<(Option<String>, Option<String>)> {
-    sqlx::query(
-        "SELECT agent_id, thread_channel_id
-         FROM sessions
-         WHERE session_key = $1",
-    )
-    .bind(session_key)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten()
-    .and_then(|row| {
-        Some((
-            row.try_get("agent_id").ok()?,
-            row.try_get("thread_channel_id").ok()?,
-        ))
-    })
+    let (id, _) = resolve_session_row_pg(pool, Some(session_key), None, None)
+        .await
+        .ok()??;
+    sqlx::query_as("SELECT agent_id, thread_channel_id FROM sessions WHERE id = $1")
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+        .ok()?
 }
 
 /// What a caller knows about which agent owns a session.

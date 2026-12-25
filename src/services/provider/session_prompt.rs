@@ -1,4 +1,3 @@
-//! A foreground turn's final launch instructions, joined with its observed native identity.
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -75,7 +74,6 @@ pub fn arm_fallback_with_pairs(
     }
 }
 
-#[cfg(unix)]
 impl CancelToken {
     pub(crate) fn record_admitted_prompt(
         &self,

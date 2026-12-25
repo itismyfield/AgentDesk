@@ -9,6 +9,7 @@ use serde::de::DeserializeOwned;
 
 use super::{StoreError, damage};
 use crate::domain::file_sync::fsync_parent_dir;
+use crate::services::platform::private_file::create_private;
 
 /// Creates `dir` if absent (a symlink is refused) and flushes its entry in the parent.
 pub(super) fn ensure_dir(dir: &Path) -> io::Result<()> {
@@ -36,10 +37,14 @@ fn tmp_path(path: &Path) -> PathBuf {
 }
 
 /// `create_new` never opens, and so never truncates, an inode that is already published.
-fn write_synced(path: &Path, bytes: &[u8], mut options: OpenOptions) -> io::Result<()> {
+fn write_synced(
+    path: &Path,
+    bytes: &[u8],
+    create: impl FnOnce(&Path) -> io::Result<File>,
+) -> io::Result<()> {
     #[cfg(any(test, feature = "test-support"))]
     fault::strike(path, fault::Step::Write)?;
-    let mut file = options.write(true).create_new(true).open(path)?;
+    let mut file = create(path)?;
     file.write_all(bytes)?;
     file.sync_all()
 }
@@ -50,7 +55,7 @@ pub(super) fn sweep_tmp(dir: &Path) -> io::Result<()> {
         let path = entry?.path();
         let name = path.file_name().and_then(|name| name.to_str());
         if name.is_some_and(|name| name.ends_with(TMP_SUFFIX)) && path.is_file() {
-            unlink_synced(&path, false)?;
+            unlink_synced(&path, true)?;
         }
     }
     Ok(())
@@ -68,10 +73,11 @@ pub(crate) fn unlink_synced(path: &Path, allow_missing: bool) -> io::Result<()> 
 /// Publishes `bytes` at `path` once; the link fails if it exists, and a crash leaves it absent or whole.
 pub(super) fn create_once(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let tmp = tmp_path(path);
-    write_synced(&tmp, bytes, OpenOptions::new())?;
-    fs::hard_link(&tmp, path)?;
-    fsync_parent_dir(path)?;
-    fs::remove_file(&tmp)
+    let published = write_synced(&tmp, bytes, |tmp| File::create_new(tmp))
+        .and_then(|()| fs::hard_link(&tmp, path))
+        .and_then(|()| fsync_parent_dir(path));
+    let removed = fs::remove_file(&tmp);
+    published.and(removed)
 }
 
 pub(super) fn ensure_schema_one_floor(root: &Path, name: &str, label: &str) -> io::Result<()> {
@@ -100,20 +106,20 @@ pub(super) fn ensure_schema_one_floor(root: &Path, name: &str, label: &str) -> i
 
 /// Replaces `path` atomically: temp write, fsync, rename, then the directory entry.
 pub(super) fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    replace_with_options(path, bytes, OpenOptions::new())
+    replace_with(path, bytes, |tmp| File::create_new(tmp))
 }
 
-#[cfg(unix)]
 pub(crate) fn replace_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut options = OpenOptions::new();
-    options.mode(0o600);
-    replace_with_options(path, bytes, options)
+    replace_with(path, bytes, |tmp| create_private(tmp, false))
 }
 
-fn replace_with_options(path: &Path, bytes: &[u8], options: OpenOptions) -> io::Result<()> {
+fn replace_with(
+    path: &Path,
+    bytes: &[u8],
+    create: impl FnOnce(&Path) -> io::Result<File>,
+) -> io::Result<()> {
     let tmp = tmp_path(path);
-    write_synced(&tmp, bytes, options)?;
+    write_synced(&tmp, bytes, create)?;
     fs::rename(&tmp, path)?;
     #[cfg(any(test, feature = "test-support"))]
     fault::strike(path, fault::Step::ReplaceDirSync)?;

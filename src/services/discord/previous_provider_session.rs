@@ -4,18 +4,21 @@ use std::sync::Arc;
 
 use poise::serenity_prelude::{ChannelId, MessageId};
 
+#[cfg(unix)]
+use super::recovery_engine::herdr_server_replaced::{canonical_lookup, canonical_row};
 use super::{SharedData, session_identity::SessionIdentity, session_locator};
 use crate::db::dispatched_sessions::{ProviderSessionIds, load_provider_session_ids_pg};
 use crate::db::session_transcripts::{
     PreviousProviderSession, RecentContextBoundary, RecentContextBoundaryKind,
     record_recent_context_boundary,
 };
+use crate::services::agy_acp::session_files;
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::tui_prompt_dedupe::{binding_context, hosted_source};
 #[cfg(unix)]
 use adk_engine::services::session_selector_validity::idle_cleanup_session_is_unoccupied;
 use adk_engine::services::session_selector_validity::{
-    AgeEvidence, Expired, Probe, selected_provider_session,
+    AgeEvidence, Expired, Probe, agy_profile, selected_provider_session,
 };
 
 #[derive(Clone, Copy, Default)]
@@ -234,6 +237,7 @@ async fn capture(
             .and_then(|ids| ids.cwd.as_deref().and_then(nonempty).map(Path::new))
             .or(fallback_cwd.as_deref());
         let path = match &observed {
+            _ if provider == ProviderKind::Antigravity => find_transcript(&provider, id, cwd),
             Ok(Some(_)) => pinned
                 .as_ref()
                 .and_then(|binding| matching_transcript(&provider, id, &binding.source.path, root)),
@@ -315,7 +319,8 @@ fn find_transcript(provider: &ProviderKind, id: &str, cwd: Option<&Path>) -> Opt
         ProviderKind::Codex => {
             crate::services::codex_tui::rollout_tail::find_rollout_by_session_id(id)?
         }
-        _ => return None,
+        ProviderKind::Antigravity => session_files::transcript_path(&agy_profile()?, id)?,
+        ProviderKind::Unsupported(_) => return None,
     };
     matching_transcript(provider, id, &path, None)
 }
@@ -335,7 +340,10 @@ fn matching_transcript(
         ProviderKind::Codex => {
             crate::services::codex_tui::rollout_tail::default_codex_sessions_dir()
         }
-        _ => None,
+        ProviderKind::Antigravity => {
+            agy_profile().map(|profile| session_files::conversations_root(&profile))
+        }
+        ProviderKind::Unsupported(_) => None,
     })?;
     let canonical_root = root.canonicalize().ok()?;
     let relative = path
@@ -359,7 +367,9 @@ fn matching_transcript(
             crate::services::codex_tui::rollout_index::read_rollout_session_meta(&path)
                 .is_some_and(|meta| meta.id.as_deref() == Some(id) && !meta.is_subagent())
         }
-        _ => false,
+        ProviderKind::Antigravity => session_files::transcript_path(Path::new(""), id)
+            .is_some_and(|expected| path.ends_with(expected)),
+        ProviderKind::Unsupported(_) => false,
     };
     matches.then_some(path)
 }
@@ -387,10 +397,12 @@ pub async fn expire_before_resume(
         &mut &'static str,
     ),
 ) -> Result<bool, &'static str> {
-    if !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
-        return Ok(false);
-    }
-    let Some(logical) = target.logical else {
+    let agy = *provider == ProviderKind::Antigravity;
+    let recorded_logical = target
+        .key
+        .filter(|_| agy)
+        .and_then(super::session_identity::tmux_name_from_session_key);
+    let Some(logical) = target.logical.or(recorded_logical.as_deref()) else {
         return Ok(false);
     };
     #[cfg(unix)]
@@ -425,7 +437,13 @@ pub async fn expire_before_resume(
     let stored_id = stored
         .as_ref()
         .and_then(|ids| selected_provider_session(Some(provider.as_str()), ids, None));
-    let Some(id) = session_id.as_deref().or(stored_id).map(str::to_owned) else {
+    let cached_id = session_id.as_deref();
+    let selected = if agy {
+        stored_id.or(cached_id)
+    } else {
+        cached_id.or(stored_id)
+    };
+    let Some(id) = selected.map(str::to_owned) else {
         return Ok(false);
     };
     let mut cwds = vec![target.cwd.to_owned()];
@@ -495,14 +513,34 @@ pub async fn expire_before_resume(
         channel.get(),
         target.key,
         target.mode,
-    )
-    .await;
+    );
     #[cfg(unix)]
     {
+        use crate::db::dispatched_sessions::hosted_execution::HostedLookup;
         use crate::services::turn_host::TurnHost;
+        let host = if agy { None } else { Some(host.await) };
+        let recorded = match pool.filter(|_| agy) {
+            Some(pool) => {
+                match canonical_lookup(pool, &shared.token_hash, provider, channel).await {
+                    HostedLookup::Found(row) => Some(row),
+                    HostedLookup::Missing => None,
+                    HostedLookup::Unknown(_) | HostedLookup::Conflict(_) => return Ok(false),
+                }
+            }
+            None => None,
+        };
         let (vacated, row) = match &host {
-            TurnHost::NonTerminal => (turn.require_expired().await, None),
-            TurnHost::Hosted(plan) => (
+            None => (
+                turn.vacate_herdr(
+                    recorded.as_ref(),
+                    recorded_agy_endpoint(channel).as_ref(),
+                    target.transition,
+                )
+                .await,
+                recorded.as_ref(),
+            ),
+            Some(TurnHost::NonTerminal) => (turn.require_expired().await, None),
+            Some(TurnHost::Hosted(plan)) => (
                 turn.vacate_herdr(plan.row.as_ref(), Some(&plan.endpoint), target.transition)
                     .await,
                 plan.row.as_ref(),
@@ -535,11 +573,16 @@ pub async fn expire_before_resume(
             tracing::warn!(%channel, reason = why, "skipping automatic expiry; retaining current session");
             return Ok(false);
         }
+        if let Some(row) = &recorded {
+            turn.forget_recorded_selector(row).await?;
+        }
     }
     #[cfg(not(unix))]
     {
-        if !matches!(host, crate::services::turn_host::TurnHost::NonTerminal)
-            || !turn.still_expired().await
+        if !matches!(
+            host.await,
+            crate::services::turn_host::TurnHost::NonTerminal
+        ) || !turn.still_expired().await
         {
             return Err("expired_session_host_unverified");
         }
@@ -562,11 +605,7 @@ pub async fn expire_before_resume(
     }
     let mut core = shared.core.lock().await;
     if let Some(session) = core.sessions.get_mut(&channel) {
-        if session
-            .session_id
-            .as_deref()
-            .is_some_and(|current| current != turn.id.as_str())
-        {
+        if !turn.owns_cached(session.session_id.as_deref()) {
             return Err("expired_session_selector_changed");
         }
         session.clear_provider_session();
@@ -585,6 +624,7 @@ fn retained_expiry_reason(reason: &'static str) -> Option<&'static str> {
         "expired_herdr_termination_disabled" => "termination_disabled",
         "expired_herdr_evidence_changed" => "source_or_input_changed",
         "expired_herdr_start_pending" => "start_pending",
+        "expired_herdr_location_unavailable" => "endpoint_unavailable",
         _ => return None,
     })
 }
@@ -614,7 +654,11 @@ impl ExpiryTurn {
             .await
             .sessions
             .get(&self.channel)
-            .is_none_or(|session| session.session_id.as_deref().is_none_or(|id| id == self.id))
+            .is_none_or(|session| self.owns_cached(session.session_id.as_deref()))
+    }
+
+    fn owns_cached(&self, cached: Option<&str>) -> bool {
+        self.provider == ProviderKind::Antigravity || cached.is_none_or(|id| id == self.id)
     }
 
     async fn quiet(&self) -> bool {
@@ -755,6 +799,12 @@ impl ExpiryTurn {
         {
             return Err("expired_herdr_row_changed");
         }
+        if self.provider == ProviderKind::Antigravity
+            && record.state == HostedState::Bound
+            && !super::session_idle_cleanup::agy_custody_settled(record, false).await
+        {
+            return Err("expired_herdr_not_closed");
+        }
         match record.state {
             HostedState::Retired => {
                 if !matches!(
@@ -824,6 +874,40 @@ impl ExpiryTurn {
     }
 
     #[cfg(unix)]
+    async fn unoccupied(
+        &self,
+        pool: &sqlx::PgPool,
+        row: &crate::db::dispatched_sessions::hosted_execution::HostedObservation,
+    ) -> bool {
+        let Some(key) = row.session_key() else {
+            return false;
+        };
+        self.hosted_selector_matches(pool, row).await
+            && self.cached_selector_matches().await
+            && idle_cleanup_session_is_unoccupied(pool, key).await
+            && self.quiet().await
+    }
+
+    #[cfg(unix)]
+    async fn forget_recorded_selector(
+        &self,
+        row: &crate::db::dispatched_sessions::hosted_execution::HostedObservation,
+    ) -> Result<(), &'static str> {
+        use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
+        use crate::db::dispatched_sessions::provider_resume_fence::set_for_execution_pg;
+        let HostedRecord::Known(record) = &row.record else {
+            return Ok(());
+        };
+        let mut retired = record.clone();
+        retired.state = HostedState::Retired;
+        let pool = self.expiry_pool()?;
+        match set_for_execution_pg(pool, row.session_id(), &retired, Some(&self.id)).await {
+            Ok(true) => Ok(()),
+            _ => Err("expired_session_row_changed"),
+        }
+    }
+
+    #[cfg(unix)]
     async fn close_live_herdr(
         &self,
         pool: &sqlx::PgPool,
@@ -833,31 +917,35 @@ impl ExpiryTurn {
     ) -> Result<(), &'static str> {
         use crate::services::discord::herdr_terminate;
 
-        let holds = async {
-            if !self.hosted_selector_matches(pool, row).await
-                || !self.cached_selector_matches().await
-                || !self.quiet().await
-                || !matches!(
-                    crate::services::claude::herdr_turn::input_held(&record.execution_nonce),
-                    Ok(false)
-                )
+        if self.provider == ProviderKind::Antigravity {
+            use super::session_idle_cleanup::{agy_delivery_idle, end_agy_relay};
+            use crate::services::agy_acp::IdleRelay;
+            if !self.unoccupied(pool, row).await
+                || !self.still_expired().await
+                || !agy_delivery_idle(&self.shared, self.channel)
             {
-                return false;
+                return Err("expired_herdr_not_closed");
             }
-            let Some(key) = row.session_key() else {
-                return false;
-            };
-            if !idle_cleanup_session_is_unoccupied(pool, key).await {
-                return false;
+            match end_agy_relay(self.channel, record, false).await {
+                Ok(IdleRelay::Sealed) => {}
+                Ok(IdleRelay::Retiring) => return Err("expired_herdr_close_unfinished"),
+                Ok(IdleRelay::Pending) | Err(_) => return Err("expired_herdr_not_closed"),
             }
-            self.expiry
-                .clone()
-                .bound_idle(record, self.provider.clone(), self.channel)
+            return herdr_terminate::retire_confirmed(pool, row, record)
                 .await
-                && self.hosted_selector_matches(pool, row).await
-                && self.cached_selector_matches().await
-                && idle_cleanup_session_is_unoccupied(pool, key).await
-                && self.quiet().await
+                .map_err(|_| "expired_herdr_retirement_changed");
+        }
+        let holds = async {
+            matches!(
+                crate::services::claude::herdr_turn::input_held(&record.execution_nonce),
+                Ok(false)
+            ) && self.unoccupied(pool, row).await
+                && self
+                    .expiry
+                    .clone()
+                    .bound_idle(record, self.provider.clone(), self.channel)
+                    .await
+                && self.unoccupied(pool, row).await
                 && self.still_expired().await
         };
         herdr_terminate::root_replaced::close_expired_bound(
@@ -872,6 +960,14 @@ impl ExpiryTurn {
 }
 
 #[cfg(unix)]
+fn recorded_agy_endpoint(
+    channel: ChannelId,
+) -> Option<crate::services::herdr_launch::HerdrLaunchEndpoint> {
+    let target = crate::services::tui_o::cutover::boot_snapshot()?.agy_target(channel.get())?;
+    crate::services::turn_host::recorded_endpoint(channel.get(), target.logical_channel())
+}
+
+#[cfg(unix)]
 async fn legacy_selector(
     pool: &sqlx::PgPool,
     shared: &SharedData,
@@ -880,7 +976,6 @@ async fn legacy_selector(
     key: &str,
 ) -> Option<crate::db::dispatched_sessions::ProviderSessionIds> {
     use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
-    use crate::services::discord::recovery_engine::herdr_server_replaced::canonical_row;
     let row = canonical_row(pool, &shared.token_hash, provider, channel).await?;
     match &row.record {
         HostedRecord::Legacy => {}
@@ -987,22 +1082,8 @@ fn recorded_idle(
     use crate::services::claude_tui::activity::{self, processes::Descendants};
     use crate::services::codex_tui::readiness::{self, Pane, Verdict};
     use crate::services::session_host::HostLiveness;
-    let observe_source = || {
-        binding_context::current_transcript_pin(
-            provider.as_str(),
-            logical,
-            channel,
-            nonce,
-            |context| {
-                let fold =
-                    crate::services::tui_prompt_dedupe::binding_events::codex::read_ownership(
-                        context,
-                    )
-                    .ok()?;
-                (!fold.conflicted && fold.pending.is_empty()).then_some(fold.verified?.source)
-            },
-        )
-    };
+    let observe_source =
+        || binding_context::current_transcript_pin(provider.as_str(), logical, channel, nonce);
     let Some((context, pin)) = observe_source() else {
         return false;
     };

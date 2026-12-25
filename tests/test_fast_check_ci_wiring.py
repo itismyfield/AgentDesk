@@ -48,7 +48,6 @@ FILTER_BLOCK_HEADER = re.compile(r"^            \w+:$", re.M)
 CROSS_OS_CONSUMER_SCRIPT = REPO_ROOT / "scripts/cross_os_consumer_paths.py"
 CFG_SHIM_CONSUMERS = (
     "src/services/discord/catch_up.rs",
-    "src/services/discord/outbound/delivery_record.rs",
     "src/services/discord/router/message_handler.rs",
     "src/services/discord/router/intake_dispatch/tests.rs",
     "src/services/discord/runtime_bootstrap/recovery_flush.rs",
@@ -56,6 +55,7 @@ CFG_SHIM_CONSUMERS = (
     "src/services/discord/tui_prompt_relay/tests.rs",
 )
 MAIN_WORKFLOW = REPO_ROOT / ".github/workflows/ci-main.yml"
+MAIN_BUILD_WORKFLOW = REPO_ROOT / ".github/workflows/ci-main-build.yml"
 FAKE_WORKFLOW = MAIN_WORKFLOW.with_name("fake-e2e.yml")
 WARM_WORKFLOW = REPO_ROOT / ".github/workflows/ci-windows-cache-warm.yml"
 LINUX_WARM_WORKFLOW = WARM_WORKFLOW.with_name("ci-linux-cache-warm.yml")
@@ -120,7 +120,7 @@ def replace_job_if(job: str, condition: str) -> str:
 
 
 _STEP_IF_TOKEN = re.compile(
-    r"\s*(?:('(?:[^']|'')*')|(&&|\|\||==|!=|!|\(|\))|([A-Za-z_][\w.-]*(?:\(\))?))"
+    r"\s*(?:('(?:[^']|'')*'|\d+)|(&&|\|\||==|!=|!|\(|\))|([A-Za-z_][\w.-]*(?:\(\))?))"
 )
 
 
@@ -146,7 +146,7 @@ def eval_expression(condition: object, context: dict[str, object]) -> object:
             raise AssertionError(f"unsupported step condition: {condition!r}")
         literal, op, name = match.groups()
         if literal is not None:
-            python.append(repr(literal[1:-1].replace("''", "'")))
+            python.append(repr(literal[1:-1].replace("''", "'")) if literal.startswith("'") else literal)
         elif op is not None:
             python.append({"&&": " and ", "||": " or ", "!": " not "}.get(op, op))
         elif name in ("true", "false"):
@@ -336,9 +336,8 @@ class FastCheckCiWiringTests(unittest.TestCase):
         for event in (dependabot, bot_actor):
             self.assertEqual(eval_expression(mode, {**event, "vars.ADK_CI_WORKER_MODE": "wsl"}), "hosted")
 
-    def test_main_push_runs_fake_discord_unless_a_sweep_was_reused(self) -> None:
+    def test_main_sweep_runs_fake_discord_unless_a_sweep_was_reused(self) -> None:
         main = yaml.safe_load(MAIN_WORKFLOW.read_text(encoding="utf-8"))
-        self.assertIn("main", main[True]["push"]["branches"])
         call = main["jobs"]["fake_e2e"]
         self.assertEqual(call, {
             "needs": "reuse_pr_sweep",
@@ -2217,7 +2216,8 @@ class FastCheckCiWiringTests(unittest.TestCase):
             key_envs.add(tuple(sorted((k, str(v)) for k, v in env.items() if k.startswith(prefixes))))
         shared = {"rust_build", "lint", "scripts", "scripts_windows"}
         self.assertEqual(users, {(path.name, job) for path in (PR_WORKFLOW, MAIN_WORKFLOW) for job in shared}
-                         | {(FAKE_WORKFLOW.name, "test"), (LINUX_WARM_WORKFLOW.name, "linux_cache_warm")})
+                         | {(MAIN_BUILD_WORKFLOW.name, "rust_build"), (FAKE_WORKFLOW.name, "test"),
+                            (LINUX_WARM_WORKFLOW.name, "linux_cache_warm")})
         self.assertEqual(len(key_envs), 1, "a differing CARGO/RUST env changes the rust-cache key and misses silently")
 
     def test_shared_target_archive_is_saved_whatever_main_reuses_or_runs_on(self) -> None:
@@ -2525,7 +2525,7 @@ puts PrNextestWiring.job_fingerprint(YAML.load_file(workflow).fetch("jobs").fetc
             (root / "scripts").mkdir()
             (workflows / "ci-pr.yml").write_text(pr_workflow, encoding="utf-8")
             (workflows / "ci-main.yml").write_text(MAIN_WORKFLOW.read_text(encoding="utf-8"), encoding="utf-8")
-            for path in (FAKE_WORKFLOW, LINUX_WARM_WORKFLOW):
+            for path in (FAKE_WORKFLOW, LINUX_WARM_WORKFLOW, MAIN_BUILD_WORKFLOW):
                 shutil.copyfile(path, workflows / path.name)
             (workflows / WARM_WORKFLOW.name).write_text(WARM_WORKFLOW.read_text(encoding="utf-8"), encoding="utf-8")
             (workflows / "ci-nightly.yml").write_text(NIGHTLY_WORKFLOW.read_text(encoding="utf-8"), encoding="utf-8")

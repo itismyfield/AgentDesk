@@ -19,6 +19,7 @@ use crate::services::agents::serialization::{
     AgentDispatchedSessionsResponse, AgentSkillsResponse, AgentTimelineResponse,
 };
 use crate::services::agents::turn::{AgentTurnStatus, load_agent_turn_status_pg};
+use crate::services::automation::list::Automations;
 use crate::services::discord::agent_handoff::{AgentCommandRequest, send_agent_handoff};
 use crate::services::discord::command_audit::CommandActor;
 use crate::services::discord::health::turn_busy;
@@ -506,7 +507,7 @@ pub async fn start_agent_turn(
         (StatusCode::OK, Json(response))
     };
     let _origin_guard = if let Some(origin) = origin {
-        use super::receipt::KeyedLocks;
+        use crate::server::single_flight::KeyedLocks;
         static STARTS: std::sync::LazyLock<KeyedLocks> =
             std::sync::LazyLock::new(KeyedLocks::default);
         let guard = STARTS
@@ -579,7 +580,8 @@ fn start_error(
     error: crate::services::discord::HeadlessTurnStartError,
 ) -> (StatusCode, Json<Value>) {
     match error {
-        crate::services::discord::HeadlessTurnStartError::Conflict(error) => (
+        crate::services::discord::HeadlessTurnStartError::Conflict(error)
+        | crate::services::discord::HeadlessTurnStartError::SetupFailed(error) => (
             StatusCode::CONFLICT,
             Json(json!({"ok": false, "error": error, "status": "conflict"})),
         ),
@@ -622,8 +624,12 @@ pub async fn agent_timeline(
     }
 }
 
+#[cfg(all(test, unix))]
+mod live_transcript_tests;
 mod transcripts;
-pub use transcripts::{agent_transcript_detail, agent_transcripts};
+pub use transcripts::{
+    LiveTurns, agent_live_transcripts, agent_transcript_detail, agent_transcripts,
+};
 
 #[derive(Debug, Deserialize)]
 pub struct AgentMessageBody {
@@ -669,6 +675,10 @@ pub async fn agent_message(
         Err(error) => return bad_request(error),
     };
 
+    let (strength, claimed) = principal.map_or((AuthStrength::None, None), |p| {
+        (p.0.auth_strength, p.0.claimed_caller())
+    });
+    let claimed = claimed.or_else(|| Some(body.from_agent_id.trim().to_owned()));
     match send_agent_handoff(
         registry,
         pool,
@@ -681,7 +691,7 @@ pub async fn agent_message(
             expect_reply: body.expect_reply,
             delivery_id,
         },
-        CommandActor::from(principal.map_or(AuthStrength::None, |p| p.0.auth_strength)),
+        CommandActor::new(strength, claimed),
     )
     .await
     {
@@ -749,8 +759,8 @@ pub async fn agent_handoff(
     };
 
     use crate::services::agents::delegation::{
-        DelegationTerms, HandoffOrigin, forget_next_check, handoff_origin,
-        require_superseded_stopped, thread_worker::runs_in_own_thread,
+        DelegationTerms, HandoffOrigin, forget_refused, handoff_origin, require_superseded_stopped,
+        thread_worker::runs_in_own_thread,
     };
     use crate::services::discord::agent_handoff::{ThreadWorkerHandoff, start_agent_handoff_turn};
     let delegates = body.delegation == Some(true);
@@ -852,7 +862,13 @@ pub async fn agent_handoff(
             .await
         }
     };
-    let terms = terms.with_parent(parent_turn_id.as_deref());
+    let mut terms = terms.with_parent(parent_turn_id.as_deref());
+    if let Some(delegation) = &delegation
+        && let Ok(automations) = Automations::new(&state)
+    {
+        let asked_in = delegation.origin.requester_channel;
+        terms.requester_user = automations.channel_user(asked_in).await;
+    }
     let header = body
         .prefix
         .unwrap_or(true)
@@ -900,9 +916,9 @@ pub async fn agent_handoff(
     let never_started = (started.as_ref().err())
         .is_some_and(|error| error.status() != StatusCode::SERVICE_UNAVAILABLE);
     if let (true, Some(delegation)) = (never_started && minted, &delegation)
-        && let Err(error) = forget_next_check(pool, &delegation.origin).await
+        && let Err(error) = forget_refused(pool, &delegation.origin).await
     {
-        tracing::warn!(%error, "refused delegation keeps its next check");
+        tracing::warn!(%error, "refused delegation keeps its record");
     }
     if let Some(route) = route {
         // An unavailable start may have reached the owner before its response was lost.

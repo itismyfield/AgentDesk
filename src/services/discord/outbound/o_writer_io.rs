@@ -5,16 +5,20 @@ pub mod agy;
 mod attachment;
 
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use adk_runtime::services::discord_http::admitted;
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, GetMessages, MessageId};
+use tokio::time::Instant;
 
 use super::super::SharedData;
 use super::super::health::relay_state::lease::{DeliveryLeaseCell, LeaseToken};
-use crate::services::tui_o::repost::io::{RepostHttp, Unsupported};
+use crate::services::tui_o::repost::io::{
+    RepostHttp, UNSENT_LIMIT, Unsupported, acquire_output, create_message, wire_client,
+};
+use crate::services::tui_o::repost::send::{AttemptGuard, WireOutcome};
 use crate::services::tui_o::writer::deliver::POST_TIMEOUT;
 use crate::services::tui_o::writer::{
     DeliveryLease, DiscordPort, PostOutcome, SeenMessage, confirm,
@@ -22,6 +26,7 @@ use crate::services::tui_o::writer::{
 
 /// Covers a POST and its settlement, each under its own timeout.
 const O_LEASE_TTL: Duration = Duration::from_secs(180);
+const _: () = assert!(UNSENT_LIMIT.as_millis() < POST_TIMEOUT.as_millis());
 const _: () = assert!(
     POST_TIMEOUT.as_millis() + confirm::SETTLE_DEADLINE.as_millis() < O_LEASE_TTL.as_millis()
 );
@@ -37,6 +42,7 @@ pub struct GatewayPort {
     /// The message a POST replies to; set only on a per-unit copy of the port.
     reply_to: Option<u64>,
     nonce: Option<String>,
+    client: Arc<OnceLock<reqwest::Client>>,
     #[cfg(any(test, feature = "test-support"))]
     repost_base: Option<String>,
     #[cfg(any(test, feature = "test-support"))]
@@ -53,6 +59,7 @@ impl GatewayPort {
             preview_source: None,
             reply_to: None,
             nonce: None,
+            client: Arc::default(),
             #[cfg(any(test, feature = "test-support"))]
             repost_base: None,
             #[cfg(any(test, feature = "test-support"))]
@@ -115,6 +122,23 @@ impl GatewayPort {
         RepostHttp::new(Arc::clone(&self.http)).map(configure)
     }
 
+    fn wire_base(&self) -> Option<String> {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(base) = &self.repost_base {
+            return Some(base.clone());
+        }
+        let direct = self.http.ratelimiter.is_some();
+        (!direct).then(|| self.http.proxy.clone()).flatten()
+    }
+
+    fn wire_client(&self) -> Result<reqwest::Client, String> {
+        if let Some(client) = self.client.get() {
+            return Ok(client.clone());
+        }
+        let built = wire_client(self.wire_base().is_some())?;
+        Ok(self.client.get_or_init(|| built).clone())
+    }
+
     /// The credentials that transport reads with, named without building it.
     pub fn repost_credentials(&self) -> String {
         RepostHttp::credentials_of(&self.http)
@@ -150,17 +174,11 @@ async fn owner_guarded(
     origin: Option<crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
     request: impl Future<Output = PostOutcome> + Send + 'static,
 ) -> PostOutcome {
-    use crate::services::cluster::intake_router_hook::owner_record::output;
-    let guard = match output::acquire(
-        scope.as_ref(),
-        &channel.to_string(),
-        &content,
-        origin.as_ref(),
-    )
-    .await
-    {
+    let guard = match acquire_output(scope.as_ref(), channel, &content, origin.as_ref()).await {
         Ok(guard) => guard,
-        Err(error) => return PostOutcome::Withheld(error.to_string()),
+        Err(WireOutcome::Withheld(reason)) => return PostOutcome::Withheld(reason),
+        Err(WireOutcome::Unsent(reason)) => return PostOutcome::NotSent(reason, None),
+        Err(outcome) => return PostOutcome::Uncertain(format!("{outcome:?}")),
     };
     guard
         .run(request)
@@ -246,6 +264,8 @@ impl DiscordPort for GatewayPort {
         let nonce = self.nonce.clone();
         let (bot_id, reply_to) = (self.bot_id, self.reply_to);
         let source = self.preview_source;
+        let (client, base) = (self.wire_client(), self.wire_base());
+        let deadline = agy.is_none().then(|| Instant::now() + UNSENT_LIMIT);
         async move {
             let message = crate::services::discord::http::text_message(source)
                 .content(content)
@@ -267,7 +287,40 @@ impl DiscordPort for GatewayPort {
                     .enforce_nonce(true),
                 _ => message,
             };
-            match admitted(ChannelId::new(channel).send_message(&*http, message)).await {
+            let body = match serde_json::to_vec(&message) {
+                Ok(body) => body,
+                Err(error) => return PostOutcome::Uncertain(error.to_string()),
+            };
+            let client = match client {
+                Ok(client) => client,
+                Err(error) => return PostOutcome::NotSent(error, None),
+            };
+            let guard = AttemptGuard::until(deadline);
+            let sent = create_message(
+                (&http, &client, base.as_deref()),
+                ChannelId::new(channel),
+                body,
+                &guard,
+                deadline,
+            );
+            let response = match sent.await {
+                Ok(response) => response,
+                Err(WireOutcome::Throttled(retry_at)) if agy.is_none() => {
+                    return PostOutcome::NotSent("only 429 answers".into(), retry_at);
+                }
+                Err(WireOutcome::Unsent(reason)) if agy.is_none() => {
+                    return PostOutcome::NotSent(reason, None);
+                }
+                Err(outcome) => return PostOutcome::Uncertain(format!("{outcome:?}")),
+            };
+            let status = response.status();
+            if !status.is_success() {
+                return refusal(Some(status.as_u16())).map_or_else(
+                    || PostOutcome::Uncertain(format!("HTTP {status}")),
+                    PostOutcome::Refused,
+                );
+            }
+            match response.json::<serenity::Message>().await {
                 Ok(message)
                     if agy.as_ref().is_some_and(|correlation| {
                         !correlation.matches(&message, channel, bot_id)
@@ -278,10 +331,7 @@ impl DiscordPort for GatewayPort {
                     )
                 }
                 Ok(message) => PostOutcome::Created(seen(message)),
-                Err(error) => refusal(http_status(&error)).map_or_else(
-                    || PostOutcome::Uncertain(error.to_string()),
-                    PostOutcome::Refused,
-                ),
+                Err(error) => PostOutcome::Uncertain(error.to_string()),
             }
         }
     }
@@ -418,11 +468,6 @@ impl DeliveryLease for ChannelLeases {
         let token = cell.acquire(O_LEASE_TTL)?;
         Some(OLeaseHold { cell, token })
     }
-
-    fn writer_unavailable(&self, channel: u64) {
-        use crate::services::tui_prompt_dedupe::codex_verified::provenance::admission;
-        admission::revoke_channel(channel, "o_unavailable");
-    }
 }
 
 #[cfg(test)]
@@ -479,15 +524,17 @@ mod tests {
             assert!(matches!(outcome, PostOutcome::Refused(400)));
         }
 
-        let piece = |source| Piece {
+        let piece = |source, reply_to| Piece {
             source,
             payload: content.into(),
             payload_hash: hash(content),
+            attachment: None,
             nonce: "agy:preview-test".into(),
             output_origin: None,
+            reply_to,
         };
-        let card = piece(0..0);
-        for p in [piece(0..content.len()), piece(0..0)] {
+        let card = piece(0..0, None);
+        for p in [piece(0..content.len(), Some(4242)), piece(0..0, None)] {
             let outcome = await_within(Transport::post(&port, channel, &p), WAIT_CAP).await;
             assert!(matches!(outcome, Post::NotSent(_)));
         }
@@ -497,15 +544,17 @@ mod tests {
         )
         .await;
         assert!(matches!(outcome, Post::NotSent(_)));
-        let flags: Vec<_> = mock
+        let (flags, replies): (Vec<_>, Vec<_>) = mock
             .requests()
             .iter()
             .map(|(_, body)| {
                 let payload: serde_json::Value = serde_json::from_slice(body).unwrap();
-                payload["flags"].as_u64().unwrap()
+                let reply = payload["message_reference"]["message_id"].as_str();
+                (payload["flags"].as_u64().unwrap(), reply.map(str::to_owned))
             })
-            .collect();
+            .unzip();
         assert_eq!(flags, [0, 4, 0, 4, 4]);
+        assert_eq!(replies, [None, None, Some("4242".into()), None, None]);
         drop(live);
     }
 
@@ -573,62 +622,6 @@ mod tests {
         drop(held);
         assert!(!cell.is_held() && leases.try_acquire(7, 5).is_some());
     }
-
-    /// A writer stopped for good leaves the channel's issued episode records refusing admission.
-    #[test]
-    fn a_writer_reported_unavailable_revokes_its_channels_episode_records() {
-        use crate::services::provider::CancelToken;
-        use crate::services::tui_o::shadow::SourceId;
-        use crate::services::tui_prompt_dedupe::codex_verified::provenance::admission;
-        use crate::services::tui_prompt_dedupe::codex_verified::provenance::dormant::OwedOrigin;
-        use crate::services::tui_prompt_dedupe::codex_verified::provenance::{
-            CodexEpisodeSpan, ExecutionProofRef, TurnEpisodeRef,
-        };
-        let channel = 584_631;
-        let source = SourceId {
-            session_id: "native".into(),
-            path: "/native".into(),
-            dev: 1,
-            ino: 2,
-        };
-        let execution = ExecutionProofRef {
-            owner_runtime_root: "/runtime".into(),
-            tmux_session: "pane".into(),
-            execution_nonce: "execution".into(),
-            proof_seq: 3,
-            source,
-        };
-        let episode = TurnEpisodeRef {
-            channel_id: channel,
-            user_message_id: 10,
-            request_owner_id: 8,
-            turn_nonce: "turn".into(),
-            native_turn_id: "n1".into(),
-        };
-        let token =
-            std::sync::Arc::new(CancelToken::from_persisted_turn_nonce(Some("turn".into())));
-        let record =
-            admission::issue_for_tests(execution.clone(), episode.clone(), &token).unwrap();
-        let span = CodexEpisodeSpan {
-            execution,
-            episode,
-            delivery_channel_id: channel,
-            offset_authority_channel_id: channel,
-            generation_mtime_ns: 1,
-            start: 0,
-            end: Some(9),
-        };
-        let origin = OwedOrigin { span, range: 0..4 };
-        admission::set_ready_for_tests(channel, true);
-        assert_eq!(record.admit_for_test(&origin, || ()), Ok(()));
-        let leases = ChannelLeases {
-            cell_for: Box::new(|_| Arc::default()),
-        };
-        leases.writer_unavailable(channel);
-        assert_eq!(record.admit_for_test(&origin, || ()), Err("o_unavailable"));
-        admission::set_ready_for_tests(channel, false);
-        admission::forget_channel_for_tests(channel);
-    }
 }
 
 #[cfg(test)]
@@ -641,6 +634,7 @@ mod relay_state_contract_refs {
         let _ = crate::services::tui_o::writer::PostOutcome::Created;
         let _ = crate::services::tui_o::writer::PostOutcome::Refused;
         let _ = crate::services::tui_o::writer::PostOutcome::Withheld;
+        let _ = crate::services::tui_o::writer::PostOutcome::NotSent;
         let _ = crate::services::tui_o::writer::PostOutcome::Uncertain;
     }
 }

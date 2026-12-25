@@ -88,20 +88,6 @@ pub async fn stage(pool: &PgPool, request: StageRequest<'_>) -> Result<i64, sqlx
     {
         return Err(invalid("home or owner changed before staging"));
     }
-    if let Some(adopted) =
-        external::load_external_by_thread_pg(&mut *tx, id.raw_channel_id()).await?
-    {
-        let node = &p.target_instance_id;
-        let bound = owner.is_some_and(|owner| {
-            owner.status == "active"
-                && owner.owner_instance_id == *node
-                && matches!(&adopted.record, HostedRecord::Known(record) if record.adopted_by(
-                    id.provider(), id.raw_channel_id(), node, owner.generation))
-        });
-        if !bound {
-            return Err(invalid("external session is no longer bound"));
-        }
-    }
     sqlx::query(
         "SELECT pg_advisory_xact_lock(hashtext('agentdesk.attachment-bundles.v1')::BIGINT)",
     )
@@ -116,7 +102,7 @@ pub async fn stage(pool: &PgPool, request: StageRequest<'_>) -> Result<i64, sqlx
     }
     let key = format!("routing:{}", receipt.id);
     let AdmissionOutcome::Inserted { outbox_id } =
-        insert_admission_savepoint(&mut tx, p, &p.target_instance_id, &key, 1).await?
+        insert_admission_savepoint(&mut tx, p, &p.target_instance_id, &key, 1, None).await?
     else {
         return Err(invalid("input already has another admission"));
     };
@@ -124,6 +110,46 @@ pub async fn stage(pool: &PgPool, request: StageRequest<'_>) -> Result<i64, sqlx
         .bind(outbox_id).bind(receipt.id).bind(revision).bind(request.wait_generation).bind(request.grace_seconds).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(outbox_id)
+}
+
+pub async fn forward_adopted(
+    pool: &PgPool,
+    p: &InsertPendingPayload,
+    plan: &super::plan::Plan,
+) -> Result<AdmissionOutcome, sqlx::Error> {
+    let id = OwnerIdentity::new(&p.provider, &p.channel_id);
+    let node = &p.target_instance_id;
+    let mut tx = pool.begin().await?;
+    lock(&mut tx, &id).await?;
+    let adopted = external::load_external_by_thread_pg(&mut *tx, id.raw_channel_id()).await?;
+    let generation = read_latest_owner_in_tx(&mut tx, &id)
+        .await?
+        .filter(|owner| {
+            owner.status == "active"
+                && owner.owner_instance_id == *node
+                && adopted.is_some_and(|adopted| {
+                    matches!(&adopted.record, HostedRecord::Known(record) if record.adopted_by(
+                        id.provider(), id.raw_channel_id(), node, owner.generation))
+                })
+        })
+        .ok_or_else(|| invalid("external session is no longer bound"))?
+        .generation;
+    let key = format!(
+        "adopted:{}:{}:{}",
+        id.provider(),
+        id.raw_channel_id(),
+        p.user_msg_id
+    );
+    let outcome = insert_admission_savepoint(&mut tx, p, node, &key, 1, Some(generation)).await?;
+    if let AdmissionOutcome::Inserted { outbox_id } = outcome {
+        sqlx::query("UPDATE intake_outbox SET routing_plan=$2 WHERE id=$1")
+            .bind(outbox_id)
+            .bind(sqlx::types::Json(plan))
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(outcome)
 }
 
 pub use crate::db::channel_custody_lock::lock;

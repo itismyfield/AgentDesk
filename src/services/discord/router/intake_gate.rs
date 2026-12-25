@@ -32,6 +32,7 @@ use queue_effects::IntakeGateQueueEffects;
 pub(in crate::services::discord::router) use queue_effects::original_still_queued;
 pub(in crate::services::discord::router) use queue_effects::should_schedule_post_enqueue_idle_drain;
 use reply_context::build_reply_context;
+pub(in crate::services::discord::router) use reply_context::thread_starter_context;
 
 async fn report_queue_save_failure(
     ctx: &serenity::Context,
@@ -125,6 +126,9 @@ pub(in crate::services::discord) async fn handle_event(
     match event {
         serenity::FullEvent::InteractionCreate { interaction } => scope_intake_reads(false, async {
             if let Some(modal)=interaction.as_modal_submit().filter(|m|m.guild_id.is_some()){
+                if !component_events::interaction_allowed(ctx, data, modal.channel_id, modal.channel.as_ref()).await {
+                    return Ok(());
+                }
                 return super::super::chat_cards::modal_submit(ctx,modal,data).await;
             }
             if let Some(component) = interaction.as_message_component()
@@ -136,6 +140,11 @@ pub(in crate::services::discord) async fn handle_event(
                 .as_message_component()
                 .filter(|component| component.guild_id.is_some())
             {
+                if !component_events::interaction_allowed(ctx, data, component.channel_id, component.channel.as_ref()).await
+                    && !super::super::decisions::discussion::owned(component, &data.shared).await
+                {
+                    return Ok(());
+                }
                 if super::message_handler::handle_refusal_choice(ctx, component, data).await?
                     || component_events::handle_component_if_applicable(ctx, component, data).await?
                 {
@@ -607,7 +616,6 @@ pub(in crate::services::discord) async fn handle_event(
                     (has_reply_boundary, reply_context)
                 };
             let merge_consecutive = false;
-            // A busy Claude TUI pane takes any admitted text before intake queues or starts it.
             let live = busy_inject::LiveText {
                 channel_id,
                 message: new_message,

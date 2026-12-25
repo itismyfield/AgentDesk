@@ -573,7 +573,7 @@ host_parity:
     herdr: O writer 수용을 확인하고 launch. 자식 surface의 O 선택·복원은 스레드 행에서 확인
     verdict: 같음
     owner: 'O-ready 활성 직접 채널의 출력 계약. 자식·복원 검증 #8118/#7651/#8120'
-    evidence: '`src/services/tui_o/channel_policy.rs:74`, `src/services/tui_o/cutover/channel_gate.rs:242`, `src/services/discord/runtime_bootstrap/owner_execution.rs:70`'
+    evidence: '`src/services/tui_o/channel_policy.rs:74`, `src/services/tui_o/cutover/channel_gate.rs:181`, `src/services/discord/runtime_bootstrap/owner_execution.rs:70`'
   - feature_id: message-delivery
     scope: API `turn/start`·`turn/deliver` 직접 채널
     tmux: owner 시작·queue
@@ -742,7 +742,7 @@ host_parity:
   - feature_id: reset-clear
     scope: '`/resume`·API resume-previous'
     tmux: 선택한 이전 대화의 native selector를 다시 연결
-    herdr: Claude·Codex는 현재 실행을 끝내고 검증한 이전 대화로 연결한다. agy는 실행을 끝내지 않고 기록된 대화와 작업 폴더로 다시 연결한다
+    herdr: Claude·Codex는 현재 실행을 끝내고 검증한 이전 대화로 연결한다. agy는 실행을 끝내지 않고 기록된 대화나 같은 작업 폴더의 지난 대화로 다시 연결한다
     verdict: 다름
     owner: '#8128 R2b. #7583 actual locator와 S07b reset·relaunch, S07c 모델 선택 접점'
     evidence: '`src/services/discord/commands/session.rs:14,80`, `src/services/session_resume.rs:402`, `src/server/routes/domains/runtime.rs:91`.

@@ -19,15 +19,6 @@ impl CounterKey {
     }
 }
 
-enum_labels!(
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum RelayPermanentLossReason {
-        DriftStateTtlExpired => "drift_state_ttl_expired",
-        DeadPane => "dead_pane",
-    }
-    pub const fn as_str(self) -> &'static str
-);
-
 #[derive(Debug, Default)]
 pub struct AtomicCounters {
     pub attempts: AtomicU64,
@@ -171,12 +162,6 @@ impl ObservabilityCounters {
             .fetch_add(1, Ordering::Relaxed);
     }
 
-    pub fn record_watcher_replacement(&self, channel_id: u64, provider: &str) {
-        self.slot(channel_id, provider)
-            .watcher_replacements
-            .fetch_add(1, Ordering::Relaxed);
-    }
-
     pub fn record_success(&self, channel_id: u64, provider: &str) {
         self.slot(channel_id, provider)
             .success
@@ -187,31 +172,6 @@ impl ObservabilityCounters {
         self.slot(channel_id, provider)
             .fail
             .fetch_add(1, Ordering::Relaxed);
-    }
-
-    pub fn record_watcher_db_fallback_resolve_failed(&self, channel_id: u64, provider: &str) {
-        self.slot(channel_id, provider)
-            .watcher_db_fallback_resolve_failed
-            .fetch_add(1, Ordering::Relaxed);
-    }
-
-    pub fn record_relay_permanent_loss(
-        &self,
-        channel_id: u64,
-        provider: &str,
-        reason: RelayPermanentLossReason,
-        count: u64,
-    ) {
-        let slot = self.slot(channel_id, provider);
-        slot.relay_permanent_loss
-            .fetch_add(count, Ordering::Relaxed);
-        match reason {
-            RelayPermanentLossReason::DriftStateTtlExpired => {
-                &slot.relay_permanent_loss_drift_state_ttl_expired
-            }
-            RelayPermanentLossReason::DeadPane => &slot.relay_permanent_loss_dead_pane,
-        }
-        .fetch_add(count, Ordering::Relaxed);
     }
 
     pub fn record_resume_critical_section_overrun(&self, channel_id: u64, provider: &str) {
@@ -327,20 +287,12 @@ pub fn global() -> Arc<ObservabilityCounters> {
         .clone()
 }
 
-pub fn record_watcher_replacement(channel_id: u64, provider: &str) {
-    global().record_watcher_replacement(channel_id, provider);
-}
-
 pub fn record_success(channel_id: u64, provider: &str) {
     global().record_success(channel_id, provider);
 }
 
 pub fn record_fail(channel_id: u64, provider: &str) {
     global().record_fail(channel_id, provider);
-}
-
-pub fn record_watcher_db_fallback_resolve_failed(channel_id: u64, provider: &str) {
-    global().record_watcher_db_fallback_resolve_failed(channel_id, provider);
 }
 
 pub fn record_session_entry(channel_id: u64, provider: &str, session_id_present: bool) {
@@ -355,25 +307,6 @@ pub fn record_session_identity_conflict(
     global().record_session_identity_conflict(channel_id, provider, kind);
 }
 
-pub fn record_relay_permanent_loss(
-    channel_id: u64,
-    provider: &str,
-    reason: RelayPermanentLossReason,
-    count: u64,
-) {
-    if count == 0 {
-        return;
-    }
-    global().record_relay_permanent_loss(channel_id, provider, reason, count);
-    tracing::error!(
-        channel_id,
-        provider,
-        permanent_loss_count = count,
-        permanent_loss_reason = reason.as_str(),
-        "relay emissions became permanently unrecoverable"
-    );
-}
-
 pub fn record_resume_critical_section_overrun(channel_id: u64, provider: &str) {
     global().record_resume_critical_section_overrun(channel_id, provider);
 }
@@ -386,26 +319,6 @@ pub fn snapshot() -> Vec<CounterSnapshotRow> {
 mod tests {
     use super::*;
     use crate::db::dispatched_session_canonical_identity::SessionIdentityConflictKind;
-
-    #[test]
-    fn permanent_relay_loss_is_additive_and_exposed() {
-        let counters = ObservabilityCounters::new();
-        counters.record_relay_permanent_loss(
-            4794,
-            "Claude",
-            RelayPermanentLossReason::DriftStateTtlExpired,
-            9,
-        );
-        counters.record_relay_permanent_loss(4794, "claude", RelayPermanentLossReason::DeadPane, 2);
-
-        let rows = counters.snapshot();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].channel_id, 4794);
-        assert_eq!(rows[0].provider, "claude");
-        assert_eq!(rows[0].relay_permanent_loss, 11);
-        assert_eq!(rows[0].relay_permanent_loss_drift_state_ttl_expired, 9);
-        assert_eq!(rows[0].relay_permanent_loss_dead_pane, 2);
-    }
 
     #[test]
     fn identity_conflict_snapshot_preserves_closed_categories() {

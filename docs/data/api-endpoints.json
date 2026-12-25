@@ -2076,6 +2076,32 @@
   },
   {
     "category": "agents",
+    "description": "Read the agent's running Claude and Codex turns from the provider transcript, before they are stored. turns is empty when nothing runs. Each item has the completed transcript shape plus status=running, revision and partial; id is 0, turn_id equals the stored turn_id after the turn ends, and tool durations and subagent tools appear only in the stored turn. revision grows when the turn's answer or events change. after=<revision> returns only the events added since then with partial=true; an unknown revision returns every event with partial=false. assistant_message is always complete. after without channel_id returns 400 with context.reason=after_requires_channel; missing agents return 404 agent_not_found. sources.session_node.status is ok, or unavailable with an error code when a session node or its transcript cannot be read within 3 seconds. ETag and Cache-Control: no-cache support If-None-Match (304).",
+    "method": "GET",
+    "params": {
+      "after": {
+        "description": "Revision the caller already holds; requires channel_id",
+        "location": "query",
+        "required": false,
+        "type": "integer"
+      },
+      "channel_id": {
+        "description": "Restrict turns to this channel or thread",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      },
+      "id": {
+        "description": "Agent id",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/agents/{id}/transcripts/live"
+  },
+  {
+    "category": "agents",
     "description": "Get one completed turn transcript owned by this agent, in the full list item shape. Missing agents return 404 agent_not_found; missing or other-agent turns return 404 transcript_not_found (context.reason). ETag and Cache-Control: no-cache support If-None-Match (304).",
     "method": "GET",
     "params": {
@@ -2096,7 +2122,7 @@
   },
   {
     "category": "agents",
-    "description": "Report which execution consumed an accepted input and how that execution ended (contract input-result-v1). The answer comes only from owner records: the input owner's queue file on any of the agent's bound channels or the recorded channel of its delegation (consumption=accepted and execution_id null while the input waits, consumption=consumed and terminal null once it was sent to the provider), the unfinished delivery journal of a running agy input (consumption=consumed, terminal null), then the committed receipt in turns or turns_archive (the receipt wins). An input kept unsent (readiness cap, rejected start or a proven-unsent refusal) returns consumption=retained and its retained_reason; execution_id, turn_id and terminal are null. This is not an executed failure or a request to resend. consumption=consumed does not prove the model read a cancelled input. Terminal outcome (string completed, cancelled, failed or empty) and confirmed_at (RFC 3339 string) report receipt facts. Terminal final_answer_text (string), final_answer_source (string) and final_answer_boundary (object) are all null unless a completed receipt has a verified final answer. The transcript must match the receipt's turn_id, the destination channel encoded in that turn_id (the receipt channel_id for a non-Discord turn_id) and provider and must not name a different agent. Prefer live over archive; do not fall back through a mismatched live row or choose among duplicate archive rows. Sources: agy_terminal_result and claude_terminal_result use a single valid non-blank Result; codex_terminal_message uses the final Assistant verified by the single successful Result. The boundary object contains turn_id (string), result_event_index (zero-based integer) and, for Codex only, assistant_event_index (zero-based integer). A no-reply marker, error, absent or ambiguous evidence never supplies an answer. Terminal status (string success, partial, failed or cancelled) is distinct from receipt outcome. Failed and cancelled receipts win; completed gives success only with a verified answer; completed without one and empty give partial. answer_absence_reason (string or null) says why there is no answer: not_completed, record_missing, record_mismatch, result_missing, result_ambiguous, result_unverified or no_reply. A verified worker declaration may report partial, failed or cancelled; blocked or unresolved work is partial absent explicit failure or cancellation. summary is a string or null (declared summary, or the verified plain final answer); artifacts is an array of strings or objects and unresolved_items is an array of strings (both default to []). blocked is a worker-declared boolean or null (the worker status blocked also sets it true); next_human_action is a worker-declared string or null. attempted_methods is an array of strings (default []). Failed, cancelled and empty receipts keep the fields of the last structured declaration the worker left in that turn, never plain text. Origins are accepted from any source (turn/start origin_id, turn/deliver origin_id with delivery=started). 404 origin_not_found when no owner record names the input (a delivery status alone is not one), 404 agent_not_found, 503 input_result_unavailable when a required owner record cannot be read. Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it; any other caller gets 403 caller_not_allowed.",
+    "description": "Report which execution consumed an accepted input and how that execution ended (contract input-result-v1). The answer comes only from owner records: the input owner's queue file on any of the agent's bound channels or the recorded channel of its delegation (consumption=accepted and execution_id null while the input waits, consumption=consumed and terminal null once it was sent to the provider), the unfinished delivery journal of a running agy input (consumption=consumed, terminal null), then the committed receipt in turns or turns_archive (the receipt wins). An input kept unsent (readiness cap, rejected start or a proven-unsent refusal) returns consumption=retained and its retained_reason; execution_id, turn_id and terminal are null. This is not an executed failure or a request to resend. consumption=consumed does not prove the model read a cancelled input. Terminal outcome (string completed, cancelled, failed or empty) and confirmed_at (RFC 3339 string) report receipt facts. Terminal final_answer_text (string), final_answer_source (string) and final_answer_boundary (object) are all null unless a completed receipt has a verified final answer. The transcript must match the receipt's turn_id, the destination channel encoded in that turn_id (the receipt channel_id for a non-Discord turn_id) and provider and must not name a different agent. Prefer live over archive; do not fall back through a mismatched live row or choose among duplicate archive rows. Sources: agy_terminal_result and claude_terminal_result use a single valid non-blank Result; claude_terminal_message uses the final successful Assistant of a Claude transcript without a Result, when no tool call, tool result, user input or error follows it; codex_terminal_message uses the final Assistant verified by the single successful Result. The boundary object contains turn_id (string), result_event_index (zero-based integer, absent for claude_terminal_message) and, for claude_terminal_message and codex_terminal_message only, assistant_event_index (zero-based integer). A no-reply marker, error, absent or ambiguous evidence never supplies an answer. Terminal status (string success, partial, failed or cancelled) is distinct from receipt outcome. Failed and cancelled receipts win; completed gives success only with a verified answer; completed without one and empty give partial. answer_absence_reason (string or null) says why there is no answer: not_completed, record_missing, record_mismatch, result_missing, result_ambiguous, result_unverified or no_reply. A verified worker declaration may report partial, failed or cancelled; blocked or unresolved work is partial absent explicit failure or cancellation. summary is a string or null (declared summary, or the verified plain final answer); artifacts is an array of strings or objects and unresolved_items is an array of strings (both default to []). blocked is a worker-declared boolean or null (the worker status blocked also sets it true); next_human_action is a worker-declared string or null. attempted_methods is an array of strings (default []). Failed, cancelled and empty receipts keep the fields of the last structured declaration the worker left in that turn, never plain text. Origins are accepted from any source (turn/start origin_id, turn/deliver origin_id with delivery=started). 404 origin_not_found when no owner record names the input (a delivery status alone is not one), 404 agent_not_found, 503 input_result_unavailable when a required owner record cannot be read. Only a non-browser process on this host or a holder of the server auth_token as Bearer may call it; any other caller gets 403 caller_not_allowed.",
     "error_example": {
       "request": {
         "path": {
@@ -3115,6 +3141,175 @@
   },
   {
     "category": "routines",
+    "description": "List watches, schedules, routines, delegations, running turns and queued inputs of every node in one answer. Prompts, check inputs, webhook tokens and input text are never returned. complete=false means a node listed as unavailable in sources did not answer; every registered node is asked. A delegation without a recorded end is listed as unconfirmed for seven days, or until its pending next check has passed. requester is null when nobody was recorded. With caller_channel_id the answer is limited to what the requester of the turn running there may see.",
+    "example": {
+      "request": {
+        "query": {
+          "caller_channel_id": "123",
+          "requester": "me"
+        }
+      },
+      "response": {
+        "complete": true,
+        "items": [
+          {
+            "id": "routine:routine-1",
+            "kind": "watch",
+            "name": "Notice watch",
+            "agent_id": "codex",
+            "channel_id": "123",
+            "requester": {
+              "user_id": "456",
+              "agent_id": "codex"
+            },
+            "state": "waiting",
+            "target": "example.com",
+            "one_shot": true,
+            "next_check_at": "2027-01-02T03:05:00Z",
+            "expires_at": null,
+            "allowed_actions": [
+              "stop"
+            ]
+          }
+        ],
+        "sources": [
+          {
+            "node": "node-a",
+            "status": "ok"
+          }
+        ]
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "GET",
+    "params": {
+      "agent_id": {
+        "description": "Only items of this agent",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      },
+      "caller_channel_id": {
+        "description": "Channel of the calling agent turn; narrows the answer to its requester. 403 when no requester can be derived",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      },
+      "channel_id": {
+        "description": "Only items of this channel",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      },
+      "include_ended": {
+        "description": "Also list ended items, default false",
+        "location": "query",
+        "required": false,
+        "type": "boolean"
+      },
+      "kind": {
+        "description": "watch, schedule, routine, delegation, turn or queued_input",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      },
+      "requester": {
+        "description": "me with caller_channel_id, or a Discord user id",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      }
+    },
+    "path": "/api/automations"
+  },
+  {
+    "category": "routines",
+    "description": "Stop one item with the turn it opened, or everything one requester started. Watches and schedules end, recurring routines pause, queued inputs are cancelled and running turns are interrupted without a retry. The turn that makes the call is kept and reported as caller_turn. 200 means every result is confirmed; Stopping a delegation also drops its next check; it stays unconfirmed (delegation_execution_unconfirmed) until its end is recorded. 207 means some are failed or unconfirmed and the same request can be sent again. An item the caller may not see is 404.",
+    "example": {
+      "request": {
+        "body": {
+          "action": "stop",
+          "caller_channel_id": "123",
+          "scope": "requester"
+        }
+      },
+      "response": {
+        "action": "stop",
+        "ok": true,
+        "results": [
+          {
+            "id": "routine:routine-1",
+            "result": "stopped"
+          }
+        ],
+        "scope": "requester",
+        "summary": {
+          "stopped": 1
+        }
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "POST",
+    "params": {
+      "action": {
+        "description": "stop",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      },
+      "caller_channel_id": {
+        "description": "Channel of the calling agent turn; limits the call to its requester",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "id": {
+        "description": "Item id from GET /api/automations; required for scope item",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "requester_user_id": {
+        "description": "Discord user id for scope requester when an operator calls without caller_channel_id",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "scope": {
+        "description": "item or requester",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/automations/control"
+  },
+  {
+    "category": "routines",
+    "description": "Report the running turns and queued inputs this node holds, without their text. Other nodes read this route to build GET /api/automations; clients should use that route.",
+    "example": {
+      "request": {},
+      "response": [
+        {
+          "channel_id": 123,
+          "kind": "turn",
+          "message_id": 456,
+          "origins": [],
+          "provider": "claude",
+          "user_id": "789"
+        }
+      ],
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "GET",
+    "params": {},
+    "path": "/api/automations/inputs"
+  },
+  {
+    "category": "routines",
     "description": "List durable routines with optional agent/status filters. Each routine includes its configured `post_prompt` and carries `last_run`: its newest run in the `/api/routines/{id}/runs` record shape, or null before the first run.",
     "example": {
       "request": {
@@ -3460,6 +3655,12 @@
         "location": "body",
         "required": false,
         "type": "boolean"
+      },
+      "requester_channel_id": {
+        "description": "Channel of agent_id the request came from. The server records the person whose turn is running there as the requester; without such a turn the requester stays unknown",
+        "location": "body",
+        "required": false,
+        "type": "string"
       },
       "runner": {
         "description": "Optional QuickJS runner; requires execution_mode. Its script_ref, if supplied, must match the top-level script_ref",
@@ -3823,7 +4024,7 @@
         "channel_id": "1311000000000000002",
         "cleared": true,
         "discarded_count": 0,
-        "notice": "세션을 초기화했어요.\n대기 메시지 0건을 비웠어요.",
+        "notice": "세션을 초기화했어요.",
         "notice_message_id": "1311000000000000003",
         "provider": "claude",
         "reason": null,
@@ -3961,6 +4162,12 @@
       },
       "expected_execution_id": {
         "description": "Delegation stop fence. The execution_id input-result reported; omit it for a delegation still waiting. 409 delegation_execution_changed or delegation_already_ended when the state moved on.",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "expected_message_id": {
+        "description": "Cancel only while this Discord message id is the running turn; otherwise 409. Cannot be combined with force",
         "location": "body",
         "required": false,
         "type": "string"
@@ -6811,17 +7018,25 @@
   },
   {
     "category": "ops",
-    "description": "Whether this browser is a connected owner device: {authenticated, user: {id, name, role, color} | null, expires_at | null}. An expired, revoked or former owner's session reads as not authenticated. A session last renewed 24 hours ago or more is extended to 90 days and the same cookie is set again. All /api/user-session responses are Cache-Control: no-store without an ETag.",
+    "description": "Whether this browser is a connected device of the owner or a registered member: {authenticated, user: {id, name, role, color} | null, expires_at | null}. An expired, revoked or former owner's session reads as not authenticated. A session last renewed 24 hours ago or more is extended to 90 days and the same cookie is set again. All /api/user-session responses are Cache-Control: no-store without an ETag.",
     "method": "GET",
     "path": "/api/user-session",
     "subcategory": "auth"
   },
   {
     "category": "ops",
-    "description": "Ask the owner to connect this browser. 201 {pairing} sets the HttpOnly adk_pairing cookie (10 minutes) and the bot sends discord.owner_id one DM with the same two-digit display_code and the buttons 이 기기 연결 and 거절. Nothing is typed anywhere. A browser whose request is still waiting gets 200 with the same pairing and no second DM; after dm_state failed a new request is made. pairing is {pairing_id, display_code, state, dm_state, expires_at}: state is pending, approved, rejected, expired or consumed, and dm_state is pending, sent or failed. A request lives 5 minutes and an approval 5 more. Requires an Origin that matches Host (403 origin_mismatch). 429 pairing_rate_limited with Retry-After after 3 new requests in 10 minutes; 503 owner_not_configured. The body is {}.",
+    "description": "Ask the owner, or the registered user named in user_id, to connect this browser. 201 {pairing} sets the HttpOnly adk_pairing cookie (10 minutes) and the bot sends that user (discord.owner_id without user_id) one DM with the same two-digit display_code and the buttons 이 기기 연결 and 거절. Nothing is typed anywhere. A browser whose request is still waiting gets 200 with the same pairing and no second DM; after dm_state failed a new request is made. pairing is {pairing_id, display_code, state, dm_state, expires_at}: state is pending, approved, rejected, expired or consumed, and dm_state is pending, sent or failed. A request lives 5 minutes and an approval 5 more. Requires an Origin that matches Host (403 origin_mismatch). 429 pairing_rate_limited with Retry-After after 3 new requests in 10 minutes; 404 user_not_found; 503 owner_not_configured. Only the user who got the DM can press the buttons.",
     "method": "POST",
     "path": "/api/user-session/pairings",
-    "subcategory": "auth"
+    "subcategory": "auth",
+    "params": {
+      "user_id": {
+        "description": "Id from GET /api/users; the owner when omitted",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      }
+    }
   },
   {
     "category": "ops",
@@ -6840,7 +7055,7 @@
   },
   {
     "category": "ops",
-    "description": "Exchange an approved pairing for a 90-day session. Only the browser holding the adk_pairing cookie may do it, and only once: concurrent calls issue one session. 200 answers like GET /api/user-session, sets the HttpOnly adk_user_session cookie and clears adk_pairing. Requires an Origin that matches Host (403 origin_mismatch). 403 pairing_browser_mismatch, pairing_rejected or owner_required (the owner changed); 409 pairing_pending or pairing_already_used; 410 pairing_expired; 503 owner_not_configured.",
+    "description": "Exchange an approved pairing for a 90-day session. Only the browser holding the adk_pairing cookie may do it, and only once: concurrent calls issue one session. 200 answers like GET /api/user-session, sets the HttpOnly adk_user_session cookie and clears adk_pairing. Requires an Origin that matches Host (403 origin_mismatch). 403 pairing_browser_mismatch, pairing_rejected or owner_required (the owner or this user's Discord account changed); 409 pairing_pending or pairing_already_used; 410 pairing_expired; 503 owner_not_configured.",
     "method": "POST",
     "params": {
       "pairing_id": {
@@ -6858,6 +7073,73 @@
     "description": "Disconnect this device: the session in the adk_user_session cookie is revoked and the cookie cleared. Answers {revoked: true} also without a session. Requires an Origin that matches Host (403 origin_mismatch).",
     "method": "DELETE",
     "path": "/api/user-session",
+    "subcategory": "auth"
+  },
+  {
+    "category": "ops",
+    "description": "Registered dashboard users, owner first: {users: [{id, name, role, color, discord_user_id, revision}]}. role is owner or member. Supports ETag with If-None-Match. At most four dashboard reads use the database at once; a read that waits 2 seconds answers 503 dashboard_busy with Retry-After: 1.",
+    "method": "GET",
+    "path": "/api/users",
+    "subcategory": "auth"
+  },
+  {
+    "category": "ops",
+    "description": "Register a member. 201 {user}. Only a connected owner device may do it (403 user_session_required or owner_required) and the Origin must match Host (403 origin_mismatch). The role is always member: a role field answers 400 invalid_body. 409 discord_user_exists; 422 name_invalid, color_invalid or discord_user_id_invalid.",
+    "method": "POST",
+    "params": {
+      "name": {
+        "description": "1 to 80 characters",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      },
+      "color": {
+        "description": "#RRGGBB",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      },
+      "discord_user_id": {
+        "description": "Discord user id that approves this user's devices",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/users",
+    "subcategory": "auth"
+  },
+  {
+    "category": "ops",
+    "description": "Change a user's name or color. 200 {user}. Same access rules as POST /api/users. The role and the Discord user cannot be changed: those fields answer 400 invalid_body. 404 user_not_found; 409 user_revision_conflict with expected_revision and current_revision; 422 name_invalid or color_invalid.",
+    "method": "PATCH",
+    "params": {
+      "user_id": {
+        "description": "User id",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "expected_revision": {
+        "description": "Revision previously read",
+        "location": "body",
+        "required": true,
+        "type": "integer"
+      },
+      "name": {
+        "description": "1 to 80 characters",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "color": {
+        "description": "#RRGGBB",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      }
+    },
+    "path": "/api/users/{user_id}",
     "subcategory": "auth"
   },
   {

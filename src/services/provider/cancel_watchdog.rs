@@ -17,7 +17,6 @@ impl crate::services::process::reaping::ReapingChild {
     }
 }
 
-/// Poll one cancellation boundary. The token remains the sole owner of its target.
 pub(crate) fn poll_cancel_watchdog(token: &CancelToken, label: &'static str) -> bool {
     if token.is_completion_cleanup() {
         tracing::debug!(

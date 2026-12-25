@@ -12,6 +12,7 @@ from nextest_removal import PlanError
 
 
 RECEIPT = "base-failed-tests.json"
+BUILD_WORKFLOWS = ("ci-main-build.yml", "ci-main.yml")
 
 
 def failed_ids(problems, cases, row):
@@ -70,18 +71,19 @@ def summary(rows):
 
 
 def download(repo, sha, temp):
-    endpoint = f"repos/{repo}/actions/workflows/ci-main.yml/runs?branch=main&head_sha={sha}&per_page=20"
-    for run in json.loads(subprocess.check_output(["gh", "api", endpoint], timeout=30))["workflow_runs"]:
-        rid = run["id"]
-        if (run["event"] not in ("push", "workflow_dispatch") or run["head_branch"] != "main"
-                or run["path"] != ".github/workflows/ci-main.yml" or run["head_sha"] != sha
-                or (run["repository"] or {}).get("full_name") != repo
-                or (run["head_repository"] or {}).get("full_name") != repo or type(rid) is not int or rid <= 0):
-            continue
-        folder = temp / str(rid)
-        if subprocess.run(["gh", "run", "download", str(rid), "--repo", repo, "--name", "nextest-plan",
-                           "--dir", str(folder)], timeout=600).returncode == 0:
-            return rid, folder / "plan/plan.json"
+    for workflow in BUILD_WORKFLOWS:
+        endpoint = f"repos/{repo}/actions/workflows/{workflow}/runs?branch=main&head_sha={sha}&per_page=20"
+        for run in json.loads(subprocess.check_output(["gh", "api", endpoint], timeout=30))["workflow_runs"]:
+            rid = run["id"]
+            if (run["event"] not in ("push", "workflow_dispatch") or run["head_branch"] != "main"
+                    or run["path"] != f".github/workflows/{workflow}" or run["head_sha"] != sha
+                    or (run["repository"] or {}).get("full_name") != repo
+                    or (run["head_repository"] or {}).get("full_name") != repo or type(rid) is not int or rid <= 0):
+                continue
+            folder = temp / str(rid)
+            if subprocess.run(["gh", "run", "download", str(rid), "--repo", repo, "--name", "nextest-plan",
+                               "--dir", str(folder)], timeout=600).returncode == 0:
+                return rid, folder / "plan/plan.json"
     raise PlanError(f"no downloadable CI Main nextest-plan for base {sha}")
 
 

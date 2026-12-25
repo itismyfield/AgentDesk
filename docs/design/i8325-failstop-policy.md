@@ -1,4 +1,6 @@
 # #8325 / #8962: 정지·격리·재시도 결정표
+
+<!-- doc-path-refs: removed src/services/discord/outbound/o_delivery_manifest.rs -->
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/crash_resume_guard.rs src/services/discord/recovery_engine/herdr_before_start_restart.rs -->
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/herdr_row_end.rs src/services/discord/recovery_engine/herdr_row_end/diagnostics.rs -->
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/herdr_row_end_live.rs src/services/discord/recovery_engine/herdr_row_end_tests.rs -->
@@ -33,7 +35,7 @@
 | (a) | `src/services/tui_o/writer/host/fresh_input.rs`의 `initial_fresh_refusal` | 검증된 Codex 신규 실행의 writer·권위 준비 증거 부재 → 해당 입력만 보류. 기존 증거 wake와 진단 이벤트 유지. 입력이 비었거나 실행이 종료된 것으로 간주하지 않는다. | 0건 |
 | (c) | `src/services/tui_o/alarm.rs:281` · `src/services/tui_o/alarm.rs:399` | 경보 outbox 오류·10초 timeout. 기존 1/2/4/8/16/30초 backoff와 최초 포함 12회. 수락 확인/기존 활성 중복만 완료, 상한은 Exhausted 및 오류 로그. health와 사건 키는 보존, 새 장애 또는 실제 재시작 때 재통지 가능. | 0건 |
 
-| (a) | `src/services/tui_o/writer/actor/codex_submission.rs:316` · [이전 새 root 전환](https://github.com/itismyfield/AgentDesk/blob/320e04cd90b307004370cb5cddd3df4fa30ab009/src/services/tui_o/writer/actor/fresh_resume.rs#L85) (#7651에서 제거) · `src/services/tui_o/writer/restart_end.rs:635` | 제출 커밋·새 root 전환·재시작 종료 증거가 안전하게 정산되지 않음 → 해당 채널과 정확한 source. 임의 문자 입력, 원장 seal, 출력 replay 금지. 검증된 경계·권위로 재개. | 0건 |
+| (a) | [이전 Codex 제출 커밋](https://github.com/itismyfield/AgentDesk/blob/3ff3cd9e3c346ed1bbde46b285a226433c966f71/src/services/tui_o/writer/actor/codex_submission.rs#L316) (#9307에서 제거) · [이전 새 root 전환](https://github.com/itismyfield/AgentDesk/blob/320e04cd90b307004370cb5cddd3df4fa30ab009/src/services/tui_o/writer/actor/fresh_resume.rs#L85) (#7651에서 제거) · `src/services/tui_o/writer/restart_end.rs:635` | 제출 커밋·새 root 전환·재시작 종료 증거가 안전하게 정산되지 않음 → 해당 채널과 정확한 source. 임의 문자 입력, 원장 seal, 출력 replay 금지. 검증된 경계·권위로 재개. | 0건 |
 | (a) | `src/services/tui_o/writer/renumbered.rs:119` · `src/services/tui_o/writer/historical_hops.rs:10` · `src/services/tui_o/writer/rotation/source_refresh.rs:25` · `src/services/tui_o/writer/rotation/scoped.rs:72` · `src/services/tui_o/writer/rotation/codex_end.rs:21` · `src/services/tui_o/writer/rotation/codex_fresh.rs:183` · `src/services/tui_o/writer/rotation/clear_end.rs:26` | 원본 바이트 변조·복원 실패, 바인딩 정본·커서·경계 불일치 → 해당 연결 또는 채널. 손실 위험인 증거를 다시 관측하고 동일 실행 확인 후만 재개, writer 중단 시 같은 경보 경로. | 4건 · 마지막 12-17 18:10 |
 
 ## 입력 보류와 임대
@@ -66,7 +68,7 @@
 | (a) | `src/services/discord/recovery_engine/restore_persist_outcome.rs:15` · `src/services/discord/recovery_engine/routing_orphan.rs:156` · `src/services/discord/recovery_engine/herdr_before_start_restart.rs:191` · `src/services/discord/recovery_engine/crash_resume_guard.rs:157` | canary·원본 증명·pane·종료 영수증 및 재생 마커 불명 → 해당 행/감시자 실패를 드러내고 부적절한 원본을 붙이지 않는다. 기존 행과 증거 보존, 명명 가능한 실패만 다루는 기존 dead-letter 유지. | 0건 |
 | (b) | `src/services/discord/recovery_engine/restore_inflight.rs:198` · `src/services/discord/recovery_engine/restore_inflight/runtime_kind_skip.rs:21` | 저장된 실행 형식이 구동 가능한 형식이 아님 → 정확한 행의 기존 실패 정산·재요청 안내만 수행, 다른 채널이나 형식을 추측해 재시작하지 않는다. 형제 노드가 이미 담당하거나 운영자가 rebind한 경우는 오류로 바꾸지 않는다. | 0건 |
 
-| (a) | `src/services/session_host/resolve.rs:239` · `src/services/session_host/resolve.rs:452` · `src/services/discord/recovery_engine/host_reconcile.rs:50` | source/host 증거가 충돌하거나 정확한 로컬 Herdr endpoint가 없음 → 그 엔드포인트의 입력·전환 불허. 권위 판정은 읽기 전용으로 유지하며 별도 기본 소켓·레코드로 폴백하지 않는다. 위 실행 증명 호출부에서 경보. | 로그 문자열 없음 |
+| (a) | `src/services/session_host/resolve.rs` · `src/services/session_host/resolve.rs` · `src/services/discord/recovery_engine/host_reconcile.rs:50` | source/host 증거가 충돌하거나 정확한 로컬 Herdr endpoint가 없음 → 그 엔드포인트의 입력·전환 불허. 권위 판정은 읽기 전용으로 유지하며 별도 기본 소켓·레코드로 폴백하지 않는다. 위 실행 증명 호출부에서 경보. | 로그 문자열 없음 |
 | (a) | `src/services/discord/recovery_engine/restore_inflight/replay_hold.rs:37` · `src/services/discord/recovery_engine/restore_inflight.rs:1413` · `src/services/discord/startup_reclaim.rs:307` | projection·입수의 신원 또는 재시작 cleanup anchor 불명 → 해당 replay/cleanup만 차단. 진짜 busy/다른 정본의 anchor는 보존이 정상, 미완료 재생을 완료로 바꾸지 않는다. | 로그 문자열 없음 |
 
 운영 관측 열은 `~/.adk/release/logs`의 dcserver 운영 로그(`dcserver.stdout.log`와 순환본 `.1`~`.10`, 2026-12-10 10:08 ~ 12-17 23:59 KST)에서 해당 계기의 로그 문자열이 나온 줄 수와 마지막 시각(KST)이다. (c) 행에 상한을 따로 적지 않았으면 상한 도달 문자열 기준이다. 행별 검색 문자열은 문서가 아니라 PR 본문에 있다. `로그 문자열 없음`은 그 계기가 운영 로그 수준(INFO 이상)의 고유 문자열을 남기지 않는다는 뜻이다. writer 경보는 같은 사유가 해제될 때까지 한 번만 로그에 남으므로 건수는 발생 횟수의 하한이다.

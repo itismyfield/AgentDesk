@@ -2,6 +2,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom};
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -10,6 +11,9 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::domain::file_sync::fsync_parent_dir;
+use crate::services::platform::private_file::create_private;
+#[cfg(windows)]
+use crate::services::platform::private_file::windows as private_windows;
 use crate::services::tui_o::store::{append_file_synced, replace_private};
 
 pub const LOG: &str = "relay.log";
@@ -66,8 +70,20 @@ pub(super) fn invalid(msg: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, msg)
 }
 
+pub(super) fn create_directory(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    fs::DirBuilder::new().mode(0o700).create(dir)?;
+    #[cfg(windows)]
+    private_windows::create_directory(dir)?;
+    check_directory(dir)
+}
+
 pub(super) fn check_directory(dir: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    let meta = windows::open(dir)?.metadata()?;
+    #[cfg(unix)]
     let meta = fs::symlink_metadata(dir)?;
+    #[cfg(unix)]
     private(&meta, 0o700)?;
     if !meta.is_dir() {
         return Err(invalid("invalid relay directory"));
@@ -111,6 +127,29 @@ pub(super) fn instance_socket_address(dir: &Path, root: &Path, cwd: &Path) -> io
     Ok(address.join(relative).join(SOCKET))
 }
 
+#[cfg(windows)]
+pub(super) fn publish_pipe(dir: &Path, id: Uuid) -> io::Result<()> {
+    replace_private(&socket_address(dir)?, id.as_bytes())
+}
+
+#[cfg(windows)]
+pub(super) fn pipe_id(dir: &Path) -> io::Result<Uuid> {
+    check_directory(dir)?;
+    let mut id = [0; 16];
+    let mut endpoint = open_private(&socket_address(dir)?)?;
+    if endpoint.metadata()?.len() != 16 {
+        return Err(invalid("invalid relay endpoint"));
+    }
+    endpoint.read_exact(&mut id)?;
+    Ok(Uuid::from_bytes(id))
+}
+
+#[cfg(windows)]
+pub(super) fn check_socket(dir: &Path) -> io::Result<()> {
+    pipe_id(dir).map(drop)
+}
+
+#[cfg(unix)]
 pub(super) fn check_socket(dir: &Path) -> io::Result<()> {
     check_directory(dir)?;
     let meta = fs::symlink_metadata(dir.join(SOCKET))?;
@@ -121,6 +160,7 @@ pub(super) fn check_socket(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 fn private(meta: &fs::Metadata, mode: u32) -> io::Result<()> {
     if meta.permissions().mode() & 0o777 != mode || meta.uid() != unsafe { libc::geteuid() } {
         return Err(io::Error::new(
@@ -132,11 +172,15 @@ fn private(meta: &fs::Metadata, mode: u32) -> io::Result<()> {
 }
 
 pub(super) fn open_private(path: &Path) -> io::Result<File> {
+    #[cfg(windows)]
+    let file = windows::open(path)?;
+    #[cfg(unix)]
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
     let meta = file.metadata()?;
+    #[cfg(unix)]
     private(&meta, 0o600)?;
     if !meta.is_file() {
         return Err(invalid("invalid relay file"));
@@ -193,6 +237,8 @@ pub enum Record {
         action: Action,
     },
     Inbound {
+        #[serde(default, skip_serializing_if = "Value::is_null")]
+        tool_images: Value,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         terminal_at: Option<chrono::DateTime<chrono::Utc>>,
         #[serde(rename = "raw_b64", with = "raw_bytes")]
@@ -281,15 +327,10 @@ pub(super) struct Journal {
 impl Journal {
     pub(super) fn create(dir: &Path, header: &Header) -> io::Result<Self> {
         header.validate()?;
-        fs::DirBuilder::new().mode(0o700).create(dir)?;
-        check_directory(dir)?;
+        create_directory(dir)?;
         fsync_parent_dir(dir)?;
         let path = dir.join(LOG);
-        let file = OpenOptions::new()
-            .append(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)?;
+        let file = create_private(&path, true)?;
         fsync_parent_dir(&path)?;
         let mut journal = Self {
             file,
@@ -409,10 +450,18 @@ impl Prefix {
 
     pub(super) fn changed(&self, dir: &Path) -> io::Result<bool> {
         check_directory(dir)?;
-        let current = open_private(&dir.join(LOG))?.metadata()?;
-        let held = self.file.metadata()?;
-        Ok((current.dev(), current.ino()) != (held.dev(), held.ino())
-            || current.len() < self.limit.end)
+        let current = open_private(&dir.join(LOG))?;
+        #[cfg(unix)]
+        let identity = |file: &File| -> io::Result<_> {
+            let meta = file.metadata()?;
+            Ok((meta.dev(), meta.ino()))
+        };
+        #[cfg(windows)]
+        let identity = |file: &File| {
+            crate::services::platform::windows_file_stat::file(file).map(|s| s.identity)
+        };
+        Ok(identity(&current)? != identity(&self.file)?
+            || current.metadata()?.len() < self.limit.end)
     }
 
     pub(super) fn replay_before(
@@ -491,5 +540,72 @@ impl Prefix {
             },
             record,
         }))
+    }
+}
+
+#[cfg(windows)]
+pub(super) mod windows {
+    use super::*;
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use std::os::windows::io::AsRawHandle;
+    use std::ptr::{addr_of_mut, null_mut};
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
+    use windows_sys::Win32::Security::*;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+
+    pub(in crate::services::agy_acp::relay) fn verify(handle: &impl AsRawHandle) -> io::Result<()> {
+        let mut user = private_windows::User::default();
+        let sid = private_windows::current_user(&mut user)?;
+        let (mut owner, mut acl, mut sd, mut ace) =
+            (null_mut(), null_mut(), null_mut(), null_mut());
+        // SAFETY: GetSecurityInfo owns the returned descriptor, including its ACL and owner, until LocalFree.
+        unsafe {
+            let rc = GetSecurityInfo(
+                handle.as_raw_handle(),
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                &mut owner,
+                null_mut(),
+                &mut acl,
+                null_mut(),
+                &mut sd,
+            );
+            if rc != 0 {
+                return Err(io::Error::from_raw_os_error(rc as i32));
+            }
+            let private = !owner.is_null()
+                && EqualSid(owner, sid) != 0
+                && !acl.is_null()
+                && (*acl).AceCount == 1
+                && GetAce(acl, 0, &mut ace) != 0
+                && (*ace.cast::<ACE_HEADER>()).AceType == 0
+                && EqualSid(
+                    addr_of_mut!((*ace.cast::<ACCESS_ALLOWED_ACE>()).SidStart).cast(),
+                    sid,
+                ) != 0;
+            LocalFree(sd);
+            if !private {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "invalid relay owner or ACL",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn open(path: &Path) -> io::Result<File> {
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?;
+        if file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(invalid("relay reparse point"));
+        }
+        verify(&file)?;
+        Ok(file)
     }
 }

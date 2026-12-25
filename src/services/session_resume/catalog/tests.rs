@@ -1,11 +1,11 @@
 pub(crate) use super::test_support::Fixture;
 use super::*;
+use crate::services::session_selector_validity::Probe;
 use filetime::{FileTime, set_file_mtime};
 use std::io::Write;
 use std::sync::Mutex;
 use std::time::Duration;
 
-/// Run `body` with this thread's log events captured as plain text.
 fn logged<T>(body: impl FnOnce() -> T) -> (T, String) {
     #[derive(Clone, Default)]
     struct Logs(std::sync::Arc<Mutex<Vec<u8>>>);
@@ -99,7 +99,7 @@ async fn codex_direct_resume_rechecks_the_transcript_at_the_seven_day_boundary()
         serde_yaml::to_string(&serde_json::json!({
             "version": 1, "agents": {},
             "provider_auth_profiles": {"backup": {"provider": "codex", "home": backup}},
-            "provider_auth_fallbacks": {"codex": {"enabled": true}}
+            "provider_auth_fallbacks": {"codex": {"fallback_profile": "backup"}}
         }))
         .unwrap(),
     )
@@ -108,12 +108,26 @@ async fn codex_direct_resume_rechecks_the_transcript_at_the_seven_day_boundary()
     let path = root.join(format!("rollout-2026-12-06T00-00-00-{PRIOR}.jsonl"));
     fs::write(
         &path,
-        format!(
-            "{}\n",
+        [
             serde_json::json!({
                 "type": "session_meta", "payload": {"id": PRIOR, "cwd": f.current}
-            })
-        ),
+            }),
+            serde_json::json!({
+                "type": "response_item", "payload": {"type": "message", "role": "developer",
+                    "content": [{"type": "input_text", "text": "규칙 ".repeat(20_000)}]}
+            }),
+            serde_json::json!({
+                "type": "response_item", "payload": {"type": "message", "role": "user",
+                    "content": [{"type": "input_text",
+                        "text": "<environment_context>\n  <cwd>/tmp</cwd>\n</environment_context>"}]}
+            }),
+            serde_json::json!({
+                "type": "response_item", "payload": {"type": "message", "role": "user",
+                    "content": [{"type": "input_text", "text": "[User: 예시 (ID: 42)] 빌드가 왜 느려?"}]}
+            }),
+        ]
+        .map(|record| format!("{record}\n"))
+        .concat(),
     )
     .unwrap();
     let observed = SystemTime::UNIX_EPOCH
@@ -139,23 +153,36 @@ async fn codex_direct_resume_rechecks_the_transcript_at_the_seven_day_boundary()
     assert_eq!(check(), Err(CodexTargetFailure::Expired));
     backdate(Duration::from_secs(6 * 86400));
     assert!(check().is_ok());
-    let offered = || {
+    let offered = |partial: &str| {
         provider_choices(
-            crate::services::agent_protocol::RuntimeHandoffKind::CodexTui,
+            crate::services::provider::ProviderKind::Codex,
             42,
             f.current.display().to_string(),
             None,
             HashSet::new(),
-            PRIOR.into(),
+            partial.into(),
             Instant::now() + Duration::from_secs(2),
         )
     };
     assert!(
-        offered().await.iter().any(|item| item.session_id == PRIOR),
+        offered(PRIOR)
+            .await
+            .iter()
+            .any(|item| item.session_id == PRIOR),
         "resumable Codex rollout missing from autocomplete"
     );
+    let labels: Vec<_> = offered("")
+        .await
+        .into_iter()
+        .map(|item| item.label)
+        .collect();
+    assert_eq!(
+        labels,
+        ["빌드가 왜 느려? · 6일 전 · claude-adk-cc-20260101-000001"]
+    );
+    assert_eq!(offered("느려").await.len(), 1);
     backdate(Duration::from_secs(8 * 86400));
-    assert!(offered().await.is_empty());
+    assert!(offered("").await.is_empty());
     fs::remove_file(&path).unwrap();
     assert_eq!(check(), Err(CodexTargetFailure::TranscriptMissing));
 }
@@ -207,12 +234,12 @@ fn fresh_exact_boundary_old_and_absent_sources_are_the_same_age_rule_before_host
         stamp(2);
         assert!(other_cwd.expired(now).is_none());
         assert_eq!(fallback.age_evidence(now), AgeEvidence::NotOldOrUnknown);
-        for days in [6, 7] {
+        for days in [1, 2] {
             stamp(days);
             assert!(probe.expired(now).is_none());
             assert!(fallback.expired(now).is_none());
         }
-        for days in [8, 30] {
+        for days in [3, 30] {
             stamp(days);
             let captured = probe.expired(now).expect("old exact provider transcript");
             assert_eq!(fallback.expired(now).as_ref(), Some(&captured));
@@ -235,7 +262,7 @@ fn fresh_exact_boundary_old_and_absent_sources_are_the_same_age_rule_before_host
             }
             assert!(probe.still_expired(&captured));
             assert_eq!(captured.path(), path.as_path());
-            stamp(6);
+            stamp(1);
             assert!(
                 !probe.still_expired(&captured),
                 "a newer writer revoked the old age proof"
@@ -252,7 +279,7 @@ fn fresh_exact_boundary_old_and_absent_sources_are_the_same_age_rule_before_host
                     Some(&old)
                 );
                 let sibling = f.transcript(&f.sibling, PRIOR, "{}\n", 1000);
-                set_file_mtime(&sibling, age(2)).unwrap();
+                set_file_mtime(&sibling, age(1)).unwrap();
                 assert_eq!(fallback.age_evidence(now), AgeEvidence::NotOldOrUnknown);
                 let with_fresh = current_first.age_evidence(now);
                 let still_expired = current_first.still_expired(&old);
@@ -405,7 +432,6 @@ fn an_id_the_active_home_holds_is_listed_and_resumed_from_the_active_home_only()
         listed[0].label
     );
     assert!(!listed[0].label.contains(" · home "), "{}", listed[0].label);
-    // A declared home is offered only while the copy would land in the home the next launch reads.
     let offered = |launch| offered_homes(homes.to_vec(), Some(&f.home), launch);
     assert_eq!(offered(Ok(None)), homes);
     assert_eq!(offered(Ok(Some(&f.home))), homes);

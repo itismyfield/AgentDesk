@@ -32,6 +32,8 @@ pub use hook::{HookClaim, RunPlacement, hook_token_hash};
 mod observation_values;
 mod observations;
 mod once;
+pub use once::INPUT_LOCK;
+use once::routine_input_origin;
 mod pause_resume;
 mod records;
 mod recovery;
@@ -39,6 +41,8 @@ mod retirement;
 mod run_discord_log;
 
 mod run_history;
+mod stop;
+pub use stop::{AutomationRow, RoutineStop};
 
 use chrono::{DateTime, Utc};
 use observation_values::{
@@ -46,8 +50,8 @@ use observation_values::{
 };
 pub(super) use records::CloseOutcome;
 pub use records::{
-    RoutineLifecycle, RoutineMetrics, RoutineRecord, RoutineRunDayCounts, RoutineRunRecord,
-    RoutineRunSearchRecord,
+    RoutineLifecycle, RoutineMetrics, RoutineRecord, RoutineRequester, RoutineRunDayCounts,
+    RoutineRunRecord, RoutineRunSearchRecord,
 };
 pub use run_history::RUNS_STARTED_BETWEEN_SQL;
 use serde::Deserialize;
@@ -66,9 +70,6 @@ const RUN_LEASE_SECS: i64 = ROUTINE_RUN_LEASE_SECS as i64;
 pub(super) const ROUTINE_HISTORY_GUIDANCE: &str =
     "대시보드의 ‘루틴’ 화면에서 해당 루틴의 실행 이력과 오류를 확인해 주세요.";
 
-/// pause_reason column values written to `routines.pause_reason`.
-/// The column is nullable: pre-existing paused rows retain NULL (unknown cause)
-/// and are conservatively excluded from auto-resume.
 pub const PAUSE_REASON_FAILURE: &str = "failure";
 pub const PAUSE_REASON_MANUAL: &str = "manual";
 pub const PAUSE_REASON_DECISION: &str = "decision";
@@ -85,11 +86,6 @@ pub fn is_resume_routine_requires_next_due_at(error: &anyhow::Error) -> bool {
     error.is::<ResumeRoutineRequiresNextDueAt>()
 }
 
-/// Durable PG-backed store for routines and routine_runs.
-///
-/// All mutating operations are transaction-scoped. Callers never hold a
-/// connection across JS execution — claim and finish are always separate
-/// transactions (see M-1 in PRD review notes).
 #[derive(Clone)]
 pub struct RoutineStore {
     pool: Arc<PgPool>,
@@ -244,6 +240,7 @@ impl RoutineStore {
             r#"
             FROM routines
             WHERE id = $1 AND agent_id IS NOT DISTINCT FROM $2 AND execution_mode IS NOT DISTINCT FROM $3
+              AND provider IS NOT DISTINCT FROM $4
               AND status = 'enabled'
               AND in_flight_run_id IS NULL
               AND NOT wake_on_check
@@ -251,7 +248,7 @@ impl RoutineStore {
             FOR UPDATE SKIP LOCKED
             "#
         ))
-        .bind(routine_id).bind(&placement.agent_id).bind(&placement.execution_mode)
+        .bind(routine_id).bind(&placement.agent_id).bind(&placement.execution_mode).bind(&placement.choice.provider)
         .fetch_optional(&mut *tx)
         .await
         .map_err(|e| anyhow!("claim run-now routine {routine_id}: select candidate: {e}"))?;
@@ -269,7 +266,12 @@ impl RoutineStore {
             {
                 channel = crate::db::agents::load_agent_channel_bindings_on(&mut *tx, agent)
                     .await?
-                    .and_then(|row| row.primary_channel())
+                    .and_then(|bindings| match placement.choice.provider.as_deref() {
+                        Some(name) => crate::domain::provider::ProviderKind::from_str(name)
+                            .filter(|kind| kind.is_supported())
+                            .and_then(|kind| bindings.bound_parent_channel(&kind)),
+                        None => bindings.primary_channel(),
+                    })
                     .as_deref()
                     .and_then(snowflake);
             }
@@ -879,7 +881,7 @@ mod tests {
         let mut total_bytes = 0usize;
         let item = serde_json::json!({"summary": "aaaa"});
         let item_size = item.to_string().len();
-        let cap = item_size + 1; // only room for 1 item
+        let cap = item_size + 1;
         assert!(bounded_observation_push(
             &mut obs,
             &mut total_bytes,

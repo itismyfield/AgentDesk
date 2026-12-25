@@ -374,7 +374,7 @@ def acp_delivery(root, run, name, *, stage="Complete", terminal=None, destinatio
         body = "\n".join(judge.long_lines(run)) if name == "L" else f"AGY-{run}-{name}"
         terminal = {"Done": {"conversation": "00000000-0000-4000-8000-000000000001", "body": body}}
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"version": 5, "key": {"destination": destination, "id": int(message),
+    path.write_text(json.dumps({"version": 9, "key": {"destination": destination, "id": int(message),
                                                       "nonce": str(uuid.UUID(int=int(message)))},
                                 "ended": stage, "recorded": {"terminal": terminal}}))
 
@@ -745,7 +745,7 @@ class AgyRotation(CellFixture):
         pool, uuid = self.root / "instances", "00000000-0000-4000-8000-000000000001"
         pool.mkdir(mode=0o700)
         write_json(config["state_dir"] / "instance.json", {"instance_id": uuid})
-        with pool_lease.acquire(pool / uuid, uuid):
+        with pool_lease.acquire(pool / uuid, uuid, [CHANNEL]):
             self.assertFalse(instance.pool_idle(config, pool))
         self.assertTrue(instance.pool_idle(config, pool))
 

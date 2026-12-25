@@ -230,7 +230,6 @@ async fn owner_fence_legacy_current_partial_and_target_matrix_pg() {
             if !accepted {
                 assert_eq!(snapshot(&pool, id).await, before);
             }
-            // Keep each claim probe scoped to this case without changing rejected rows.
             sqlx::query("UPDATE intake_outbox SET target_instance_id='parked' WHERE id=$1")
                 .bind(id)
                 .execute(&pool)
@@ -289,7 +288,7 @@ async fn owner_fence_fresh_snapshot_after_transfer_wait_in_repeatable_read_sessi
 
 #[tokio::test]
 async fn owner_fence_sweep_transfer_wait_revalidates_in_repeatable_read_session_pg() {
-    transfer_wait(&[8, 9]).await;
+    transfer_wait(&[8]).await;
 }
 
 #[cfg(test)]
@@ -327,7 +326,6 @@ async fn transfer_wait(actions: &[usize]) {
         let future = async {
             match action {
                 8 => Ok(sweep_stale_pre_accept_claims(&rr, 1).await? != 0),
-                9 => Ok(sweep_stamped_claims(&rr, 1).await? != 0),
                 _ => write(&rr, id, action).await,
             }
         };
@@ -463,10 +461,8 @@ async fn owner_fence_sweeps_and_partial_progress_pg() {
         .await
         .unwrap();
     let before = (snapshot(&pool, stale).await, snapshot(&pool, partial).await);
-    assert_eq!(sweep_stamped_claims(&pool, 1).await.unwrap(), 1);
-    assert_eq!(snapshot(&pool, legacy).await["status"], "claimed");
+    assert_eq!(sweep_stale_pre_accept_claims(&pool, 1).await.unwrap(), 2);
     assert_eq!(snapshot(&pool, current).await["status"], "pending");
-    assert_eq!(sweep_stale_pre_accept_claims(&pool, 1).await.unwrap(), 1);
     assert_eq!(snapshot(&pool, legacy).await["status"], "pending");
     assert_eq!(
         (snapshot(&pool, stale).await, snapshot(&pool, partial).await),
@@ -480,7 +476,7 @@ async fn owner_fence_sweeps_and_partial_progress_pg() {
         RETURN NEW; END $$;
         CREATE TRIGGER refuse_sweep_fixture BEFORE UPDATE ON intake_outbox
         FOR EACH ROW EXECUTE FUNCTION refuse_sweep_fixture();").execute(&pool).await.unwrap();
-    assert!(sweep_stamped_claims(&pool, 1).await.is_err());
+    assert!(sweep_stale_pre_accept_claims(&pool, 1).await.is_err());
     assert_eq!(
         snapshot(&pool, first).await["status"],
         "pending",
@@ -538,7 +534,6 @@ async fn owner_fence_lock_survives_replay_trigger_and_two_writers_pg() {
     let pg = TestPostgresDb::create().await;
     let pool = pg.connect_and_migrate().await;
     let id = seed(&pool, "lock-held", "spawned", true).await;
-    // Only an update of a row that carries replay sources reaches the replay trigger.
     sqlx::query(
         "UPDATE intake_outbox SET replay_source_message_ids = ARRAY[user_msg_id] WHERE id=$1",
     )
@@ -609,7 +604,7 @@ async fn owner_fence_snapshot_cas_and_sweep_token_age_revalidation_pg() {
             if mode == 0 {
                 mark_done(&pool, id, "token").await
             } else {
-                Ok(sweep_stamped_claims(&pool, 1).await? != 0)
+                Ok(sweep_stale_pre_accept_claims(&pool, 1).await? != 0)
             }
         };
         tokio::pin!(writer);

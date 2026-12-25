@@ -40,34 +40,6 @@ fn codex_bootstrap_rereading_the_same_source_gives_the_same_binding() {
     });
 }
 
-#[test]
-fn codex_bootstrap_with_parked_custody_refuses_a_conflicting_file() {
-    fixture(|root| {
-        let path = rollout(root, "source-conflict");
-        std::mem::forget(dedupe::reserve_discord_handoff("codex", SESSION, "origin"));
-        dedupe::observe_codex_prompt_in_turn_at(
-            SESSION,
-            "parked",
-            None,
-            Some("turn-p"),
-            chrono::Utc::now(),
-        );
-        let other = root.join("other.jsonl");
-        std::fs::copy(&path, &other).unwrap();
-        assert!(
-            codex_tui_rehydrated_binding_from_rollout_path(
-                SESSION,
-                &other,
-                Some("source-conflict".into()),
-            )
-            .is_none(),
-            "another known custody source cannot bind this rollout"
-        );
-        assert!(dedupe::runtime_binding_for_tmux_session(SESSION).is_none());
-        assert!(dedupe::durable_handoff_present_for_tests("codex", SESSION));
-    });
-}
-
 fn append_cold_boot_completion(path: &Path, row: &str, turn: &str, prompt: &str) -> u64 {
     use std::io::Write;
     let start = std::fs::metadata(path).unwrap().len();
@@ -93,7 +65,7 @@ fn append_cold_boot_completion(path: &Path, row: &str, turn: &str, prompt: &str)
 }
 
 #[test]
-fn codex_append_cold_boot_without_parked_custody_joins_and_releases_same_frame() {
+fn codex_append_cold_boot_joins_and_releases_same_frame() {
     use crate::services::tui_input::human_frame::{self, history};
     use history::append::{self, Admission, Decision};
 
@@ -128,7 +100,6 @@ fn codex_append_cold_boot_without_parked_custody_joins_and_releases_same_frame()
         append::mark("cold-a", &path, Admission::Admitted).unwrap();
 
         dedupe::reset_state_for_tests();
-        assert!(!dedupe::codex_restore_has_custody(SESSION).unwrap());
         let mut rx = dedupe::subscribe_observed_prompts();
         assert_eq!(
             append_cold_boot_completion(&path, "row-a", "target-a", &frame),
@@ -160,7 +131,6 @@ fn codex_append_cold_boot_without_parked_custody_joins_and_releases_same_frame()
             0,
             "bootstrap must not echo the injected or historical inputs"
         );
-        assert!(!dedupe::codex_restore_has_custody(SESSION).unwrap());
 
         let b_offset = std::fs::metadata(&path).unwrap().len();
         append::register(

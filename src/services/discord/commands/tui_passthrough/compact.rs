@@ -8,6 +8,28 @@ use crate::services::claude_tui::input::compact::Outcome;
 use crate::services::session_host::host_decision::HostDecision;
 use crate::services::session_host::hosted_run;
 
+pub(super) async fn agy_notice(ctx: super::Context<'_>) -> String {
+    use crate::services::turn_orchestrator::{HeadlessTurnStartError, HeadlessTurnStartStatus};
+    let data = ctx.data();
+    let result = (data.shared.router_ports.agy_compact)(
+        ctx.serenity_context(),
+        &data.shared,
+        &data.token,
+        ctx.channel_id(),
+        ctx.author(),
+    )
+    .await;
+    match result {
+        Ok(turn) if turn.status == HeadlessTurnStartStatus::Started => {
+            "대화를 줄이는 중이에요.".into()
+        }
+        Err(HeadlessTurnStartError::Conflict(_)) => BUSY.into(),
+        _ => "/compact를 시작하지 못했어요. 줄일 대화가 아직 없거나 Antigravity 세션이 준비되지 않았어요. 메시지를 먼저 보내 대화를 시작한 뒤 다시 시도해 주세요.".into(),
+    }
+}
+
+const BUSY: &str = "지금은 /compact를 보낼 수 없어요. 현재 작업이 끝난 뒤 다시 시도해 주세요.";
+
 #[derive(PartialEq, Eq)]
 pub(super) struct Approved {
     provider: ProviderKind,

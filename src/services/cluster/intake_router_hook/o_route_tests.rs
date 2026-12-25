@@ -67,12 +67,28 @@ async fn an_o_channel_is_placed_only_on_its_ready_gateway_pg() {
 
     let ready = test_probe::answer_with(|_| true);
     let refused = route(IntakeRoutingMode::Enforce, O).await;
-    assert!(blocked(&refused).contains(RUNNER), "{refused:?}");
+    assert_eq!(
+        refused,
+        IntakeRouterDecision::Blocked {
+            reason: IntakeBlockedReason::Transient(TransientIntake::ExecutionRead)
+        },
+        "an off-gateway placement waits for the gateway instead of being refused"
+    );
     assert_eq!(
         outbox_rows(&pool, O).await,
         0,
         "no row assigned off the gateway"
     );
+    sqlx::query("DELETE FROM sessions WHERE channel_id = $1")
+        .bind(O)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut configured_off = ctx_for_channel(IntakeRoutingMode::Enforce, O);
+    configured_off.node_override_instance_id = Some(RUNNER);
+    let misplaced = try_route_intake(&pool, &configured_off).await;
+    assert!(blocked(&misplaced).contains(RUNNER), "{misplaced:?}");
+    assert_eq!(outbox_rows(&pool, O).await, 0);
     let legacy = route(IntakeRoutingMode::Enforce, LEGACY).await;
     assert!(forwarded_to_runner(&legacy), "{legacy:?}");
     drop(ready);

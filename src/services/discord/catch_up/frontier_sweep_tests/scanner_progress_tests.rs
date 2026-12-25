@@ -1,5 +1,7 @@
 use super::*;
+use crate::services::discord::catch_up::boot_catch_up_with_api;
 use crate::services::discord::catch_up::scan_progress::{self as progress};
+use crate::services::discord::runtime_bootstrap::register_candidates;
 
 #[tokio::test(flavor = "current_thread")]
 async fn phase1_open_retry_pages_past_terminal_noise_to_new_inputs() {
@@ -384,4 +386,249 @@ async fn i10742_guild_and_forum_lists_wait_for_a_discord_request_slot_pg() {
     assert_eq!(requests.load(SeqCst), 2);
     assert_eq!(sent_past_the_cap, 0);
     db.drop().await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn blocked_input_says_it_will_run_and_runs_once_when_unblocked() {
+    use crate::services::cluster::intake_turn::{IntakePromptOrigin, TurnKind};
+    use crate::services::discord::router::{self, boot_probe};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let fx = Fixture::new().await;
+    let channel = ChannelId::new(7_651_400);
+    let (old, input) = (id(1, 700), human(channel, id(2, 30)));
+    fx.seed_checkpoint(channel, old);
+    let (http, server, posts) = recording_agy_thread(7_651_401, channel).await;
+    let deps = router::IntakeDeps {
+        http: &http,
+        cache: None,
+        ctx_for_chained_dispatch: None,
+        shared: &fx.shared,
+        token: "fixture",
+    };
+    let request = router::IntakeRequest {
+        intake_outbox_id: None,
+        channel_id: channel,
+        user_msg_id: input.id,
+        source_message_ids: Vec::new(),
+        busy_followup_retry_user_msg_id: input.id,
+        request_owner: input.author.id,
+        request_owner_name: "requester".into(),
+        user_text: input.content.clone(),
+        reply_to_user_message: false,
+        defer_watcher_resume: false,
+        wait_for_completion: false,
+        merge_consecutive: false,
+        reply_context: None,
+        has_reply_boundary: false,
+        dm_hint: Some(false),
+        turn_kind: TurnKind::Foreground,
+        prompt_origin: IntakePromptOrigin::DiscordHuman,
+        preserve_on_cancel: false,
+    };
+    let _blocked = fx.root.set_value("ADK_INTAKE_ROUTING_MODE", "enforce");
+    boot_probe::dispatch_boot_live_for_tests(&deps, request, || {})
+        .await
+        .unwrap();
+    let notices = posts.lock().unwrap().clone();
+    let held: Vec<_> = notices
+        .iter()
+        .filter(|t| t.contains("보관했고 준비되면 실행합니다"))
+        .collect();
+    assert_eq!(held.len(), 1, "{notices:?}");
+    assert!(notices.iter().all(|t| !t.starts_with("⛔")), "{notices:?}");
+    assert!(
+        held[0].contains("다시 보내지 않으셔도 됩니다"),
+        "the server runs this input itself: {notices:?}"
+    );
+
+    let api = StrictApi::new(&fx.shared)
+        .with_history(channel, vec![own_reply(channel, old), input.clone()]);
+    fx.sweep(&api).await;
+    let queued = discord::mailbox_snapshot(&fx.shared, channel).await;
+    assert_eq!(queued.intervention_queue.len(), 1);
+
+    let _open = fx.root.set_value("ADK_INTAKE_ROUTING_MODE", "disabled");
+    let runs = Arc::new(AtomicUsize::new(0));
+    let done = Arc::new(tokio::sync::Notify::new());
+    let _probe = boot_probe::boot_input_effect_probe_for_tests(runs.clone(), done);
+    let take = || discord::mailbox_take_next_soft_intervention(&fx.shared, &fx.provider, channel);
+    let taken = take().await;
+    let head = taken.intervention.expect("the blocked input was kept");
+    assert_eq!(head.message_id, input.id);
+    let disposition = router::admit_queued_intake(
+        &deps,
+        fx.provider.clone(),
+        channel,
+        &head,
+        head.author_id,
+        "requester".into(),
+        false,
+        false,
+        "blocked_input_test",
+        taken.dispatch_lease,
+    )
+    .await;
+    let router::QueuedAdmissionDisposition::Admitted(admitted) = disposition else {
+        panic!("the unblocked input must be admitted");
+    };
+    router::finish_admitted_queued_intake(&deps, admitted)
+        .await
+        .unwrap();
+    server.abort();
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+    assert!(
+        take().await.intervention.is_none(),
+        "it is queued only once"
+    );
+}
+
+fn gateway(
+    channels: &[(ChannelId, Option<MessageId>)],
+    threads: &[(ChannelId, Option<MessageId>)],
+) -> serenity::cache::Cache {
+    let listed = |kind: u8, entries: &[(ChannelId, Option<MessageId>)]| {
+        entries
+            .iter()
+            .map(|(channel, last)| {
+                serde_json::json!({
+                    "id": channel.to_string(), "guild_id": "42000", "type": kind,
+                    "name": "listed", "position": 0, "permission_overwrites": [],
+                    "last_message_id": last.map(|id| id.to_string()),
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut guild = serde_json::to_value(serenity::model::guild::Guild::default()).unwrap();
+    guild["id"] = serde_json::json!("42000");
+    guild["channels"] = listed(0, channels).into();
+    guild["threads"] = listed(11, threads).into();
+    let mut event: serenity::model::event::GuildCreateEvent =
+        serde_json::from_value(guild).unwrap();
+    let cache = serenity::cache::Cache::new();
+    cache.update(&mut event);
+    cache
+}
+
+async fn boot(fx: &Fixture, api: &StrictApi, gateway: &serenity::cache::Cache) {
+    let http = Arc::new(serenity::Http::new("Bot test-token"));
+    let restored = std::future::ready(());
+    boot_catch_up_with_api(
+        &http,
+        gateway,
+        &fx.shared,
+        &fx.provider,
+        register_candidates,
+        api,
+        restored,
+    )
+    .await;
+}
+
+fn fetched(api: &StrictApi) -> HashSet<ChannelId> {
+    api.fetch_log().into_iter().map(|entry| entry.0).collect()
+}
+
+async fn settled_channels(
+    provider: ProviderKind,
+    channels: &[ChannelId],
+) -> (Fixture, MessageId, MessageId) {
+    let mut fx = Fixture::new().await;
+    fx.provider = provider;
+    fx.restart().await;
+    let (first, last) = (id(1, 200), id(2, 100));
+    let mut api = StrictApi::new(&fx.shared);
+    for &channel in channels {
+        fx.seed_checkpoint(channel, first);
+        api = api.with_history(
+            channel,
+            vec![own_reply(channel, first), own_reply(channel, last)],
+        );
+    }
+    boot(&fx, &api, &gateway(&[], &[])).await;
+    assert_eq!(fetched(&api), channels.iter().copied().collect());
+    fx.restart().await;
+    (fx, first, last)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn restart_fetches_only_channels_whose_gateway_number_moved_or_is_missing() {
+    for provider in [ProviderKind::Claude, ProviderKind::Codex] {
+        let [idle, thread, changed, moved_thread, unnumbered] =
+            [1, 2, 3, 4, 5].map(|n| ChannelId::new(10_968_000 + n));
+        let all = [idle, thread, changed, moved_thread, unnumbered];
+        let (fx, first, last) = settled_channels(provider, &all).await;
+        let (missed, missed_in_thread) = (id(3, 40), id(4, 30));
+        let mut api = StrictApi::new(&fx.shared);
+        for channel in all {
+            api = api.with_history(
+                channel,
+                vec![own_reply(channel, first), own_reply(channel, last)],
+            );
+        }
+        api = api
+            .with_history(changed, vec![human(changed, missed)])
+            .with_history(moved_thread, vec![human(moved_thread, missed_in_thread)]);
+        let gateway = gateway(
+            &[
+                (idle, Some(last)),
+                (changed, Some(missed)),
+                (unnumbered, None),
+            ],
+            &[(thread, Some(last)), (moved_thread, Some(missed_in_thread))],
+        );
+
+        boot(&fx, &api, &gateway).await;
+
+        assert_eq!(
+            fetched(&api),
+            HashSet::from([changed, moved_thread, unnumbered])
+        );
+        let mut inputs = accepted(&api);
+        inputs.sort_unstable();
+        assert_eq!(inputs, [missed.get(), missed_in_thread.get()]);
+        assert!(!fx.shared.channel_restart_recovery_pending(idle));
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn restart_rescans_when_progress_is_damaged_a_retry_is_owed_or_the_last_boot_failed() {
+    let [damaged, owed, limited] = [1, 2, 3].map(|n| ChannelId::new(10_968_100 + n));
+    let (mut fx, first, last) =
+        settled_channels(ProviderKind::Claude, &[damaged, owed, limited]).await;
+    let missed = id(3, 40);
+    let progress = checkpoint_path(fx.root.path(), &fx.provider, damaged)
+        .with_file_name(format!("{damaged}.sweep.json"));
+    assert_eq!(progress::read(&fx.provider, damaged), Some(last.get()));
+    std::fs::write(progress, "{").unwrap();
+    let gateway = gateway(
+        &[
+            (damaged, Some(last)),
+            (owed, Some(last)),
+            (limited, Some(missed)),
+        ],
+        &[],
+    );
+    let mut refused = StrictApi::new(&fx.shared);
+    refused.fetch_failure = Some((false, "429 Too Many Requests".into()));
+    boot(&fx, &refused, &gateway).await;
+    assert!(accepted(&refused).is_empty());
+
+    fx.restart().await;
+    fx.shared
+        .catch_up_retry_pending
+        .insert(owed, new_retry_state(first.get()));
+    let mut api = StrictApi::new(&fx.shared);
+    for channel in [damaged, owed, limited] {
+        api = api.with_history(
+            channel,
+            vec![own_reply(channel, first), own_reply(channel, last)],
+        );
+    }
+    let api = api.with_history(limited, vec![human(limited, missed)]);
+    boot(&fx, &api, &gateway).await;
+
+    assert_eq!(fetched(&api), HashSet::from([damaged, owed, limited]));
+    assert_eq!(accepted(&api), [missed.get()]);
 }

@@ -5,7 +5,7 @@ use super::{
     AgentHandoffError, AgentHandoffTurnResponse, HandoffInput, ReplyRoute, ThreadWorkerHandoff,
     build_agent_handoff_content,
 };
-use crate::services::agents::delegation::record_target;
+use crate::services::agents::delegation::{record_target, request_title};
 use crate::services::discord::health::{HealthRegistry, HttpStart, ThreadTurnRuntime};
 use crate::services::discord::router::HeadlessTurnStartError;
 use crate::services::routines::discord_port::RoutineBotHttpPort;
@@ -54,7 +54,7 @@ impl ThreadWorkerHandoff<'_> {
                     .input_target(provider.as_str(), parent, true)
                     .await
                     .map_err(unavailable)?;
-                let title = format!("위임 · {}", uuid::Uuid::new_v4().simple());
+                let title = request_title(self.prompt);
                 let id = target
                     .open_scoped_thread(parent, &title, self.private)
                     .await
@@ -97,6 +97,7 @@ impl ThreadWorkerHandoff<'_> {
             None => {
                 let outcome = start.start(content).await.map_err(|error| match error {
                     HeadlessTurnStartError::Conflict(error)
+                    | HeadlessTurnStartError::SetupFailed(error)
                     | HeadlessTurnStartError::InvalidTarget(error) => {
                         AgentHandoffError::conflict(error)
                     }

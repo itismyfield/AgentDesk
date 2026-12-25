@@ -1,5 +1,3 @@
-//! A managed writer waits for the binding that an independent relay restores after boot.
-
 use super::*;
 use crate::services::tui_o::{store::OEra, writer::local_retry};
 
@@ -8,7 +6,6 @@ pub(super) enum BindingBoot {
     Existing,
     Rehydrate,
     RehydrateAfter(Duration),
-    Missing,
 }
 
 pub(super) fn remove_binding(mode: BindingBoot) -> Option<dedupe::TuiRuntimeBinding> {
@@ -19,9 +16,6 @@ pub(super) fn remove_binding(mode: BindingBoot) -> Option<dedupe::TuiRuntimeBind
         .expect("capture the actual current incarnation before removing its memory binding");
     assert!(dedupe::clear_tmux_runtime_binding(CANARY_TMUX));
     assert!(dedupe::runtime_binding_for_tmux_session(CANARY_TMUX).is_none());
-    assert!(!dedupe::codex_verified_channel_delivery_allowed(
-        CANARY_CHANNEL
-    ));
     Some(binding)
 }
 
@@ -49,9 +43,6 @@ pub(super) fn rehydrate(
             ),
             "real rehydration publication must succeed"
         );
-        assert!(dedupe::codex_verified_channel_delivery_allowed(
-            CANARY_CHANNEL
-        ));
         eprintln!(
             "B1B_FRESH_PROCESS binding_rehydrated=1 delay_ms={}",
             delay.as_millis()
@@ -73,6 +64,24 @@ async fn ordinary_two_second_rehydration_posts_once_without_alarm_pg() {
     }
 }
 
+pub(super) fn age_saved_retry(root: &std::path::Path, age: Duration) {
+    use crate::services::tui_o::store::{LEDGER_FILE, STORE_DIR_NAME};
+    let path = root
+        .join(STORE_DIR_NAME)
+        .join(CANARY_CHANNEL.to_string())
+        .join(LEDGER_FILE);
+    let ledger = fs::read_to_string(&path).unwrap();
+    let mut lines: Vec<serde_json::Value> = ledger
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let saved = lines.last_mut().unwrap();
+    let at: chrono::DateTime<chrono::Utc> = serde_json::from_value(saved["at"].clone()).unwrap();
+    saved["at"] = json!(at - age);
+    let aged: String = lines.iter().map(|line| format!("{line}\n")).collect();
+    fs::write(&path, aged).unwrap();
+}
+
 pub(super) async fn wait_retry_post(
     store: &OStore,
     era: &OEra,
@@ -80,7 +89,7 @@ pub(super) async fn wait_retry_post(
     serial: u64,
     prior: &[String],
 ) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(35);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(17);
     loop {
         let channel = store.open_channel(era, CANARY_CHANNEL).unwrap().unwrap();
         if channel
@@ -145,15 +154,5 @@ async fn ordinary_fresh_process_idle_history_rehydrates_without_durable_work_pg(
         "::ordinary_fresh_process_idle_history_rehydrates_without_durable_work_pg"
     )) {
         restart_with_binding(Pending::Idle, BindingBoot::Rehydrate).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn ordinary_fresh_process_missing_binding_stays_unpublished_pg() {
-    if test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::ordinary_fresh_process_missing_binding_stays_unpublished_pg"
-    )) {
-        restart_with_binding(Pending::Approval, BindingBoot::Missing).await;
     }
 }

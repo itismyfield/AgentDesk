@@ -34,6 +34,7 @@ pub(in crate::services::discord::router) mod boot_custody;
 pub(in crate::services::discord) mod boot_probe;
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use boot_custody::abort_transient_watch_for_test;
+mod custody_notice_delay;
 mod local_turn;
 mod notice;
 mod policy_channel;
@@ -57,9 +58,9 @@ pub(in crate::services::discord::router) use attachment::{
     prepare_admitted_live_attachments, restore_thread_session,
 };
 pub(in crate::services::discord) use boot_custody::{watch_notice_sources, writer_boot_held};
-use notice::notify_blocked_intake;
+use notice::{BlockedNotice, notify_blocked_intake};
 #[cfg(unix)]
-pub(in crate::services::discord) use queued::fail_writer_front;
+pub(in crate::services::discord) use queued::fail_unstartable_front;
 pub(in crate::services::discord::router) use queued::hand_back_race_lost;
 pub(crate) use queued::{
     QueuedAdmissionDisposition, admit_queued_intake, finish_admitted_queued_intake,
@@ -83,15 +84,18 @@ pub(crate) enum IntakeOrigin {
 
 impl IntakeOrigin {
     fn should_notify_blocked(self, reason: &IntakeBlockedReason) -> bool {
-        !matches!(self, Self::QueuedDrain(_))
-            || matches!(
-                reason,
-                IntakeBlockedReason::NonPortableAttachmentForeignOwner { .. }
-                    | IntakeBlockedReason::NonPortableAttachmentRoutedTarget { .. }
-                    | IntakeBlockedReason::AttachmentUnavailable { .. }
-                    | IntakeBlockedReason::ExternalSessionUnbound
-            )
+        !matches!(self, Self::QueuedDrain(_)) || queue_discards(reason)
     }
+}
+
+fn queue_discards(reason: &IntakeBlockedReason) -> bool {
+    matches!(
+        reason,
+        IntakeBlockedReason::NonPortableAttachmentForeignOwner { .. }
+            | IntakeBlockedReason::NonPortableAttachmentRoutedTarget { .. }
+            | IntakeBlockedReason::AttachmentUnavailable { .. }
+            | IntakeBlockedReason::ExternalSessionUnbound
+    )
 }
 
 pub(crate) struct IntakeSubmission {
@@ -314,7 +318,8 @@ async fn finish_admission(
             return boot_custody::retain(deps, submission, prepared).await;
         }
         IntakeAdmission::WriterBlocked { cause, ref reason } => {
-            notify_blocked_intake(deps, &submission, reason, Some(cause)).await;
+            let notice = BlockedNotice::Refused(Some(cause));
+            notify_blocked_intake(deps, &submission, reason, notice).await;
             return Ok(SourceDisposition::LeaveUnread);
         }
         IntakeAdmission::Local(permit) => {
@@ -340,10 +345,9 @@ async fn finish_admission(
         IntakeAdmission::ReplayDeferred(defer) => {
             if defer == replay_admission::ReplayDefer::LookupFailed {
                 let reason = IntakeBlockedReason::RoutingDependencyFailed {
-                    detail: "기존 실행 여부를 확인하지 못해 새 실행을 보류했습니다. 완료 여부를 확인한 뒤 다시 시도해 주세요."
-                        .into(),
+                    detail: "기존 실행 여부를 확인하지 못해 새 실행을 보류했습니다.".into(),
                 };
-                notify_blocked_intake(deps, &submission, &reason, None).await;
+                notify_blocked_intake(deps, &submission, &reason, BlockedNotice::Held).await;
             }
             let why = format!("replay check deferred ({defer:?})");
             hold_in_custody(deps, submission, why).await?;
@@ -351,7 +355,11 @@ async fn finish_admission(
         IntakeAdmission::Blocked { ref reason }
             if submission.origin.should_notify_blocked(reason) =>
         {
-            notify_blocked_intake(deps, &submission, reason, None).await;
+            let notice = match reason {
+                IntakeBlockedReason::OwnerLookupFailed { .. } => BlockedNotice::Held,
+                _ => BlockedNotice::Refused(None),
+            };
+            notify_blocked_intake(deps, &submission, reason, notice).await;
         }
         IntakeAdmission::Forwarded { .. }
         | IntakeAdmission::SkippedDuplicate

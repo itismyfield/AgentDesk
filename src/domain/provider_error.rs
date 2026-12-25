@@ -32,13 +32,14 @@ pub(crate) enum FailureCause {
 }
 
 impl FailureCause {
-    fn from_code(code: &str) -> Self {
+    pub(crate) fn from_code(code: &str) -> Self {
         match code {
             "rate_limit" => Self::Limit,
             "model_not_found" => Self::Model,
-            "authentication_failed" | "oauth_org_not_allowed" | "cloud_credential_error" => {
-                Self::Authentication
-            }
+            "authentication_failed"
+            | "oauth_org_not_allowed"
+            | "cloud_credential_error"
+            | CODEX_UNAUTHORIZED => Self::Authentication,
             _ => Self::Other,
         }
     }
@@ -101,6 +102,8 @@ pub(crate) fn claude_failure(row: &Value) -> Option<FailureEvidence> {
     }
 }
 
+const CODEX_UNAUTHORIZED: &str = "unauthorized";
+
 pub(crate) fn is_codex_quota_code(value: &str) -> bool {
     [
         "usage_limit_exceeded",
@@ -110,6 +113,18 @@ pub(crate) fn is_codex_quota_code(value: &str) -> bool {
     ]
     .into_iter()
     .any(|code| value.eq_ignore_ascii_case(code))
+}
+
+pub(crate) fn is_codex_safety_block(code: &str) -> bool {
+    matches!(
+        code,
+        "cyberPolicy"
+            | "cyber_policy"
+            | "bioPolicy"
+            | "bio_policy"
+            | "misalignmentPolicyViolation"
+            | "misalignment_policy_violation"
+    )
 }
 
 pub(crate) fn task_complete_error(payload: &Value) -> Option<(String, String)> {
@@ -138,8 +153,15 @@ pub(crate) fn task_complete_error(payload: &Value) -> Option<(String, String)> {
             .map(str::trim)
             .filter(|value| !value.is_empty())
     };
+    let rejected_login = info.as_object().is_some_and(|fields| {
+        fields
+            .values()
+            .any(|detail| detail["http_status_code"] == 401)
+    });
     let code = codes()
         .find(|value| is_codex_quota_code(value))
+        .or_else(|| rejected_login.then_some(CODEX_UNAUTHORIZED))
+        .or_else(|| codes().find(|value| is_codex_safety_block(value)))
         .or_else(|| codes().next())
         .unwrap_or_default();
     let message = raw

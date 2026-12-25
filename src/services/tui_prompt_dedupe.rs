@@ -1,7 +1,6 @@
 pub mod binding_context;
 pub mod binding_events;
 pub mod hosted_source;
-pub mod pending;
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -27,13 +26,10 @@ use self::synthetic_prompt::{
     reject_synthetic_tui_user_prompt,
 };
 
-const PENDING_PROMPT_TTL: Duration = Duration::from_secs(10);
 const RECENT_OBSERVED_TTL: Duration = Duration::from_secs(30);
 const SESSION_MAPPING_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const PROMPT_ANCHOR_TTL: Duration = Duration::from_secs(30 * 60);
 const PROMPT_ANCHOR_SUBMIT_TTL: Duration = Duration::from_secs(4 * 60 * 60);
-const SSH_DIRECT_OBSERVATION_TTL: Duration = Duration::from_secs(60);
-const EXTERNAL_INPUT_RELAY_LEASE_TTL: Duration = Duration::from_secs(10 * 60);
 const OBSERVED_PROMPT_BUFFER: usize = 128;
 // Per-`(provider, tmux)` cap on the uuid and prompt-id rings, oldest dropped
 // first; TTL purge is the primary bound. Prompt-id entries also hold their text.
@@ -55,28 +51,10 @@ pub fn run_serial_test(future: impl std::future::Future<Output = ()>) {
 static OBSERVED_PROMPTS: LazyLock<broadcast::Sender<ObservedTuiPrompt>> =
     LazyLock::new(|| broadcast::channel(OBSERVED_PROMPT_BUFFER).0);
 
-/// Process-global monotonic counter that stamps a UNIQUE `generation` onto every
-/// external-input relay lease at the moment it is RECORDED. Two leases that are
-/// otherwise identical by value — e.g. two newer `Unassigned` (legacy) turns for
-/// the same `(provider, tmux_session, channel)` whose `turn_id`/`session_key`/
-/// `runtime_kind` are all `None` — therefore receive DISTINCT generations and are
-/// no longer indistinguishable. A RAII guard captures the exact recorded lease
-/// (with its generation) and on Drop clears ONLY that generation, so a slow OLD
-/// delivery's guard can never clobber a NEWER identical lease. #3041 P1-4 codex.
-/// Starts at 1 so that 0 stays a reserved "not yet recorded" sentinel.
-static EXTERNAL_INPUT_RELAY_LEASE_GENERATION: AtomicU64 = AtomicU64::new(1);
-
 /// Process-global identity for the short SSH-direct observation marker.
 static SSH_DIRECT_OBSERVATION_GENERATION: AtomicU64 = AtomicU64::new(1);
 
-/// `generation` sentinel for a freshly constructed lease that has NOT yet been
-/// recorded (and therefore not yet stamped with a unique generation).
-pub const EXTERNAL_INPUT_RELAY_LEASE_GENERATION_UNRECORDED: u64 = 0;
 pub const SSH_DIRECT_OBSERVATION_GENERATION_UNRECORDED: u64 = 0;
-
-fn next_external_input_relay_lease_generation() -> u64 {
-    EXTERNAL_INPUT_RELAY_LEASE_GENERATION.fetch_add(1, Ordering::Relaxed)
-}
 
 fn next_ssh_direct_observation_generation() -> u64 {
     SSH_DIRECT_OBSERVATION_GENERATION.fetch_add(1, Ordering::Relaxed)
@@ -91,10 +69,6 @@ pub struct ObservedTuiPrompt {
     /// Unlike byte offsets this survives compaction and head rotation.
     pub source_event_id: Option<String>,
     pub observed_at: DateTime<Utc>,
-    /// Exact side effects created before this event was published. Local-only
-    /// controls carry the unrecorded sentinel for both fields because they
-    /// publish no lease/SSH state at all.
-    pub external_input_lease_generation: u64,
     pub ssh_direct_observation_generation: u64,
     pub hook_prompt_id: Option<String>,
     /// Codex native turn this input opened, when its hook or record named one.
@@ -102,21 +76,6 @@ pub struct ObservedTuiPrompt {
     /// A steering input that joined its running native turn: its text is shown, nothing is owned.
     pub steer_echo: bool,
     pub hosted_source: Option<hosted_source::HostedSourcePin>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ExternalInputRelayLease {
-    pub channel_id: Option<u64>,
-    pub generation: u64,
-}
-
-impl ExternalInputRelayLease {
-    pub fn unassigned(channel_id: Option<u64>) -> Self {
-        Self {
-            channel_id,
-            generation: EXTERNAL_INPUT_RELAY_LEASE_GENERATION_UNRECORDED,
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -157,11 +116,6 @@ impl TuiRuntimeBinding {
         )
     }
 
-    fn codex_claim(path: impl AsRef<Path>, session_id: Option<&str>) -> Self {
-        let id = session_id.map(str::to_owned);
-        Self::codex(path, id, 0, (None, Some(0)))
-    }
-
     fn new(
         runtime_kind: RuntimeHandoffKind,
         output_path: String,
@@ -200,13 +154,10 @@ struct TimedValue<T> {
 
 #[derive(Default)]
 struct TuiPromptDedupeState {
-    pending_by_tmux: HashMap<PromptKey, VecDeque<TimedValue<String>>>,
     recent_observed_by_tmux: HashMap<PromptKey, VecDeque<TimedValue<String>>>,
     tmux_by_provider_session: HashMap<PromptKey, TimedValue<String>>,
     channel_by_tmux: HashMap<String, TimedValue<u64>>,
     runtime_by_tmux: HashMap<String, TimedValue<TuiRuntimeBinding>>,
-    ssh_direct_observation_by_tmux: HashMap<PromptKey, TimedValue<u64>>,
-    external_input_relay_lease_by_tmux: HashMap<PromptKey, TimedValue<ExternalInputRelayLease>>,
     // #3540: stable JSONL entry-identity (`uuid`) ledger of prompts THIS process
     // has already relayed for a `(provider, tmux)` pair. The root-cause fix for
     // the phantom synthetic inflight: when the relay watermark is reset to 0
@@ -227,12 +178,8 @@ struct TuiPromptDedupeState {
     native_turn_by_tmux: HashMap<PromptKey, TimedValue<NativeTurnSlot>>,
     // Nonces pasted into a running Codex turn; the first observation naming a native turn settles each.
     injected_steer_by_tmux: HashMap<PromptKey, VecDeque<TimedValue<InjectedSteer>>>,
-    // A Discord turn's reserved handoff and the inputs it holds until it names its turn.
-    handoff_by_tmux: HashMap<PromptKey, TimedValue<handoff::HandoffReservation>>,
     #[cfg(unix)]
-    codex_restore_by_tmux: HashMap<String, handoff::CodexRestore>,
-    // Held inputs of expired reservations, relayed outside the lock by `drain_expired_handoffs`.
-    handoff_expired: Vec<(PromptKey, Vec<handoff::ParkedObservation>)>,
+    codex_restore_by_tmux: HashMap<String, runtime_binding::RestorePlan>,
 }
 
 #[derive(Clone, Debug)]
@@ -240,18 +187,6 @@ struct NativeTurnSlot {
     turn: String,
     /// The opening observation's generation: only its relay may withdraw the slot.
     observed_by: u64,
-    owner: NativeTurnOwner,
-}
-
-/// Who answers an open native turn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum NativeTurnOwner {
-    /// The observing relay, until it adopts, hands over or withdraws the turn.
-    Relay,
-    /// The deferred start worker of this anchor message: its claim keeps the turn, its exit drops it.
-    Worker(u64),
-    /// A row or a Discord turn.
-    Answer,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -275,7 +210,6 @@ impl PromptKey {
 }
 
 mod extract;
-mod handoff;
 mod injected_steer;
 mod observation;
 #[cfg(unix)]
@@ -296,21 +230,9 @@ use extract::native_turn_is_open;
 pub(in crate::services) use extract::starts_with_xmlish_tag;
 pub use extract::*;
 use extract::{
-    is_user_prefixed_subagent_notification_machine_event, normalize_provider, open_native_turn,
-    record_relayed_entry_id, relayed_entry_id_already_seen, take_matching_pending_prompt,
-    take_or_record_recent_observed_prompt,
+    is_user_prefixed_subagent_notification_machine_event, normalize_provider,
+    record_relayed_entry_id, relayed_entry_id_already_seen, take_or_record_recent_observed_prompt,
 };
-pub use handoff::RecordEvidence;
-#[cfg(unix)]
-pub use handoff::codex_restore_has_custody;
-#[cfg(any(test, feature = "test-support"))]
-pub use handoff::test_support::on_owning_publish;
-pub use handoff::{
-    BindOutcome, HandoffGuard, bind_discord_handoff_record, drain_expired_handoffs,
-    reserve_discord_handoff,
-};
-#[cfg(any(test, feature = "test-support"))]
-pub use handoff::{durable_handoff_present_for_tests, held_handoff_inputs_for_tests};
 pub use injected_steer::retain_injected_steer;
 use injected_steer::{Claim, InjectedSteer, claim_injected_steer};
 pub use injected_steer::{register_injected_steer, withdraw_injected_steer};
@@ -318,15 +240,15 @@ pub use observation::*;
 #[cfg(any(test, feature = "test-support"))]
 pub use prompt_identity::age_observed_prompt_records_for_tests;
 pub use prompt_identity::extract_prompt_id_from_hook_payload;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub use runtime_binding::codex_restore_settled_for_tests;
 pub use runtime_binding::*;
 #[cfg(test)]
 pub(crate) use state::assert_marker_publication_unlocked_for_tests;
-// Only the unix-gated codex_verified tests in the discord layer call these.
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use state::{expired_session_mapping_stamp_for_tests, with_tmux_entries_for_tests};
 
+#[cfg(all(test, unix))]
+#[path = "tui_prompt_dedupe/pending_tests.rs"]
+mod adoption_tests;
 #[cfg(test)]
 mod injected_steer_tests;
 #[cfg(test)]
@@ -425,16 +347,8 @@ mod test_clock {
                     }
                 )* };
             }
-            shift!(
-                tmux_by_provider_session,
-                channel_by_tmux,
-                runtime_by_tmux,
-                ssh_direct_observation_by_tmux,
-                external_input_relay_lease_by_tmux,
-                handoff_by_tmux
-            );
+            shift!(tmux_by_provider_session, channel_by_tmux, runtime_by_tmux);
             shift_queues!(
-                pending_by_tmux,
                 recent_observed_by_tmux,
                 relayed_entry_ids_by_tmux,
                 injected_steer_by_tmux

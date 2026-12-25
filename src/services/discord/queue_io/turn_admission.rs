@@ -55,34 +55,10 @@ pub async fn mailbox_try_start_turn_behind_queue(
     .started
 }
 
-/// Row -> lease re-adoption: the claim's own step refuses the ROW's episode unless it
-/// started after the last exact release, and records the installed token as started.
-pub async fn mailbox_try_start_turn_adopting(
-    shared: &SharedData,
-    channel_id: ChannelId,
-    cancel_token: Arc<CancelToken>,
-    request_owner: UserId,
-    user_message_id: MessageId,
-    kind: ActiveTurnKind,
-    episode_nonce: Option<String>,
-) -> TryStartTurnResult {
-    mailbox_try_start_turn_ordered(
-        shared,
-        channel_id,
-        cancel_token,
-        request_owner,
-        user_message_id,
-        AdmissionClaim::Adopt(kind, episode_nonce),
-    )
-    .await
-}
-
 /// The mailbox claim an admitted turn issues.
 #[derive(Clone)]
 enum AdmissionClaim {
     Kinded(ActiveTurnKind, TurnAdmissionOrder),
-    /// An immediate claim the actor's recovery fence may refuse for the named episode.
-    Adopt(ActiveTurnKind, Option<String>),
     /// The owner's claimed front, which only that exact front passes.
     Owner(crate::services::turn_orchestrator::OwnerFront),
 }
@@ -99,7 +75,6 @@ async fn mailbox_try_start_turn_ordered(
     let turn_nonce = cancel_token.turn_nonce().map(str::to_owned);
     let logged = match &claim {
         AdmissionClaim::Kinded(kind, order) => format!("Kinded({kind:?}, {order:?})"),
-        AdmissionClaim::Adopt(kind, episode) => format!("Adopt({kind:?}, {episode:?})"),
         AdmissionClaim::Owner(_) => "Owner".to_string(),
     };
     let result = shared
@@ -120,18 +95,6 @@ async fn mailbox_try_start_turn_ordered(
                             user_message_id,
                             turn_kind,
                             admission_order,
-                            persistence,
-                        )
-                        .await
-                }
-                AdmissionClaim::Adopt(kind, episode_nonce) => {
-                    mailbox
-                        .try_start_turn_adopting(
-                            cancel_token,
-                            request_owner,
-                            user_message_id,
-                            kind,
-                            episode_nonce,
                             persistence,
                         )
                         .await

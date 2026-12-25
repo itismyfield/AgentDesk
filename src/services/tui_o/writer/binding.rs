@@ -18,7 +18,7 @@ use tokio::sync::watch;
 use crate::db::dispatched_sessions::hosted_execution::record::HostedExecution;
 use crate::services::session_host::adopted::source_id;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
-use crate::services::tui_prompt_dedupe::{binding_events as p5, codex_verified_events_allowed};
+use crate::services::tui_prompt_dedupe::binding_events as p5;
 
 pub fn record_source(record: &HostedExecution) -> Result<SourceId, String> {
     let adoption = record.external().ok_or("adoption record missing")?;
@@ -191,44 +191,6 @@ pub trait BindingEvents: Send + Sync + 'static {
         index.validate()?;
         Ok(index)
     }
-    #[cfg(unix)]
-    fn verify_native_origin(
-        &self,
-        channel: u64,
-        (seq, session, nonce, source): (u64, &str, &str, &SourceId),
-    ) -> Result<(), String> {
-        let index = self.native_bindings(channel)?;
-        let event = index.at(seq).ok_or("native binding missing")?;
-        let bound = match &event.record {
-            BindingRecord::Bound { new, .. } => match new {
-                BindingTarget::Source(source) => Some(source),
-                BindingTarget::Pending { .. } => index.first_resolution(event.seq),
-            },
-            _ => None,
-        };
-        if event.channel_id != channel
-            || event.provider == ShadowProvider::Antigravity
-            || event.tmux_session != session
-            || event.execution_nonce != nonce
-            || seq == 0
-            || nonce.is_empty()
-            || bound != Some(source)
-        {
-            return Err("native source binding superseded".into());
-        }
-        if index
-            .refreshed_after(session, source, seq)
-            .is_some_and(|new| new != source)
-        {
-            return Err("native source refresh superseded the proof".into());
-        }
-        Ok(())
-    }
-    #[cfg(unix)]
-    fn latest_native_binding_seq(&self, channel: u64) -> Result<Option<u64>, String> {
-        let index = self.native_bindings(channel)?;
-        Ok(index.latest_bound().map(|event| event.seq))
-    }
     /// The channel's latest committed seq, updated after each append.
     fn subscribe(&self, channel: u64) -> watch::Receiver<u64>;
 }
@@ -269,41 +231,32 @@ impl OfferLog {
 pub struct BindingLog;
 
 impl BindingLog {
-    /// Events past `after`, each bind held as `policy` judges it.
-    fn read(
-        channel: u64,
-        after: u64,
-        policy: fn(&[&p5::BindingEvent]) -> Vec<bool>,
-    ) -> Result<Vec<BindingEvent>, String> {
+    fn read(channel: u64, after: u64) -> Result<Vec<BindingEvent>, String> {
         let Some(history) = p5::binding_judgments(channel).map_err(|e| e.to_string())? else {
             return Ok(Vec::new());
         };
-        let events: Vec<_> = history.since(after).collect();
-        let judged: Vec<_> = events.iter().map(|(event, _)| *event).collect();
-        let allowed = policy(&judged);
-        (events.into_iter().zip(allowed))
-            .map(|((event, reclaims), allowed)| judged_from_p5(event, reclaims, allowed))
+        history
+            .since(after)
+            .map(|(event, reclaims)| judged_from_p5(event, reclaims))
             .collect()
     }
 }
 
 impl BindingEvents for BindingLog {
     fn binding_events_since(&self, channel: u64, after: u64) -> Result<Vec<BindingEvent>, String> {
-        Self::read(channel, after, codex_verified_events_allowed)
+        Self::read(channel, after)
     }
 
     fn binding_history(&self, channel: u64) -> Result<Vec<BindingEvent>, String> {
-        Self::read(channel, 0, |events| vec![true; events.len()])
+        Self::read(channel, 0)
     }
 
     #[cfg(unix)]
     fn binding_events_snapshot(&self, channel: u64) -> Result<Arc<NativeBindings>, String> {
         let projection = p5::project_binding_history(channel, |history| {
             let events = || history.iter().flat_map(|history| history.since(0));
-            let codex = events().any(|(event, _)| event.provider == "codex");
             let foreign_channel = events().any(|(event, _)| event.channel_id != channel);
             Ok(BindingProjection {
-                codex,
                 foreign_channel,
                 history,
                 index: Mutex::default(),
@@ -325,41 +278,25 @@ impl BindingEvents for BindingLog {
 #[cfg(unix)]
 struct BindingProjection {
     history: Option<Arc<p5::claude_fold::JudgedHistory>>,
-    codex: bool,
     foreign_channel: bool,
-    index: Mutex<Option<(Vec<bool>, Arc<NativeBindings>)>>,
+    index: Mutex<Option<Arc<NativeBindings>>>,
 }
 
 #[cfg(unix)]
 impl BindingProjection {
     fn index(&self, channel: u64) -> Result<Arc<NativeBindings>, String> {
         let rows = || self.history.iter().flat_map(|history| history.since(0));
-        let allowed = if self.codex {
-            let events: Vec<_> = rows().map(|(event, _)| event).collect();
-            codex_verified_events_allowed(&events)
-        } else {
-            Vec::new()
-        };
         let mut cached = self.index.lock().unwrap_or_else(|error| error.into_inner());
-        if let Some((previous, index)) = &*cached
-            && *previous == allowed
-        {
+        if let Some(index) = &*cached {
             return Ok(index.clone());
         }
         let events = rows()
-            .enumerate()
-            .map(|(position, (event, reclaims))| {
-                judged_from_p5(
-                    event,
-                    reclaims,
-                    allowed.get(position).copied().unwrap_or(!self.codex),
-                )
-            })
+            .map(|(event, reclaims)| judged_from_p5(event, reclaims))
             .collect::<Result<_, _>>()?;
         static REVISION: AtomicU64 = AtomicU64::new(0);
         let version = REVISION.fetch_add(1, Ordering::Relaxed);
         let index = Arc::new(NativeBindings::new(channel, events, Some(version)));
-        *cached = Some((allowed, index.clone()));
+        *cached = Some(index.clone());
         Ok(index)
     }
 }
@@ -433,7 +370,7 @@ impl BindingEvents for ChannelBindingLog {
 
     #[cfg(unix)]
     fn native_bindings(&self, channel: u64) -> Result<Arc<NativeBindings>, String> {
-        if channel != self.channel || self.provider == ShadowProvider::Antigravity {
+        if channel != self.channel {
             return Err("native bindings requested outside the owning channel".into());
         }
         let index = self.binding_events_snapshot(channel)?;
@@ -446,12 +383,7 @@ impl BindingEvents for ChannelBindingLog {
     }
 }
 
-/// `event` as O reads it, where `source_allowed` is its Codex source policy verdict.
-fn judged_from_p5(
-    event: &p5::BindingEvent,
-    reclaims: bool,
-    source_allowed: bool,
-) -> Result<BindingEvent, String> {
+fn judged_from_p5(event: &p5::BindingEvent, reclaims: bool) -> Result<BindingEvent, String> {
     let provider = match event.provider.as_str() {
         "claude" => ShadowProvider::Claude,
         "codex" => ShadowProvider::Codex,
@@ -463,15 +395,6 @@ fn judged_from_p5(
         }
     };
     let record = match &event.new {
-        p5::BindingTarget::Source(_) | p5::BindingTarget::Resolved { .. } if !source_allowed => {
-            BindingRecord::Rejected {
-                detail: "Codex source proof or delivery permission held".into(),
-                closes: match &event.new {
-                    p5::BindingTarget::Resolved { pending_seq, .. } => Some(*pending_seq),
-                    _ => None,
-                },
-            }
-        }
         p5::BindingTarget::Source(source) => {
             bound(event, reclaims, BindingTarget::Source(source.clone()))
         }
@@ -589,11 +512,10 @@ impl NativeBindings {
 
     fn foreign(&self, provider: ShadowProvider) -> Option<&BindingEvent> {
         let index = match provider {
-            ShadowProvider::Claude => self.foreign[0]?,
-            ShadowProvider::Codex => self.foreign[1]?,
-            ShadowProvider::Antigravity => 0,
+            ShadowProvider::Claude => self.foreign[0],
+            ShadowProvider::Codex => self.foreign[1],
         };
-        self.events.get(index)
+        self.events.get(index?)
     }
 
     pub fn events(&self) -> &[BindingEvent] {
@@ -693,14 +615,6 @@ impl NativeBindings {
         self.at.get(&seq).map(|index| &self.events[*index])
     }
 
-    fn first_resolution(&self, seq: u64) -> Option<&SourceId> {
-        let index = self.resolved.get(&seq)?;
-        match &self.events[*index].record {
-            BindingRecord::Resolved { source, .. } => Some(source),
-            _ => None,
-        }
-    }
-
     pub(super) fn latest_bound(&self) -> Option<&BindingEvent> {
         self.latest_bound.map(|index| &self.events[index])
     }
@@ -732,24 +646,6 @@ impl NativeBindings {
     ) -> Option<&BindingEvent> {
         let index = self.sources.get(source)?.targeted.get(owner)?.get(nonce)?;
         Some(&self.events[*index])
-    }
-
-    fn refreshed_after(&self, session: &str, source: &SourceId, after: u64) -> Option<&SourceId> {
-        let rows = self.refreshes.get(session)?.get(&(
-            source.session_id.clone(),
-            source.path.clone(),
-            source.ino,
-        ))?;
-        if rows.max_seq <= after {
-            return None;
-        }
-        let row = rows
-            .rows
-            .iter()
-            .rev()
-            .map(|i| &self.events[*i])
-            .find(|row| row.seq > after)?;
-        row.source_refresh().map(|(_, new)| new)
     }
 }
 

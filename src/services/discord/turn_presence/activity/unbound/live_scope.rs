@@ -28,18 +28,13 @@ pub(super) fn pristine_child_init(
     channel: u64,
     parent: u64,
 ) -> Option<crate::services::tui_o::store::Initialized> {
-    use crate::services::discord::{
-        outbound::completed_turn_ledger::o_pending, tui_direct_pending_start,
-    };
     use crate::services::tui_o::store::OStore;
     use crate::services::tui_prompt_dedupe::binding_events::claude_fold;
 
     let root = crate::config::runtime_root()?;
     let init = OStore::existing(&root)?.pristine_child_prelaunch(channel, parent)?;
-    ((*provider != ProviderKind::Claude
+    (*provider != ProviderKind::Claude
         || claude_fold::read_thread_resumes(channel).is_ok_and(|resumes| resumes.is_empty()))
-        && tui_direct_pending_start::no_pending_channel_start(provider.as_str(), channel)
-        && o_pending::no_pending(provider, channel))
     .then_some(init)
 }
 
@@ -94,10 +89,9 @@ impl Snapshot {
                 Some(RuntimeHandoffKind::CodexTui) => self.provider == ProviderKind::Codex,
                 Some(RuntimeHandoffKind::ProcessBackend) => false,
             };
-            if trace.process.is_some()
-                || !runtime_matches
-                || !matches!(trace.marker, HostKindMarker::Absent)
-            {
+            let ended_marker = trace.marker == HostKindMarker::Absent
+                || absent == Scope::HistoricalInventory && trace.marker.names_a_session_host();
+            if trace.process.is_some() || !runtime_matches || !ended_marker {
                 return Scope::Hold("foreign_candidate_trace");
             }
             let nonce = self
@@ -179,8 +173,7 @@ impl Snapshot {
             result: Scope::Hold(reason),
         };
         let Some(name) = name else {
-            let child = self.child_session_free
-                && self.files.pristine_child.is_some()
+            let session_free = self.nameless_session_free
                 && registered_tui(&self.config, registration, &self.provider)
                 && crate::services::session_host::thread_host::reattach_route(self.channel.get())
                     .is_some()
@@ -188,18 +181,11 @@ impl Snapshot {
                     .ownership
                     .as_ref()
                     .is_some_and(|owners| owners.recovery_reads_valid(std::iter::empty()));
-            return if child
-                && candidates.is_some_and(|c| c.names.is_empty())
-                && self.exact == HostedLookup::Missing
-                && self.canonical == HostedLookup::Missing
-            {
-                HostScope {
-                    result: Scope::HerdrFirstCreate,
-                    ..hold("current_unresolved")
-                }
-            } else {
-                hold("current_unresolved")
-            };
+            let mut unnamed = hold("current_unresolved");
+            if session_free {
+                unnamed.result = Scope::HerdrFirstCreate;
+            }
+            return unnamed;
         };
         for (candidate, trace) in &self.files.traces {
             if candidate == name {
@@ -209,7 +195,7 @@ impl Snapshot {
                 return hold("probe_failed");
             }
             if trace.process.is_some()
-                || !matches!(trace.marker, HostKindMarker::Absent)
+                || !(trace.marker == HostKindMarker::Absent || trace.marker.names_a_session_host())
                 || matches!(trace.runtime, Ok(Some(RuntimeHandoffKind::ProcessBackend)))
             {
                 return hold("foreign_candidate_trace");

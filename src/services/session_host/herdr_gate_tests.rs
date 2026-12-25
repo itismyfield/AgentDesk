@@ -38,6 +38,7 @@ use crate::services::session_host::herdr_for_test::transport::{
 use crate::services::session_host::herdr_for_test::wire::{LineJsonFraming, MAX_FRAME_BYTES};
 use crate::services::session_host::herdr_gate::HerdrGateRefusal;
 
+use crate::services::session_host::HostKind;
 use crate::services::session_host::HostMutation;
 use crate::services::session_host::herdr_for_test::contract::{
     CloseEffect, HerdrTransport, ServerWitness,
@@ -51,9 +52,6 @@ use crate::services::session_host::herdr_for_test::policy::Unverified;
 use crate::services::session_host::herdr_gate_for_test::*;
 use crate::services::session_host::herdr_registry_for_test::{
     self as herdr_registry, HerdrRegistry,
-};
-use crate::services::session_host::{
-    HostKind, ResolvedSessionTarget, SessionTargetInput, TargetHost, TargetSource,
 };
 
 /// The pid every dial reaches unless a test scripts another server.
@@ -103,18 +101,6 @@ fn admitted_witness(rig: &Rig) -> ServerWitness {
         socket: rig.server.path.clone(),
         pid: SERVER,
         start: start(1_000).identity,
-    }
-}
-
-fn resolved(pane: &str) -> ResolvedSessionTarget {
-    ResolvedSessionTarget {
-        input: SessionTargetInput::RawName("AgentDesk-claude-herdr".into()),
-        session_key: None,
-        host: TargetHost::Known {
-            kind: HostKind::Herdr,
-            source: TargetSource::SessionRecord,
-            name: pane.into(),
-        },
     }
 }
 
@@ -170,7 +156,7 @@ fn hosted_target(rig: &Rig, pids: Vec<u32>, os: Arc<dyn ProcessOs>) -> InputTarg
         registry(rig, pids).with_reads((Ok(admitted_witness(rig)), os)),
     );
     let stored = stored(&rig.server, HostedState::Bound);
-    InputTarget::from_hosted_target_for_test(&resolved(PANE), &stored)
+    InputTarget::from_record_for_test(&stored)
 }
 
 fn herdr(target: &InputTarget) -> &HerdrTarget {
@@ -365,7 +351,7 @@ fn an_adopted_pane_takes_keys_only_while_its_row_is_bound_pg() {
         };
         let reads = (Ok(dialled), Arc::new(os) as Arc<dyn ProcessOs>);
         let _registry = herdr_registry::force_for_test(registry(rig, vec![pid]).with_reads(reads));
-        InputTarget::from_hosted_target_for_test(&resolved(PANE), &adopted)
+        InputTarget::from_record_for_test(&adopted)
     };
     let live = || {
         FakeOs::launched(vec![
@@ -503,33 +489,28 @@ fn only_a_registered_local_endpoint_makes_a_herdr_target() {
     let mut unproven = bound.clone();
     unproven.expected = None;
     let cases = [
-        (resolved(PANE), foreign, unsupported),
-        (resolved(PANE), other_key, unsupported),
-        (
-            resolved(PANE),
-            stored(&rig.server, HostedState::Retired),
-            unsupported,
-        ),
-        (resolved(PANE), unproven, unsupported),
-        (resolved("w1-9"), bound.clone(), InputRefusal::Conflict),
+        foreign,
+        other_key,
+        stored(&rig.server, HostedState::Retired),
+        unproven,
     ];
     let forced = herdr_registry::force_for_test(registry(&rig, vec![SERVER]));
-    for (resolved, stored, refusal) in cases {
-        let target = InputTarget::from_hosted_target_for_test(&resolved, &stored);
-        assert_eq!(target, InputTarget::Refused(refusal), "{stored:?}");
+    for stored in cases {
+        let target = InputTarget::from_record_for_test(&stored);
+        assert_eq!(target, InputTarget::Refused(unsupported), "{stored:?}");
         let plan = [TuiInputAction::Escape, TuiInputAction::Enter];
         let gate = crate::services::session_host::herdr_endpoints()
             .target(&bound)
             .expect("fixture target");
         let ran = run_plan(&target, &gate, &plan, None);
-        assert_eq!(ran, InputRun::Refused(refusal));
+        assert_eq!(ran, InputRun::Refused(unsupported));
     }
     // A Herdr pane that reads missing is never handed to recreation.
-    let target = InputTarget::from_hosted_target_for_test(&resolved(PANE), &bound);
+    let target = InputTarget::from_record_for_test(&bound);
     assert!(matches!(target, InputTarget::Herdr(_)));
     drop(forced);
     assert_eq!(
-        InputTarget::from_hosted_target_for_test(&resolved(PANE), &bound),
+        InputTarget::from_record_for_test(&bound),
         InputTarget::Refused(unsupported),
         "no registry, no target"
     );

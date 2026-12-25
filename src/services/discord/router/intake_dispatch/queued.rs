@@ -199,17 +199,9 @@ pub(crate) async fn admit_queued_intake(
         }
         IntakeAdmission::Local(permit) => Some(permit),
         IntakeAdmission::Forwarded { .. } | IntakeAdmission::SkippedDuplicate => None,
-        IntakeAdmission::Blocked {
-            reason:
-                reason @ (crate::services::cluster::intake_router_hook::IntakeBlockedReason::NonPortableAttachmentForeignOwner { .. }
-                | crate::services::cluster::intake_router_hook::IntakeBlockedReason::NonPortableAttachmentRoutedTarget { .. }
-                | crate::services::cluster::intake_router_hook::IntakeBlockedReason::AttachmentUnavailable { .. }
-                | crate::services::cluster::intake_router_hook::IntakeBlockedReason::ExternalSessionUnbound),
-        } => {
-            // A queued local-path upload can never become portable through
-            // retry. Notify once and consume it instead of front-requeueing it
-            // forever without user-visible recovery guidance.
-            super::notice::notify_blocked_intake(deps, &submission, &reason, None).await;
+        IntakeAdmission::Blocked { reason } if super::queue_discards(&reason) => {
+            let notice = super::BlockedNotice::Refused(None);
+            super::notify_blocked_intake(deps, &submission, &reason, notice).await;
             let _ = super::super::super::mailbox_abandon_pending_dispatch(
                 deps.shared,
                 &submission.provider,
@@ -262,9 +254,13 @@ pub(crate) async fn admit_queued_intake(
                 backstop_reason,
             )
             .await;
-            if writer_boot && crate::services::tui_o::writer::host::channel_accepts(channel_id.get()) {
+            if writer_boot
+                && crate::services::tui_o::writer::host::channel_accepts(channel_id.get())
+            {
                 super::super::super::queue_io::schedule_writer_ready_queue_kick(
-                    deps.shared.clone(), submission.provider.clone(), channel_id,
+                    deps.shared.clone(),
+                    submission.provider.clone(),
+                    channel_id,
                 );
             }
             if let Some(reason) = transient
@@ -348,9 +344,8 @@ async fn queued_agy_input(
     .ok_or_else(|| "agy iMessage queue binding or writer changed".into())
 }
 
-/// Settle a Discord front whose writer cannot start, using the owner's existing claim.
 #[cfg(unix)]
-pub(in crate::services::discord) async fn fail_writer_front(
+pub(in crate::services::discord) async fn fail_unstartable_front(
     shared: Option<&std::sync::Arc<crate::services::discord::SharedData>>,
     mailbox: &crate::services::turn_orchestrator::ChannelMailboxHandle,
     provider: &ProviderKind,
@@ -359,9 +354,11 @@ pub(in crate::services::discord) async fn fail_writer_front(
 ) -> Option<Result<(), Failure>> {
     let shared = shared?;
     let input = front.1.message_id;
-    if !crate::services::tui_input::input_key::is_discord_key(input)
-        || !super::intake_route::startup_failed(provider.as_str(), channel)
-    {
+    if !crate::services::tui_input::input_key::is_discord_key(input) {
+        return None;
+    }
+    let resend_requested = resend_requested(shared, provider, channel, input).await;
+    if !resend_requested && !super::intake_route::startup_failed(provider.as_str(), channel) {
         return None;
     }
     Some(
@@ -386,13 +383,15 @@ pub(in crate::services::discord) async fn fail_writer_front(
                     .copied()
                     .map(serenity::MessageId::new),
             );
-            super::notice::notify_failed_writer_custody(
-                &http,
-                provider.as_str(),
-                serenity::ChannelId::new(channel),
-                serenity::MessageId::new(input),
-            )
-            .await?;
+            if !resend_requested {
+                super::notice::notify_failed_writer_custody(
+                    &http,
+                    provider.as_str(),
+                    serenity::ChannelId::new(channel),
+                    serenity::MessageId::new(input),
+                )
+                .await?;
+            }
             mailbox
                 .v2_request(move |slot| {
                     let owner = slot.as_mut().ok_or("V2 not adopted")?;
@@ -463,6 +462,27 @@ async fn turn_completed(
         Ok(false) => false,
         Err(error) => {
             tracing::warn!(channel_id = channel_id.get(), %turn_id, %error, "owner front completion unread; starting it");
+            false
+        }
+    }
+}
+
+#[cfg(unix)]
+async fn resend_requested(
+    shared: &crate::services::discord::SharedData,
+    provider: &ProviderKind,
+    channel: u64,
+    message: u64,
+) -> bool {
+    let Some(pool) = shared.pg_pool.as_ref() else {
+        return false;
+    };
+    match crate::db::intake_outbox::exhausted_notice_sent(pool, provider.as_str(), channel, message)
+        .await
+    {
+        Ok(sent) => sent,
+        Err(error) => {
+            tracing::warn!(channel_id = channel, user_msg_id = message, %error, "owner front resend notice unread; starting it");
             false
         }
     }

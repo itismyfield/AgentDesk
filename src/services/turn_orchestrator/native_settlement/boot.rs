@@ -457,59 +457,6 @@ fn channel_stamp_path(dir: &Path, channel: u64) -> PathBuf {
     dir.join(format!("{channel}.active"))
 }
 
-pub fn claims_input(
-    runtime: &Path,
-    provider: &str,
-    token_hash: &str,
-    channel: u64,
-    matches: impl Fn(&super::Attribution) -> bool,
-) -> Result<bool, StoreError> {
-    if !matches!(provider, "claude" | "codex" | "antigravity")
-        || token_hash.is_empty()
-        || !token_hash
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-    {
-        return Err(StoreError::InvalidNamespace);
-    }
-    let root = runtime.join("native-settlement");
-    let dir = root.join(format!("{provider}~{token_hash}"));
-    for parent in [&root, &dir] {
-        match std::fs::symlink_metadata(parent) {
-            Ok(metadata) if metadata.is_dir() => {}
-            Ok(_) => return Err(StoreError::ForeignRoot),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-            Err(error) => return Err(StoreError::Unreadable(error.to_string())),
-        }
-    }
-    let namespace = format!("{provider}/{token_hash}");
-    let snapshot = dir.join(format!("{channel}.json"));
-    let stamp = read_channel_stamp(&dir, &namespace, channel)?;
-    if stamp.is_none()
-        && matches!(std::fs::symlink_metadata(&snapshot), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
-    {
-        return Ok(false);
-    }
-    let manifest = store::read_owned(&dir.join("activation"))?
-        .ok_or_else(|| StoreError::Corrupt("native projection activation missing".into()))?;
-    let active = Activation::decode(&manifest, &namespace)?;
-    store::any_projected_attempt(
-        &snapshot,
-        &namespace,
-        channel,
-        active.lineage,
-        stamp.as_ref(),
-        |attempt| {
-            !matches!(
-                attempt.phase,
-                super::AttemptPhase::Retired { .. }
-                    | super::AttemptPhase::NotSent { .. }
-                    | super::AttemptPhase::Abandoned { .. }
-            ) && attempt.attribution.as_deref().is_some_and(&matches)
-        },
-    )
-}
-
 fn read_channel_stamp(
     dir: &Path,
     namespace: &str,

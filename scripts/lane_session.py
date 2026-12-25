@@ -411,6 +411,10 @@ class Lane:
                 return self.report("invalid_result", reason="결과의 확인 간격이 올바르지 않습니다.")
             reply = self.report("pending", started=False, check_after_s=delay,
                                 reason=str(output.get("reason", ""))[:256])
+            if "risk_tier" in output:
+                if output["risk_tier"] not in ("risk-low", "risk-mid"):
+                    return self.report("invalid_result", reason="결과의 risk_tier는 risk-low나 risk-mid여야 합니다.")
+                reply["risk_tier"] = output["risk_tier"]
             reply["handle"]["deferred_turn"] = turn
             return reply
         return {**self.report(output["status"]), **output}

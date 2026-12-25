@@ -11,8 +11,7 @@ use super::{
     QueuedQualityEvent, WorkerMessage, runtime,
 };
 
-#[allow(clippy::too_many_arguments)]
-pub fn emit_turn_finished_with_dispatch_kind(
+pub fn emit_turn_finished(
     provider: &str,
     channel_id: u64,
     session_key: Option<&str>,
@@ -20,10 +19,8 @@ pub fn emit_turn_finished_with_dispatch_kind(
     outcome: &str,
     duration_ms: i64,
     tmux_handoff: bool,
-    dispatch_kind: Option<&str>,
 ) {
     let normalized_outcome = normalize_string(outcome);
-    let dispatch_kind = dispatch_kind.and_then(normalize_string);
     let is_success = matches!(
         normalized_outcome.as_deref(),
         Some("completed") | Some("tmux_handoff")
@@ -48,7 +45,7 @@ pub fn emit_turn_finished_with_dispatch_kind(
         json!({
             "duration_ms": duration_ms.max(0),
             "tmux_handoff": tmux_handoff,
-            "dispatch_kind": dispatch_kind.as_deref(),
+            "dispatch_kind": null,
         }),
     );
 }
@@ -72,25 +69,6 @@ pub fn record_cluster_event(
         reason,
         CounterDelta::default(),
         payload,
-    );
-}
-
-pub fn emit_watcher_replaced(provider: &str, channel_id: u64, source: &str) {
-    metrics::record_watcher_replacement(channel_id, provider);
-    emit_event(
-        "watcher_replaced",
-        Some(provider),
-        Some(channel_id),
-        None,
-        None,
-        Some("replaced"),
-        CounterDelta {
-            watcher_replacements: 1,
-            ..CounterDelta::default()
-        },
-        json!({
-            "source": normalize_string(source),
-        }),
     );
 }
 
@@ -290,31 +268,6 @@ pub fn record_invariant_check_with_severity(
         }),
     );
     false
-}
-
-pub fn emit_intake_placeholder_post_failed(
-    provider: &str,
-    channel_id: u64,
-    user_msg_id: Option<u64>,
-    phase: &str,
-    recovery: &str,
-    error: &str,
-) {
-    emit_event(
-        "intake_placeholder_post_failed",
-        Some(provider),
-        Some(channel_id),
-        None,
-        None,
-        normalize_string(phase).as_deref(),
-        CounterDelta::default(),
-        json!({
-            "phase": normalize_string(phase),
-            "recovery": normalize_string(recovery),
-            "user_msg_id": user_msg_id,
-            "error": normalize_string(error),
-        }),
-    );
 }
 
 pub fn emit_intake_latency_spans(

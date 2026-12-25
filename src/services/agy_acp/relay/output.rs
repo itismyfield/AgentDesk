@@ -16,16 +16,18 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::{Entry, Record};
-use crate::domain::tool_summary::{class, text as safe_text, tool_key};
+use crate::domain::tool_summary::{
+    class, description_text, plain_tool_summary, shell_comment_split, text as safe_text, tool_key,
+};
 use crate::services::agy_acp::{
     dialect::Dialect,
     model::ModelOptions,
-    protocol::{RecordedToolSpan, ToolCall, first_text, native_command_with_exit},
+    protocol::{RecordedToolSpan, ToolCall, first_text, native_command_with_exit, tool_ended},
     rpc::{self, Inbound},
     wire::{self, SessionUpdate},
 };
 pub use crate::services::agy_acp::{model::SelectedModel, wire::StopReason};
-use crate::services::tui_o::writer::{render_activity_thought, render_activity_tool};
+use crate::services::tui_o::writer::{ActivityTools, render_activity_thought};
 use crate::services::turn_summary_line::{self, Footer, Model, Outcome, quota::Quota};
 
 #[derive(Debug, Deserialize)]
@@ -58,8 +60,16 @@ pub struct Location {
     pub line: Option<u64>,
 }
 
+#[derive(Debug)]
+pub(crate) struct ToolEnd {
+    position: (usize, u64),
+    observed_ms: Option<i64>,
+    exit_code: Option<i64>,
+}
+
 #[derive(Debug, Default)]
 pub struct Tool {
+    pub(crate) images: Vec<crate::services::tui_o::writer::tool_images::ToolImage>,
     pub title: Option<String>,
     pub name: Option<String>,
     pub kind: Option<String>,
@@ -77,25 +87,36 @@ pub struct Tool {
     pub steps_only: bool,
     pub(crate) input: Map<String, Value>,
     pub(crate) observed_ms: Option<i64>,
-    pub(crate) ended_ms: Option<i64>,
+    pub(crate) ended: Option<ToolEnd>,
     pub(crate) recorded_status: Option<&'static str>,
 }
 
 impl Tool {
-    fn recorded_span(&self, id: &str, started_ms: Option<i64>) -> RecordedToolSpan {
+    fn recorded_span(&self, ordinal: usize, id: &str, started_ms: Option<i64>) -> RecordedToolSpan {
         let elapsed = |from: Option<i64>, to: Option<i64>| {
             to?.checked_sub(from?).filter(|elapsed| *elapsed >= 0)
         };
+        let ended = self.ended.as_ref();
         RecordedToolSpan {
+            ordinal: Some(ordinal),
+            summary: plain_tool_summary(
+                self.card_name().unwrap_or_default(),
+                &self.summary_input(),
+                self.cwd.as_deref(),
+            ),
             call_id: id.into(),
             tool_name: class(self.card_name().unwrap_or("Tool").trim()),
             status: self.recorded_status.map(str::to_owned),
             offset_ms: elapsed(started_ms, self.observed_ms),
-            exec_ms: elapsed(self.observed_ms, self.ended_ms).map(i64::unsigned_abs),
+            exec_ms: elapsed(self.observed_ms, ended.and_then(|end| end.observed_ms))
+                .map(i64::unsigned_abs),
+            ended: ended.map(|end| end.position),
+            exit_code: ended.and_then(|end| end.exit_code),
         }
     }
 
-    fn record_status(&mut self) {
+    fn record_status(&mut self, position: (usize, u64), observed_ms: Option<i64>) {
+        let before = self.recorded_status;
         self.recorded_status = match (self.recorded_status, self.status.as_deref()) {
             (_, Some("failed")) => Some("failed"),
             (Some(status @ ("failed" | "cancelled")), _) => Some(status),
@@ -105,6 +126,19 @@ impl Tool {
             (None, Some("pending")) => Some("pending"),
             (status, _) => status,
         };
+        if !tool_ended(self.recorded_status) {
+            return;
+        }
+        let end = self.ended.get_or_insert(ToolEnd {
+            position,
+            observed_ms,
+            exit_code: None,
+        });
+        if before != self.recorded_status
+            || (end.exit_code.is_none() && self.status.as_deref() == self.recorded_status)
+        {
+            end.exit_code = self.exit_code;
+        }
     }
 
     fn merge_stream(&mut self, call: &ToolCall<'_>, update: &Value) {
@@ -134,6 +168,30 @@ impl Tool {
         if self.locations.len() > 1 {
             let others = self.locations.len() - 1;
             self.path = Some(format!("{} 외 {others}개", self.locations[0].path));
+        }
+    }
+
+    fn merge_agy(&mut self, raw: &Value) {
+        if let Some(summary) = raw["toolSummary"].as_str().filter(|s| !s.trim().is_empty()) {
+            self.input
+                .insert("toolSummary".into(), wire::bounded(summary).into());
+        }
+        if let Some(start) = raw["StartLine"].as_u64().filter(|n| *n > 0) {
+            self.input.insert("offset".into(), start.into());
+        }
+        if let Some(end) = raw["EndLine"].as_u64() {
+            self.input.insert("EndLine".into(), end.into());
+        }
+        let lines = |v: &Value| v.as_str().map(|text| "\n".repeat(text.lines().count()));
+        let edit = |v: &Value| json!({"old_string":lines(&v["Target"]),"new_string":lines(&v["Replacement"])});
+        if let Some(edits) = raw["Edits"].as_array().filter(|a| !a.is_empty()) {
+            self.input
+                .insert("edits".into(), edits.iter().map(edit).collect());
+        }
+        for (source, key) in [("Target", "old_string"), ("Replacement", "new_string")] {
+            if let Some(text) = lines(&raw[source]) {
+                self.input.insert(key.into(), text.into());
+            }
         }
     }
 
@@ -197,7 +255,14 @@ impl Tool {
         })
     }
 
-    fn card(&self, name: &str) -> String {
+    pub(crate) fn visible(&self) -> bool {
+        !(self.name.is_none() && self.steps_only
+            || self
+                .card_name()
+                .is_some_and(|name| tool_key(name) == "update_steps"))
+    }
+
+    fn summary_input(&self) -> String {
         let location = self.locations.first().filter(|_| self.locations.len() == 1);
         let mut input = json!({
             "ServerName": self.mcp_server,
@@ -213,14 +278,43 @@ impl Tool {
         });
         if let Some(fields) = input.as_object_mut() {
             fields.extend(self.input.clone());
+            if let Some(end) = fields.remove("EndLine").and_then(|v| v.as_u64())
+                && let Some(start) = fields.get("offset").and_then(Value::as_u64)
+                && start > 0
+                && end >= start
+            {
+                fields.insert("limit".into(), (end - start + 1).into());
+            }
+            if let Some(summary) = fields.remove("toolSummary")
+                && class(self.card_name().unwrap_or_default()) == "Bash"
+                && self
+                    .command
+                    .as_deref()
+                    .and_then(shell_comment_split)
+                    .is_none()
+                && summary
+                    .as_str()
+                    .is_some_and(|text| description_text(text, true).is_some())
+            {
+                fields.insert("description".into(), summary);
+            }
         }
+        input.to_string()
+    }
+
+    fn card(&self, cards: &mut ActivityTools) {
         let status = match self.status.as_deref() {
             Some("completed") => '✓',
             Some("failed") => '✗',
             Some("cancelled" | "canceled") => '·',
             _ => '?',
         };
-        render_activity_tool(name, &input.to_string(), self.cwd.as_deref(), status)
+        cards.push(
+            self.card_name().unwrap_or_default(),
+            &self.summary_input(),
+            self.cwd.as_deref(),
+            status,
+        );
     }
 }
 
@@ -235,6 +329,7 @@ pub enum Activity {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RenderedActivity {
     pub ordinal: usize,
+    pub tool_end: Option<usize>,
     pub piece: usize,
     pub body_offset: usize,
     pub payload: String,
@@ -299,13 +394,30 @@ impl TurnOutput {
         }
         self.activity
             .iter()
-            .filter_map(|(_, activity)| {
+            .enumerate()
+            .filter_map(|(ordinal, (_, activity))| {
                 let Activity::Tool(id) = activity else {
                     return None;
                 };
-                Some(self.tools.get(id)?.recorded_span(id, started_ms))
+                Some(self.tools.get(id)?.recorded_span(ordinal, id, started_ms))
             })
             .collect()
+    }
+
+    pub(crate) fn recorded_thoughts(&self) -> Vec<usize> {
+        if self.dialect != Dialect::Agy {
+            return Vec::new();
+        }
+        let mut previous = None;
+        let mut thoughts = Vec::new();
+        for (ordinal, (offset, activity)) in self.activity.iter().enumerate() {
+            let block = matches!(activity, Activity::Thought(_)).then_some(offset);
+            if block.is_some() && block != previous {
+                thoughts.push(ordinal);
+            }
+            previous = block;
+        }
+        thoughts
     }
 
     pub(crate) fn token_usage(&self) -> Option<crate::domain::token_usage::TurnTokenUsage> {
@@ -386,6 +498,7 @@ impl TurnOutput {
         &self,
         finished: bool,
         posted: &BTreeSet<usize>,
+        join: impl Fn(usize, usize) -> bool,
         speech: impl Fn(usize, usize, &str) -> Vec<RenderedActivity>,
     ) -> Vec<RenderedActivity> {
         let say = |ordinal: usize, mut start: usize, end: usize| {
@@ -425,6 +538,7 @@ impl TurnOutput {
             if ordinal >= end {
                 break;
             }
+            let mut tool_end = None;
             let payloads = match item {
                 Activity::Thought(text) => {
                     let mut block = text.clone();
@@ -440,22 +554,40 @@ impl TurnOutput {
                 Activity::Message => Vec::new(),
                 Activity::Plan => vec![self.plan.clone()],
                 Activity::Tool(id) => {
-                    let Some(tool) = self.tools.get(id) else {
+                    let Some(tool) = self.tools.get(id).filter(|t| t.visible()) else {
                         continue;
                     };
-                    match tool.card_name() {
-                        _ if tool.name.is_none() && tool.steps_only => continue,
-                        Some(name) if tool_key(name) == "update_steps" => continue,
-                        None if !finished && tool.title.as_deref().is_none_or(str::is_empty) => {
-                            return rendered;
-                        }
-                        name => vec![tool.card(name.unwrap_or_default())],
+                    let pending = |t: &Tool| {
+                        !finished
+                            && t.card_name().is_none()
+                            && t.title.as_deref().is_none_or(str::is_empty)
+                    };
+                    if pending(tool) {
+                        return rendered;
                     }
+                    let mut cards = ActivityTools::default();
+                    tool.card(&mut cards);
+                    while self.dialect == Dialect::Agy
+                        && !cards.full()
+                        && let Some(&(next, (offset, Activity::Tool(id)))) = activity.peek()
+                        && offset == body_offset
+                    {
+                        if let Some(tool) = self.tools.get(id).filter(|t| t.visible()) {
+                            if pending(tool) || !join(ordinal, next) {
+                                break;
+                            }
+                            tool.card(&mut cards);
+                            tool_end = Some(next);
+                        }
+                        activity.next();
+                    }
+                    vec![cards.render()]
                 }
             };
             rendered.extend(payloads.into_iter().enumerate().map(|(piece, payload)| {
                 RenderedActivity {
                     ordinal,
+                    tool_end,
                     piece,
                     body_offset: *body_offset,
                     payload,
@@ -497,7 +629,7 @@ impl TurnOutput {
                 model: Model {
                     name,
                     effort: model.and_then(|model| model.effort.as_deref()),
-                    ..Model::default()
+                    fast: false,
                 },
                 context_pct,
                 quota,
@@ -574,17 +706,15 @@ impl TurnOutput {
                         return;
                     }
                 };
-                if tool_progress && !self.open_tools.contains(call.id) {
-                    tool.ended_ms = observed_ms;
-                }
                 if self.dialect.streams() {
                     let stream = ToolCall::from_update(data);
                     tool.merge(call, data);
                     tool.merge_stream(&stream, data);
                 } else {
+                    tool.merge_agy(call.raw_input);
                     tool.merge(call, data);
                     if !history {
-                        tool.record_status();
+                        tool.record_status((self.activity.len(), self.progress), observed_ms);
                     }
                 }
             }
@@ -709,7 +839,17 @@ impl<'a> SessionOutput<'a> {
                         self.turn.update(tool, true, None)
                     }
                     Some(update) if !config_only && (self.autonomous || self.prompting()) => {
-                        self.turn.update(update, false, entry.observed_ms)
+                        self.turn.update(update, false, entry.observed_ms);
+                        if let Record::Inbound { tool_images, .. } = &entry.record
+                            && !tool_images.is_null()
+                        {
+                            use crate::services::tui_o::writer::tool_images::recorded;
+                            for image in recorded(tool_images) {
+                                if let Some(tool) = self.turn.tools.get_mut(&image.call_id) {
+                                    tool.images.push(image);
+                                }
+                            }
+                        }
                     }
                     _ => {}
                 }

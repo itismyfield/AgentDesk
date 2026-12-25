@@ -44,7 +44,6 @@ seconds with content comparison, independently of native filesystem notification
 | `shared_prompt` | live | `src/services/discord/settings/content.rs` load_shared_prompt_for_profile (agentdesk_config::load_shared_prompt_path reads the validated snapshot) |
 | `mcp_servers` | restart | `src/bootstrap.rs` initialize (mcp_config sync_*_mcp_servers write provider configs once) |
 | `remote_agents` | restart | `src/bootstrap.rs` prepare_and_install_boot_snapshots (loopback mailbox routing and home node) |
-| `review_mcp_allowlist` | live | `src/config.rs` review_mcp_allowlist (legacy compatibility key, no runtime effect) |
 | `agents.*.o_home` | restart | `src/services/tui_o/channel_policy.rs` BootChannels::validate |
 | `agents.*.id` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (startup_reseed; retire_agent_pg deletes rows missing from YAML) |
 | `agents.*.kind` | live | `src/config/agent_memory.rs` secretary_scope (validated snapshot and resolved role per prompt; no session restart) |
@@ -99,7 +98,6 @@ seconds with content comparison, independently of native filesystem notification
 | `cluster.labels` | restart | `src/services/cluster/node_registry.rs` bootstrap (labels JSON captured into spawn_heartbeat_loop) |
 | `cluster.capabilities` | restart | `src/services/cluster/node_registry.rs` bootstrap (base_capabilities captured into heartbeat) |
 | `cluster.nodes` | restart | `src/services/cluster/node_registry.rs` bootstrap and forwarding trust from boot AppState |
-| `cluster.intake_routing.capacity_aware` | live | `src/config/runtime_profile.rs` ignore_retired_capacity_aware (retired; the value is ignored) |
 | `cluster.intake_routing.enabled` | restart | `src/services/discord/runtime_bootstrap/intake.rs` run_bot_maybe_spawn_intake_worker (worker consumer spawned only if effective mode != disabled at bot boot) |
 | `cluster.intake_routing.mode` | restart | `src/services/discord/runtime_bootstrap/intake.rs` run_bot_maybe_spawn_intake_worker |
 | `cluster.intake_routing.owner_authority_channel_ids` | live | `src/services/cluster/intake_routing_config.rs` effective_intake_routing_config (config::snapshot) |
@@ -149,11 +147,9 @@ seconds with content comparison, independently of native filesystem notification
 | `onboarding.guild_id` | restart | `src/server/routes/agents.rs` agent_dispatched_sessions (effective_guild_id) |
 | `onboarding.default_categories` | live | `src/services/onboarding/channel.rs` apply_runtime_config_defaults (current() -> OnboardingConfig::resolve_category) |
 | `onboarding.provider_suffix_map` | live | `src/services/provider/runtime.rs` ProviderRuntimeExt::from_channel_suffix (current()) |
-| `onboarding.provider_options` | live | `src/config/onboarding.rs` OnboardingConfig::is_empty (no daemon reader) |
 | `onboarding.default_provider` | live | `src/services/provider/runtime.rs` ProviderRuntimeExt::default_channel_provider (current()) |
 | `memory.backend` | live | `src/runtime_layout/mod.rs` load_memory_backend (validated snapshot for the runtime root; disk only before publication or for another root) via services/discord/settings/memory.rs:configured_memory_backend_name |
 | `memory.file.sak_path` | live | `src/runtime_layout/mod.rs` load_memory_backend (validated snapshot for the runtime root; disk only before publication or for another root) via runtime_layout/mod.rs:shared_agent_knowledge_path |
-| `memory.file.sam_path` | live | `src/runtime_layout/mod.rs` memory_backend_from_config (no daemon reader) |
 | `memory.file.ltm_root` | live | `src/runtime_layout/mod.rs` ensure_layout_dirs (load_memory_backend reads the validated snapshot for the runtime root; disk only before publication or for another root) |
 | `memory.mcp.endpoint` | live | `src/runtime_layout/mod.rs` load_memory_backend (validated snapshot for the runtime root; disk only before publication or for another root) via services/memory/memento.rs:runtime_config |
 | `memory.mcp.access_key_env` | live | `src/runtime_layout/mod.rs` load_memory_backend (validated snapshot for the runtime root; disk only before publication or for another root) via services/memory/memento.rs:runtime_config |
@@ -164,7 +160,7 @@ seconds with content comparison, independently of native filesystem notification
 | `tui_o.writer.late_adopt` | restart | `src/services/tui_o/channel_policy.rs` install (BOOT OnceLock; bootstrap::install_boot_snapshots) (late_adopt_capable) |
 | `tui_o.writer.dormant_channels` | restart | `src/services/tui_o/channel_policy.rs` install (BOOT OnceLock; bootstrap::install_boot_snapshots) |
 | `tui_o.tool_cards.enabled` | live | `src/services/tui_o/store/tool_card_switch.rs` global_enabled (current()) |
-| `tui_o.turn` | restart | `src/services/discord/tui_direct_pending_start/turn_retirement.rs` confirm_at_boot (turn_mode CONFIRMED set) |
+| `tui_o.turn` | restart | `src/services/discord/turn_retirement.rs` confirm_at_boot (turn_mode CONFIRMED set) |
 | `tui_o.alert_channel_id` | restart | `src/services/tui_o/alarm.rs` AlarmRouter::for_process (runtime_bootstrap/o_writer_host.rs:parts at gateway boot) |
 | `agy_acp.enabled` | restart | `src/services/agy_acp/mod.rs` install (boot latch; bootstrap::install_boot_snapshots) |
 | `agy_acp.thinking_translate_endpoint` | live | `src/services/tui_o/writer/agy_delivery/translate.rs` configured_endpoint (current()) |

@@ -333,7 +333,7 @@ A-fence는 기존 publisher/cleanup의 active 직렬화 변경으로 독립 리�
 | [`claude/tui_session_launch.rs`의 direct cleanup](https://github.com/itismyfield/AgentDesk/blob/289f41b1d0f48fab0dc426e652308eced4326fce/src/services/claude/tui_session_launch.rs#L34) | prepare_and_create_claude_tui_session | AUnlink 구현의 동일 fence 전제; 기존 삭제 조건 불변 |
 | `codex.rs` | execute_streaming_local_tmux | AUnlink 구현의 동일 fence 전제; 기존 삭제 조건 불변 |
 | [T3 이전 absence launch](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/codex/absence_launch.rs#L293) | execute_observed | AUnlink 구현의 동일 fence 전제; 기존 삭제 조건 불변 |
-| `discord/commands/control/clear_teardown/execution_cleanup.rs:298` | normal_end | AUnlink 구현의 동일 fence 전제; 기존 삭제 조건 불변 |
+| `discord/commands/control/clear_teardown/execution_cleanup.rs:226` | normal_end | AUnlink 구현의 동일 fence 전제; 기존 삭제 조건 불변 |
 | `discord/commands/control/managed_reset.rs,119` | end_process | AUnlink 구현의 동일 fence 전제; 기존 삭제 조건 불변 |
 | `discord/recovery_known_ids.rs:166` | merge_v2_held_sources | AHoldsInput/ABoot/source fence; legacy-only parse는 명시 오류 보존 |
 | `discord/router/message_handler/provider_isolation.rs` | reconcile_managed_tmux_runtime_kind_for_config | AUnlink 구현의 동일 fence 전제; 기존 삭제 조건 불변 |

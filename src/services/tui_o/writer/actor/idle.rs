@@ -137,7 +137,7 @@ impl Offer {
 }
 
 struct Observations {
-    opened: tokio::time::Instant,
+    closes_at: tokio::time::Instant,
     ticks: u64,
     eligible: u64,
     skipped: u64,
@@ -152,7 +152,7 @@ struct Observations {
 impl Observations {
     fn new() -> Self {
         Self {
-            opened: tokio::time::Instant::now(),
+            closes_at: tokio::time::Instant::now() + Duration::from_secs(60),
             ticks: 0,
             eligible: 0,
             skipped: 0,
@@ -195,7 +195,7 @@ impl Observations {
             (None, Some(same)) => self.stamp_changed += u64::from(!same),
             (None, None) => self.stamp_unread += 1,
         }
-        if self.opened.elapsed() >= Duration::from_secs(60) {
+        if tokio::time::Instant::now() >= self.closes_at {
             if self.ticks != self.skipped {
                 tracing::info!(
                     channel,
@@ -333,11 +333,9 @@ impl Tick {
         self.native.checked_at = Some(tokio::time::Instant::now());
     }
 
-    pub(super) async fn wait<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents>(
+    pub(super) async fn wait(
         &mut self,
-        actor: &mut Actor<P, L, A, B>,
         demand: &Demand,
-        commands: &mut Option<codex_submission::Receiver>,
         stop: &mut watch::Receiver<bool>,
         delay: Duration,
     ) -> Wake {
@@ -345,13 +343,6 @@ impl Tick {
             biased;
             result = stop.changed() => {
                 if result.is_err() || *stop.borrow() { return Wake::Stop; }
-                false
-            },
-            request = command(commands) => {
-                match request {
-                    Some(request) => commands.as_ref().unwrap().apply(&mut actor.writer, request),
-                    None => *commands = None,
-                }
                 false
             },
             () = changed(&mut self.binding) => true,
@@ -382,15 +373,6 @@ async fn changed<T>(receiver: &mut Option<watch::Receiver<T>>) {
     std::future::pending().await
 }
 
-async fn command(
-    receiver: &mut Option<codex_submission::Receiver>,
-) -> Option<codex_submission::Request> {
-    match receiver {
-        Some(receiver) => receiver.next().await,
-        None => std::future::pending().await,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -403,14 +385,13 @@ mod tests {
             .with_writer(log.reopen().unwrap())
             .finish();
         let mut seen = Observations::new();
-        seen.opened -= Duration::from_secs(60);
-        let opened = seen.opened;
+        let open = seen.closes_at;
         tracing::subscriber::with_default(subscriber, || {
             for (index, &(blocked, same, offer, skipped)) in ticks.iter().enumerate() {
-                seen.opened = if index + 1 == ticks.len() {
-                    opened
-                } else {
+                seen.closes_at = if index + 1 == ticks.len() {
                     tokio::time::Instant::now()
+                } else {
+                    open
                 };
                 seen.add(7, blocked, same, offer, skipped);
             }

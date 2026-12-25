@@ -183,12 +183,6 @@ impl Default for ClusterConfig {
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct ClusterIntakeRoutingConfig {
-    #[serde(
-        rename = "capacity_aware",
-        deserialize_with = "ignore_retired_capacity_aware",
-        skip_serializing
-    )]
-    pub retired_capacity_aware: (),
     pub enabled: bool,
     #[serde(skip_serializing_if = "is_default")]
     pub mode: ClusterIntakeRoutingMode,
@@ -221,16 +215,9 @@ pub enum InputFallbackScope {
     Derived,
 }
 
-fn ignore_retired_capacity_aware<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<(), D::Error> {
-    serde::de::IgnoredAny::deserialize(deserializer).map(drop)
-}
-
 impl Default for ClusterIntakeRoutingConfig {
     fn default() -> Self {
         Self {
-            retired_capacity_aware: (),
             enabled: false,
             mode: ClusterIntakeRoutingMode::default(),
             owner_authority_channel_ids: Vec::new(),

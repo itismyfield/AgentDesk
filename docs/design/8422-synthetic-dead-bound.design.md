@@ -1,4 +1,6 @@
 # #8422 설계 — 죽은 Bound 실행이 있는 Herdr 채널에서 synthetic 입력이 claim 전에 영구 보류된다
+
+<!-- doc-path-refs: removed src/services/discord/tui_direct_pending_start/state.rs -->
 <!-- doc-path-refs: removed src/services/discord/idle_detector.rs src/services/discord/recovery_engine/herdr_row_end.rs src/services/discord/recovery_engine/herdr_row_end_live.rs -->
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/manual_rebind/episode_handoff.rs src/services/discord/recovery_engine/manual_rebind/mod.rs -->
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/restore_inflight.rs src/services/discord/recovery_engine/runtime.rs -->
@@ -99,7 +101,7 @@ inflight 행이 없는 채널의 Bound 행을, 사람 입력 없이 자동으로
 | C5 | queue_io/input_owner/ingress.rs:463-466 | 새 입력 Accepted → owner_wake | 새 입력이 오면 다시 같은 판정(정체 반복) |
 | C6 | queue_dispatch/kickoff.rs:120-127; queue_io.rs:381-384; backstop.rs:428, 834 | idle kickoff·writer ready·backstop | 같은 판정 반복 |
 | C7 | queue_io/input_owner/claude_handoff.rs | handoff journal 만기 | 해당 없음 |
-| C8 | queue_io/input_owner/routine.rs:399; restart_gate.rs:133; start_failure.rs:349 | 루틴·restart gate·start 실패 정산 | 해당 없음 |
+| C8 | queue_io/input_owner/routine.rs; restart_gate.rs:133; start_failure.rs:349 | 루틴·restart gate·start 실패 정산 | 해당 없음 |
 | C9 | drive.rs:124-170 | owner deadline(`settle_due`) | hold에는 due가 없다 |
 
 ## 3. 입력 출처 분류(origin.rs:4-16, 36-38)

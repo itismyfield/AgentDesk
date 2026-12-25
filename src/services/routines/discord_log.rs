@@ -9,7 +9,7 @@ use crate::domain::bot_role::UtilityBotRole;
 
 use super::discord_port::{RoutineBotHttpPort, resolve_routine_thread_http};
 use super::execution_mode::run_attention_in_routine_thread;
-use super::provider_choice::AgentProviderChannels;
+use super::provider_choice::{AgentProviderChannels, routine_thread_route};
 use super::run_diagnostics::formatting::*;
 use super::runtime::RoutineRunOutcome;
 use super::store::{RecoveredRoutineRun, RoutineRecord, RoutineStore};
@@ -21,8 +21,8 @@ pub mod bot_http_tests;
 mod failure_alert;
 mod presentation;
 mod thread_owner;
+use thread_owner::thread_owner_bot;
 pub use thread_owner::{ThreadOwnerUnread, routine_thread_delivery_bot};
-use thread_owner::{routine_thread_route, thread_owner_bot};
 
 type LogResult = std::result::Result<bool, String>;
 
@@ -143,8 +143,6 @@ impl RoutineDiscordLogger {
         }
         let thread_id = recovered.discord_thread_id.as_deref();
         if thread_id.and_then(parse_channel_id).is_none() {
-            // #5993: no operator fallback target; the interrupted run row and
-            // this line are the record for a routine without a log thread.
             tracing::info!(
                 routine_id = %recovered.routine_id,
                 routine = %recovered.name,
@@ -172,14 +170,6 @@ impl RoutineDiscordLogger {
         .await
     }
 
-    /// Alert the operator that `routine` has been stuck in `paused` for
-    /// `paused_for_secs` (#3564). Routed to the routine's log thread when one
-    /// exists; otherwise the stall is logged via `tracing::warn` so it is never
-    /// silently dropped (#5993 retired the operator fallback target).
-    ///
-    /// The enqueue uses a caller-supplied dedupe TTL (`dedupe_ttl_secs`, e.g.
-    /// once per day) on a stable `(reason_code, session_key)` so the 30s tick
-    /// cannot spam the channel — only one alert fires per routine per window.
     pub async fn log_stale_paused(
         &self,
         store: &RoutineStore,
@@ -572,10 +562,6 @@ impl RoutineLifecycleEvent {
     }
 }
 
-/// Stable dedupe identifiers for the long-paused-stall alert (#3564). Kept
-/// separate from [`RoutineLifecycleEvent`] because the alert is repeated
-/// periodically (it must dedupe over a long TTL on a stable session key),
-/// whereas lifecycle events fire once per transition.
 pub(crate) const STALE_PAUSED_REASON_CODE: &str = "routine_paused_stale";
 
 pub(crate) fn stale_paused_session_key(routine_id: &str) -> String {
@@ -661,7 +647,6 @@ fn recovery_message(recovered: &RecoveredRoutineRun) -> String {
     )
 }
 
-/// Show a stale pause's duration and history; its raw failure stays in the run record.
 fn stale_paused_message(routine: &RoutineRecord, paused_for_secs: i64) -> String {
     presentation::attention_message(
         routine,
@@ -672,7 +657,6 @@ fn stale_paused_message(routine: &RoutineRecord, paused_for_secs: i64) -> String
     )
 }
 
-/// Compact human-readable duration (e.g. "1d 6h", "45m") for alert messages.
 fn humanize_secs(secs: i64) -> String {
     let secs = secs.max(0);
     let days = secs / 86_400;
@@ -752,15 +736,12 @@ mod tests {
 
     #[test]
     fn stale_paused_reason_code_and_session_key_are_stable() {
-        // Dedupe identity must be fixed (independent of duration/content) so the
-        // long-TTL window suppresses repeated ticks for the same routine (#3564).
         assert_eq!(STALE_PAUSED_REASON_CODE, "routine_paused_stale");
         let routine = stale_paused_routine_fixture();
         assert_eq!(
             stale_paused_session_key(&routine.id),
             "routine:routine-abcdef123456:paused_stale"
         );
-        // Same routine id always yields the same key regardless of paused time.
         assert_eq!(
             stale_paused_session_key(&routine.id),
             stale_paused_session_key(&routine.id)

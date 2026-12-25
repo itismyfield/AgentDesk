@@ -70,7 +70,6 @@ pub(super) struct ChannelVm<'a> {
     pub(super) current_path: &'a str,
     pub(super) id: ChannelId,
     pub(super) profile: &'static str,
-    pub(super) headless: bool,
     pub(super) docs: bool,
 }
 
@@ -85,10 +84,9 @@ impl ChannelVm<'_> {
             .value("current_path", Some(self.current_path.to_owned()))
             .value("provider", self.context.provider.clone())
             .value("profile", Some(self.profile.to_owned()))
-            .flag("channel.cards", !direct && !self.headless && cards)
+            .flag("channel.cards", !direct && cards)
             .flag("dm", direct)
             .flag("thread", self.context.kind == ChannelKind::Thread)
-            .flag("headless", self.headless)
             .flag("workspace.docs", self.docs)
             .rows(
                 "participants",

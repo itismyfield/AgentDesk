@@ -1,4 +1,3 @@
-//! Shared history formatting has no Discord delivery dependency.
 use super::super::runtime::RoutineRunOutcome;
 use super::super::store::{ClaimedRoutineRun, RoutineRecord};
 use super::super::text::{compact, compact_multiline};

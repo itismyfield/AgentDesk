@@ -4,6 +4,7 @@ use crate::services::discord::commands::{
     probe_restart_seed_admitted_for_tests, probe_restart_seed_for_tests, restart_channel_for_tests,
     switch_terminal_for_tests,
 };
+use crate::services::discord::previous_provider_session;
 use crate::services::discord::queue_io::cancel_backstop_test_support as wake_probe;
 
 use crate::services::discord::queue_io::input_owner::restart_gate;
@@ -1003,7 +1004,7 @@ async fn clear_before_seed(
     ));
     let replies = text_clear(&node).await;
     assert!(
-        matches!(replies.as_slice(), [reply] if reply.contains("대기 메시지 0건을 비웠어요.")),
+        matches!(replies.as_slice(), [reply] if reply.contains("세션을 초기화했어요.") && !reply.contains("대기 메시지")),
         "{replies:?}"
     );
     assert_eq!(
@@ -1321,7 +1322,7 @@ fn resume_closes_herdr_and_pins_the_exact_previous_or_named_source_pg() {
             "agents": {"resume-agent": {"display_name": "Resume Agent", "provider": "claude", "auth_profile": profile}},
             "channels": {"by_name": {"enabled": true, "mappings": {(parent_name): {"agent": "resume-agent"}}}},
             "provider_auth_profiles": {(profile): {"provider": "claude", "home": home}},
-            "provider_auth_fallbacks": {"claude": {"enabled": true, "include_remaining": false, "priority": ["default"]}},
+            "provider_auth_fallbacks": {"claude": {"enabled": true, "priority": ["default"]}},
         })).unwrap(),
     ).unwrap();
     let tmux = crate::services::discord::host_defer_gate::tests::ScriptedTmux::install();
@@ -1396,6 +1397,8 @@ fn resume_closes_herdr_and_pins_the_exact_previous_or_named_source_pg() {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             let bytes = format!("{}\n", json!({"type":"user","sessionId":sid,"cwd":cwd}));
             std::fs::write(&path, &bytes).unwrap();
+            std::fs::File::open(&path).unwrap()
+                .set_modified(std::time::SystemTime::now() - Duration::from_secs(3 * 86_400)).unwrap();
             let meta = std::fs::metadata(&path).unwrap();
             let source = events::SourceId {
                 session_id: sid.into(), path, dev: meta.dev(), ino: meta.ino(),
@@ -1499,6 +1502,27 @@ fn resume_closes_herdr_and_pins_the_exact_previous_or_named_source_pg() {
         assert_eq!(named.target_session_id, SELECTOR);
         assert_eq!(named.target_cwd, current.to_str().unwrap());
         assert_eq!(node.effects(&rig).await.closes(), 1);
+        let transition = node.shared.session_transition_locks.acquire(channel()).await.unwrap();
+        let (mut session, mut memento, mut reason) = (Some(SELECTOR.to_owned()), true, "resume");
+        let restarted_fresh = previous_provider_session::expire_before_resume(
+            &node.shared,
+            &ProviderKind::Claude,
+            channel(),
+            previous_provider_session::ExpiryTarget {
+                mode: crate::services::turn_host::ExecutionMode::Interactive,
+                cwd: &named.target_cwd,
+                key: Some(&node.key),
+                logical: Some(logical),
+                transition: &transition,
+                current: None,
+                queued: None,
+            },
+            (&mut session, &mut memento, &mut reason),
+        )
+        .await;
+        assert_eq!(restarted_fresh, Ok(false), "a picked three-day-old conversation keeps its session");
+        assert_eq!(session.as_deref(), Some(SELECTOR));
+        drop(transition);
         assert!(!tmux.take_calls().iter().any(|call| call.starts_with("kill-session")));
         assert!(mock.unhandled.lock().unwrap().is_empty());
         server.abort();
@@ -1533,6 +1557,11 @@ fn resume_agy_channel(test: &str, unhosted: bool) {
         return;
     };
     let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let home = root.path().join("agy-home");
+    let profile = home.join(".gemini");
+    std::fs::create_dir_all(&profile).unwrap();
+    let home_env =
+        crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", &home);
     runtime.block_on(async {
         let provider = ProviderKind::Antigravity;
         let node = Node::bind_for(&rig, Some(herdr::HostedState::Bound), None, &provider).await;
@@ -1611,9 +1640,53 @@ fn resume_agy_channel(test: &str, unhosted: bool) {
             .await
             .unwrap();
 
+        let [past, taken, elsewhere, expired] = [
+            "11111111-1111-4111-8111-111111111111",
+            "22222222-2222-4222-8222-222222222222",
+            "33333333-3333-4333-8333-333333333333",
+            "44444444-4444-4444-8444-444444444444",
+        ];
+        std::os::unix::fs::symlink(root.path(), root.path().join("alias")).unwrap();
+        let alias = root.path().join("alias/own");
+        let folder = std::path::Path::new(own);
+        let transcripts = [
+            (past, vec![alias.as_path(), folder], 3),
+            (taken, vec![folder], 3),
+            (elsewhere, vec![rotated.as_path()], 3),
+            (expired, vec![folder], 8),
+        ]
+        .map(|(id, cwds, days)| {
+            let path = crate::services::agy_acp::session_files::record_conversation_for_tests(
+                &profile, id, &cwds, "앞 대화",
+            );
+            let modified = std::time::SystemTime::now() - Duration::from_secs(days * 86_400);
+            std::fs::File::open(&path).unwrap().set_modified(modified).unwrap();
+            path
+        });
+        sqlx::query(
+            "INSERT INTO sessions (session_key, provider, status, claude_session_id)
+             VALUES ('fixture:other-agy-channel', 'antigravity', 'idle', $1)",
+        )
+        .bind(taken)
+        .execute(&node.pool)
+        .await
+        .unwrap();
+        let offered = crate::services::discord::commands::session_choices(
+            &node.shared, &provider, channel(), "", std::time::Instant::now() + WAIT,
+        )
+        .await;
+        assert_eq!(
+            offered,
+            Some(vec![
+                ("기록된 대화 · own".into(), conversation.to_string()),
+                ("앞 대화 · 3일 전 · own".into(), past.to_string()),
+            ]),
+        );
+        for refused in ["01234567-1234-4123-8123-0123456789ab", elsewhere] {
+            let picked = ResumePreviousOptions { session_id: Some(refused.into()), cwd: None };
+            assert!(resume(picked).await.is_err(), "{refused}");
+        }
         let resumed = resume(ResumePreviousOptions::default()).await.unwrap();
-        let other = Some("01234567-1234-4123-8123-0123456789ab".into());
-        assert!(resume(ResumePreviousOptions { session_id: other, cwd: None }).await.is_err());
         assert_eq!((resumed.target_cwd.as_str(), resumed.target_session_id.as_str()), (own, conversation));
         let cwd: String = sqlx::query_scalar("SELECT cwd FROM sessions WHERE session_key = $1")
             .bind(&node.key)
@@ -1633,10 +1706,46 @@ fn resume_agy_channel(test: &str, unhosted: bool) {
             crate::services::discord::resume_launch_state_for_tests(&node.shared, channel()).await,
             Some((Some(conversation.into()), own.into())),
         );
+
+        let pick = |id: &str| ResumePreviousOptions { session_id: Some(id.into()), cwd: None };
+        let resumed = resume(pick(past)).await.unwrap();
+        assert_eq!((resumed.target_cwd.as_str(), resumed.target_session_id.as_str()), (own, past));
+        let renewed = std::fs::metadata(&transcripts[0]).unwrap().modified().unwrap();
+        assert!(renewed.elapsed().unwrap() < Duration::from_secs(86_400));
+        for refused in [taken, elsewhere, expired] {
+            assert!(resume(pick(refused)).await.is_err(), "{refused}");
+        }
+        let moved = ResumePreviousOptions { cwd: Some(rotated.to_str().unwrap().into()), ..pick(elsewhere) };
+        assert!(resume(moved).await.is_err());
+        let untouched = std::fs::metadata(&transcripts[1]).unwrap().modified().unwrap();
+        assert!(untouched.elapsed().unwrap() > Duration::from_secs(2 * 86_400));
+        assert_eq!(
+            agy_delivery::recorded_resume_selector(
+                &node.pool, (root.path(), &node.shared.token_hash), (CHANNEL, Some(&node.key)),
+            )
+            .await
+            .as_deref(),
+            Some(past),
+        );
+        assert_eq!(
+            crate::services::discord::resume_launch_state_for_tests(&node.shared, channel()).await,
+            Some((Some(past.into()), own.into())),
+        );
+        let stale = crate::services::agy_acp::session_files::record_conversation_for_tests(
+            &profile, conversation, &[folder], "앞 대화",
+        );
+        let modified = std::time::SystemTime::now() - Duration::from_secs(8 * 86_400);
+        std::fs::File::open(stale).unwrap().set_modified(modified).unwrap();
+        let offered = crate::services::discord::commands::session_choices(
+            &node.shared, &provider, channel(), "", std::time::Instant::now() + WAIT,
+        )
+        .await;
+        assert_eq!(offered, Some(Vec::new()));
         assert_eq!(node.effects(&rig).await.closes(), 0);
         running.abort();
         node.finish().await;
     });
+    drop(home_env);
 }
 
 #[test]

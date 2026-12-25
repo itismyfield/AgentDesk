@@ -351,13 +351,6 @@ mod tests {
 
     #[test]
     fn validates_agent_action_with_last_result() {
-        // Regression for #3563: dispatch-label routines (e.g.
-        // dependency-update-watcher) return `{action:"agent", ...,
-        // lastResult:"...dispatched"}`. Both the camelCase and snake_case
-        // spellings must validate into RoutineAction::Agent rather than being
-        // rejected by reject_unknown_keys (which previously persisted the
-        // rejection error as last_result via fail_run, surfacing in GET
-        // /api/routines).
         for key in ["lastResult", "last_result"] {
             let action = RoutineAction::validate(json!({
                 "action": "agent",

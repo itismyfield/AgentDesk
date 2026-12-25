@@ -179,7 +179,7 @@ pub(in crate::services::discord) fn owner_drive(
             }
             #[cfg(unix)]
             if let Some(settled) =
-                crate::services::discord::router::intake_dispatch::fail_writer_front(
+                crate::services::discord::router::intake_dispatch::fail_unstartable_front(
                     runtime.as_ref(),
                     &mailbox,
                     &provider,

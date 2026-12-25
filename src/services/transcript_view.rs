@@ -8,7 +8,7 @@ use crate::db::session_agent_resolution::parse_channel_name_from_session_key;
 use crate::utils::api::clamp_api_limit;
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
-#[derive(Debug, Serialize, sqlx::FromRow)]
+#[derive(Debug, Default, Serialize, sqlx::FromRow)]
 pub struct TranscriptView {
     pub id: i64,
     pub turn_id: String,
@@ -116,6 +116,30 @@ impl TranscriptView {
                     fields.remove(key);
                 }
             }
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct LiveTranscriptView {
+    #[serde(flatten)]
+    pub turn: TranscriptView,
+    pub status: &'static str,
+    pub revision: u64,
+    pub partial: bool,
+}
+
+impl LiveTranscriptView {
+    pub fn new(mut turn: TranscriptView, revision: u64, known_events: Option<usize>) -> Self {
+        turn.project_events();
+        if let (Some(known), Some(events)) = (known_events, turn.events.as_array_mut()) {
+            events.drain(..known.min(events.len()));
+        }
+        Self {
+            turn,
+            status: "running",
+            revision,
+            partial: known_events.is_some(),
         }
     }
 }
@@ -280,7 +304,7 @@ async fn transcript_page(
                  FROM page p
                  JOIN turns t ON t.turn_id = p.turn_id AND (t.agent_id IS NULL OR t.agent_id = $1)
                  CROSS JOIN LATERAL unnest(t.consumed_origin_ids) AS o(origin)
-                 JOIN targets a ON a.entity_id = o.origin AND a.action = 'channel=' || t.channel_id
+                 JOIN targets a ON a.entity_id = o.origin AND a.action = 'channel=' || COALESCE(t.thread_id, t.channel_id)
                 WHERE a.parent_id <> p.turn_id
                 GROUP BY p.id HAVING COUNT(DISTINCT a.parent_id) = 1
            ), children AS (
@@ -288,7 +312,7 @@ async fn transcript_page(
                  FROM page p
                  JOIN targets a ON a.parent_id = p.turn_id
                  JOIN turns ct ON ct.consumed_origin_ids @> ARRAY[a.entity_id]::TEXT[]
-                              AND a.action = 'channel=' || ct.channel_id
+                              AND a.action = 'channel=' || COALESCE(ct.thread_id, ct.channel_id)
                 WHERE ct.turn_id <> p.turn_id
                 GROUP BY p.id
            )

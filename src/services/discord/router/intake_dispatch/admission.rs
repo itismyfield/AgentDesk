@@ -186,7 +186,7 @@ pub(super) async fn admit_after_remote_check(
         ) || crate::config::runtime_config().cluster.enabled
         {
             IntakeRouterDecision::Blocked {
-                reason: IntakeBlockedReason::RoutingDependencyFailed {
+                reason: IntakeBlockedReason::OwnerLookupFailed {
                     detail: "Postgres pool unavailable for owner lookup".to_string(),
                 },
             }

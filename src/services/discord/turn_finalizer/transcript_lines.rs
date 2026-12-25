@@ -10,6 +10,7 @@ mod tool_transcript;
 use tool_transcript::{NativeRun, tool_id};
 #[path = "transcript_lines/native_codex.rs"]
 mod native_codex;
+pub use native_codex::BackgroundCommandTail;
 use native_codex::process_native_codex_messages;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -20,7 +21,6 @@ pub struct WatcherLineOutcome {
     pub pre_turn_bytes_skipped: usize,
     pub soft_terminal_candidate: bool,
     pub is_prompt_too_long: bool,
-    pub auto_compacted: bool,
     pub assistant_text_seen: bool,
 }
 
@@ -104,6 +104,22 @@ impl WatcherToolState {
                 ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Error)
             },
         );
+    }
+
+    fn record_assistant_text(&mut self, text: &str, model: Option<&str>) {
+        SessionTranscriptEvent::append(
+            &mut self.transcript_events,
+            SessionTranscriptEvent {
+                content: text.to_string(),
+                model: model.map(str::to_owned),
+                status: Some("success".to_string()),
+                ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Assistant)
+            },
+        );
+        if self.any_tool_used {
+            self.has_post_tool_text = true;
+        }
+        self.clear_current_tool_line();
     }
 
     fn mark_thinking(&mut self) {
@@ -248,19 +264,10 @@ fn scan_watcher_lines_for_turn(
                                             }
                                             full_response.push_str(text);
                                             outcome.assistant_text_seen = true;
-                                            SessionTranscriptEvent::append(
-                                                &mut tool_state.transcript_events,
-                                                SessionTranscriptEvent {
-                                                    content: text.to_string(),
-                                                    model: message["model"].as_str().map(str::to_owned),
-                                                    status: Some("success".to_string()),
-                                                    ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Assistant)
-                                                },
+                                            tool_state.record_assistant_text(
+                                                text,
+                                                message["model"].as_str(),
                                             );
-                                            if tool_state.any_tool_used {
-                                                tool_state.has_post_tool_text = true;
-                                            }
-                                            tool_state.clear_current_tool_line();
                                         }
                                     } else if block_type == Some("tool_use") {
                                         tool_state.record_tool_use(&val, block);
@@ -401,32 +408,18 @@ fn scan_watcher_lines_for_turn(
                     {
                         state.last_session_id = Some(session_id.to_string());
                     }
-                    if let Some(msg) = val.get("message").and_then(|m| m.as_str()) {
-                        let lower = msg.to_ascii_lowercase();
-                        if lower.contains("compacted")
-                            || lower.contains("auto-compact")
-                            || lower.contains("conversation has been compressed")
+                    if val.get("subtype").and_then(|s| s.as_str()) == Some("stop_hook_summary") {
+                        if let Some(session_id) = val
+                            .get("session_id")
+                            .or_else(|| val.get("sessionId"))
+                            .and_then(|value| value.as_str())
                         {
-                            outcome.auto_compacted = true;
+                            state.last_session_id = Some(session_id.to_string());
                         }
-                    }
-                    if let Some(subtype) = val.get("subtype").and_then(|s| s.as_str()) {
-                        if subtype == "compact" || subtype == "auto_compact" {
-                            outcome.auto_compacted = true;
-                        }
-                        if subtype == "stop_hook_summary" {
-                            if let Some(session_id) = val
-                                .get("session_id")
-                                .or_else(|| val.get("sessionId"))
-                                .and_then(|value| value.as_str())
-                            {
-                                state.last_session_id = Some(session_id.to_string());
-                            }
-                            strip_leading_tui_response_chrome_in_place(full_response, &mut outcome);
-                            outcome.soft_terminal_candidate = true;
-                            outcome.terminal_kind = Some(WatcherTerminalKind::SoftStopHookSummary);
-                            outcome.terminal_evidence_offset = line_start_offset;
-                        }
+                        strip_leading_tui_response_chrome_in_place(full_response, &mut outcome);
+                        outcome.soft_terminal_candidate = true;
+                        outcome.terminal_kind = Some(WatcherTerminalKind::SoftStopHookSummary);
+                        outcome.terminal_evidence_offset = line_start_offset;
                     }
                 }
                 _ => {}

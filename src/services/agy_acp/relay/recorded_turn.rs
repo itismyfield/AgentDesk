@@ -231,8 +231,9 @@ async fn drive(
     handed_off: &mut bool,
     setup_done: tokio::sync::oneshot::Sender<()>,
 ) -> Result<(), PromptFailure> {
+    let steering = observer.steering_enabled() && request.prompt != "/compact";
     let controller = launch
-        .attach_for_turn(Duration::from_secs(10), observer.steering_enabled())
+        .attach_for_turn(Duration::from_secs(10), steering)
         .await
         .map_err(|_| unavailable(launch, request.resume))?;
     let mut driver = Driver {
@@ -1327,7 +1328,7 @@ impl Driver<'_> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::super::recorded_tests::{Observation, TestRelay};
     use super::*;
@@ -1368,7 +1369,7 @@ mod tests {
             .unwrap();
             if failed {
                 let spec = launch.dir().parent().unwrap().join("spec.json");
-                let failure = await_within(super::super::serve(&spec), WAIT_CAP)
+                let failure = await_within(super::super::serve(&spec, |_, _| {}), WAIT_CAP)
                     .await
                     .unwrap_err();
                 assert_eq!(failure.kind(), std::io::ErrorKind::NotFound);

@@ -1,7 +1,6 @@
 use super::*;
 use crate::services::discord::session_notice::input_notice::input_notice_content;
 use crate::services::tui_o::shadow::tap::TuiOConfig;
-use crate::services::tui_prompt_dedupe::codex_verified::provenance::admission;
 #[path = "turn_summary_actor_tests.rs"]
 mod summaries;
 
@@ -53,7 +52,6 @@ fn native_records(provider: ShadowProvider) -> (Vec<Vec<u8>>, &'static str) {
             ],
             "fc-tool",
         ),
-        ShadowProvider::Antigravity => unreachable!("pane fixture"),
     }
 }
 
@@ -445,35 +443,32 @@ async fn replay_edits_the_posted_card_once_for_two_late_results() {
             ShadowProvider::Claude,
         )
     };
-    let observed =
-        async |owed: &mut watch::Receiver<Option<Undelivered>>, demand: &Demand, drained: bool| {
-            let at = Instant::now();
-            let requested = demand.want();
-            let len = std::fs::metadata(&path).unwrap().len();
-            let captured = owed.wait_for(|value| {
-                value.as_ref().is_some_and(|state| {
-                    state.asked >= requested.asked()
-                        && state
-                            .captured
-                            .iter()
-                            .any(|(source, _, end)| source == &path && *end == len)
-                        && (!drained
-                            || (state.owed == 0
-                                && state.prepared == 0
-                                && state.posting == 0
-                                && state.verified_work == 0))
-                })
-            });
-            tokio::time::timeout(POLL_INTERVAL, captured)
-                .await
-                .expect("writer must publish the requested capture")
-                .unwrap();
-            assert_eq!(
-                Instant::now(),
-                at,
-                "observation must not extend a card window"
-            );
-        };
+    let observed = async |owed: &mut watch::Receiver<Option<Undelivered>>,
+                          demand: &Demand,
+                          drained: bool| {
+        let at = Instant::now();
+        let requested = demand.want();
+        let len = std::fs::metadata(&path).unwrap().len();
+        let captured = owed.wait_for(|value| {
+            value.as_ref().is_some_and(|state| {
+                state.asked >= requested.asked()
+                    && state
+                        .captured
+                        .iter()
+                        .any(|(source, _, end)| source == &path && *end == len)
+                    && (!drained || (state.owed == 0 && state.prepared == 0 && state.posting == 0))
+            })
+        });
+        tokio::time::timeout(POLL_INTERVAL, captured)
+            .await
+            .expect("writer must publish the requested capture")
+            .unwrap();
+        assert_eq!(
+            Instant::now(),
+            at,
+            "observation must not extend a card window"
+        );
+    };
     for (key, name) in [("one", "Bash"), ("two", "Read")] {
         append(&path, &bare_tool(key, name));
     }
@@ -605,20 +600,50 @@ async fn a_finished_tool_leaves_no_debt_when_its_card_post_ended_unresolved() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_card_edit_waits_for_an_open_post_and_ends_with_an_unsent_one() {
+async fn a_card_edit_waits_for_an_unfinished_post_and_ends_when_it_cannot_apply() {
     use crate::services::tui_o::store::ledger::tool_cards::CardEntry;
     use std::time::Duration;
     use tokio::time::{Instant, advance};
 
-    let ends: [fn(u64) -> LedgerEntry; 2] = [
-        |serial| LedgerEntry::NotSent { serial },
-        |serial| LedgerEntry::Unresolved {
-            serial,
-            reason: "HTTP 403 Forbidden".into(),
-        },
+    let posted = |serial| LedgerEntry::Posted {
+        serial,
+        msg_id: 1000,
+        tool_card_members: Vec::new(),
+        confirmation: None,
+        settled_coord: None,
+    };
+    let ends: [(fn(u64) -> LedgerEntry, Option<u16>, bool); 6] = [
+        (
+            |serial| LedgerEntry::NotSent {
+                serial,
+                retry_at: None,
+            },
+            None,
+            false,
+        ),
+        (
+            |serial| LedgerEntry::Unresolved {
+                serial,
+                reason: "HTTP 403 Forbidden".into(),
+            },
+            None,
+            true,
+        ),
+        (
+            |serial| LedgerEntry::Ambiguous {
+                serial,
+                candidates: vec![1000, 1001],
+            },
+            None,
+            true,
+        ),
+        (|serial| LedgerEntry::NotFound { serial }, None, true),
+        (posted, Some(400), true),
+        (posted, Some(403), true),
     ];
-    for (channel, end) in (8_800_012..).zip(ends) {
+    for (channel, (end, refusal, ends)) in (8_800_012..).zip(ends) {
         let (harness, _path, _bindings) = live_card_fixture(channel);
+        *harness.port.edit_refusal.lock().unwrap() = refusal;
         let mut writer = harness.writer();
         let mut deriver = UnitDeriver::new(channel, ShadowProvider::Claude).with_tool_cards(
             pieces::ToolCardInputs {
@@ -673,14 +698,100 @@ async fn a_card_edit_waits_for_an_open_post_and_ends_with_an_unsent_one() {
             .unwrap()
             .outcome
             .clone();
-        assert!(
-            writer.edit_card(&key, cards.edits.edit(&key)).await,
-            "{outcome:?}"
-        );
-        cards.edits.ack(&key);
-        assert_eq!(cards.projection_debt(), 0);
+        let ended = writer.edit_card(&key, cards.edits.edit(&key)).await;
+        assert_eq!(ended, ends, "{outcome:?} {refusal:?}");
+        if ended {
+            cards.edits.ack(&key);
+        }
+        assert_eq!(cards.projection_debt(), usize::from(!ends));
         assert!(harness.port.edits.lock().unwrap().is_empty());
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_command_that_fails_after_its_script_marks_the_posted_card() {
+    use crate::services::tui_o::store::ledger::tool_cards::CardEntry;
+    use std::time::Duration;
+    use tokio::time::{Instant, advance};
+
+    let (harness, _path, _bindings) = live_card_fixture(8_800_014);
+    let mut writer = harness.writer();
+    let mut deriver = UnitDeriver::new(harness.channel_id, ShadowProvider::Codex).with_tool_cards(
+        pieces::ToolCardInputs {
+            known: Default::default(),
+            recorded_cards: Default::default(),
+            switch: Arc::new(|| true),
+        },
+    );
+    let at = chrono::Utc::now();
+    let derive = |deriver: &mut UnitDeriver, kind: &str, payload: serde_json::Value| {
+        let line = native(serde_json::json!({
+            "type": kind, "timestamp": at.to_rfc3339(), "payload": payload,
+        }));
+        let end = line.len() as u64;
+        deriver.derive(&CapturedRecord {
+            start: 0,
+            end,
+            line,
+        })
+    };
+    derive(
+        &mut deriver,
+        "event_msg",
+        serde_json::json!({"type": "task_started", "turn_id": "turn-1"}),
+    );
+    let called = derive(
+        &mut deriver,
+        "response_item",
+        serde_json::json!({
+            "type": "custom_tool_call", "id": "native-exec", "call_id": "script", "name": "exec",
+            "input": "await tools.exec_command({cmd: \"cargo check\"});",
+        }),
+    );
+    derive(
+        &mut deriver,
+        "response_item",
+        serde_json::json!({
+            "type": "custom_tool_call_output", "call_id": "script",
+            "output": [{"type": "input_text", "text": "Script completed\nOutput:"}],
+        }),
+    );
+    let cards = deriver.cards.as_mut().unwrap();
+    advance(Duration::from_secs(2)).await;
+    let closed = cards.expire(Instant::now());
+    let rows = cards.closed.pop().expect("closed card");
+    for work in &called {
+        assert_eq!(writer.deliver(work).await, Step::Done);
+    }
+    writer.record(CardEntry::Closed { rows }.into()).unwrap();
+    for work in &closed {
+        assert_eq!(writer.deliver(work).await, Step::Done);
+    }
+    let posts = harness.port.posts();
+    assert_eq!(posts.len(), 1);
+    let waiting = posts[0].strip_suffix('·').expect("no failure yet");
+
+    derive(
+        &mut deriver,
+        "event_msg",
+        serde_json::json!({
+            "type": "item_completed", "turn_id": "turn-1",
+            "started_at_ms": at.timestamp_millis(),
+            "item": {"type": "CommandExecution", "id": "exec-a", "exit_code": 1},
+        }),
+    );
+    let cards = deriver.cards.as_mut().unwrap();
+    advance(Duration::from_secs(2)).await;
+    let due = cards.edits.due(Instant::now());
+    assert_eq!(due.len(), 1, "a late failure must edit the posted card");
+    assert!(writer.edit_card(&due[0], cards.edits.edit(&due[0])).await);
+    cards.edits.ack(&due[0]);
+    assert_eq!(cards.projection_debt(), 0);
+    let edits = harness.port.edits.lock().unwrap().clone();
+    assert_eq!(edits.len(), 1);
+    assert_eq!(edits[0].1, format!("{waiting}✗"));
+    drop(writer);
+    assert_eq!(harness.channel().ledger().violation(), None);
 }
 
 async fn short_turn_posts_and_edits(

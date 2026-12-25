@@ -224,7 +224,7 @@ Enter 뒤 확인을 rollout 영수증(`busy_inject/rollout.rs:419` `submitted`)�
 | 판정 | 조건 | 신호 좌표 |
 |---|---|---|
 | Gone | 프로세스가 없다 | tmux `PaneLiveness::DeadOrAbsent`(`owner_input.rs:790`), herdr `PaneReading::Missing`·`PaneProvider::Exited`(`herdr_gate.rs:61`·`:78`) |
-| Unknown | 프로세스 판독 실패, source 없음·교체 중, rollout 없음·`.zst`·끊긴 줄·이름 없는 종료 | `PaneLiveness::ProbeError`, `PaneReading::Unreadable`, `codex_verified_input_blocked`(`tui_prompt_dedupe/runtime_binding/codex_policy.rs:136`), `NativeEnd::Unknown` |
+| Unknown | 프로세스 판독 실패, source 없음·교체 중, rollout 없음·`.zst`·끊긴 줄·이름 없는 종료 | `PaneLiveness::ProbeError`, `PaneReading::Unreadable`, `NativeEnd::Unknown` |
 | Busy{turn} | (a) 현재 실행 floor 뒤의 최신 턴이 열려 있고, 그 `turn_id`의 유효한 Stop 훅이 없다. 또는 (b) 현재 실행의 UserPromptSubmit 훅이 마지막 종료 증거(종료 기록·Stop 훅)보다 늦게 왔고, 그 뒤의 `task_started`가 아직 rollout에서 읽히지 않았으며, 만료되지 않았다 | `NativeEnd::Open`, `read_turn`, UserPromptSubmit payload `turn_id` [F] |
 | Idle(proof) | 프로세스 생존 + source 현재 + Busy (b) 아님 + (`Ended` 또는 열린 턴과 같은 `turn_id`의 유효한 Stop 훅) | `read_native_end`, Stop 훅 payload `turn_id` [F] |
 | 턴 없는 새 실행 | floor 뒤 `NoStart`. 준비 판정이 아니라 첫 입력 경로가 맡는다(아래 5) | tmux는 프롬프트를 argv로 넘긴다(`launch_policy.rs:146` 주석), herdr는 `herdr_turn/first_input.rs:113` |

@@ -1,4 +1,6 @@
 # Atomic write: prepare, publish
+
+<!-- doc-path-refs: removed src/services/discord/outbound/completed_turn_ledger/o_pending.rs src/services/discord/status_panel_singleton_store.rs src/services/tui_prompt_dedupe/handoff.rs -->
 <!-- doc-path-refs: removed src/services/discord/abandon_request_store.rs src/services/discord/health/recovery/leak_recovery_ledger.rs src/services/discord/health/stall_liveness/redrive_grace.rs -->
 <!-- doc-path-refs: removed src/services/discord/formatting/rollback_journal.rs src/services/discord/inflight/relay_circuit_evidence.rs -->
 <!-- doc-path-refs: removed src/services/discord/terminal_delivery_custody.rs src/services/discord/queued_placeholders_store.rs -->
@@ -39,8 +41,6 @@
 | `src/services/discord/runtime_bootstrap/gateway_lease_recovery.rs:344` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/discord/runtime_store.rs:542` | 함수 포인터 등록; 실행 runtime_store.rs:612 |
 | `src/services/discord/status_panel_orphan_store.rs:165` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
-| `src/services/discord/status_panel_singleton_store.rs:69` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
-| `src/services/discord/status_panel_singleton_store.rs:94` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/discord/terminal_delivery_custody.rs:258` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/discord/terminal_delivery_custody.rs:348` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/discord/turn_view_reconciler/store.rs` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
@@ -56,7 +56,7 @@
 | `src/services/onboarding/mod.rs:823` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/tui_input/human_frame/history.rs:185` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/tui_prompt_dedupe/handoff.rs:589` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
-| `src/services/tui_prompt_dedupe/runtime_binding/codex_cursor.rs:280` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
+| [삭제 전 codex_cursor L280](https://github.com/itismyfield/AgentDesk/blob/3ff3cd9e3c346ed1bbde46b285a226433c966f71/src/services/tui_prompt_dedupe/runtime_binding/codex_cursor.rs#L280) | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | [T3 이전 clear relaunch](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/tui_prompt_dedupe/runtime_binding/codex_policy/clear_relaunch.rs#L242) | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 
 ## 규칙과 결과

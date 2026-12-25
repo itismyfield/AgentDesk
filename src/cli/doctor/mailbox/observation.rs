@@ -12,13 +12,11 @@ pub(super) fn unavailable(snapshot: &Value, issue: FieldIssue) -> MailboxFinding
 }
 
 fn measured_snapshot(snapshot: &Value) -> Measurement<Option<MailboxFinding>> {
-    // A failed or cut session lookup leaves the session fields unmeasured, not absent.
     if let Some(error) = snapshot
         .get("session_lookup_error")
         .filter(|v| !v.is_null())
     {
         let mut issue = FieldIssue::new("session_lookup_error", Some(error), "null");
-        // A lookup the request deadline never let start is told apart from one that failed.
         if error.get("cause").and_then(Value::as_str) == Some("not_started") {
             issue.code = "not_started";
         }
@@ -30,8 +28,6 @@ fn measured_snapshot(snapshot: &Value) -> Measurement<Option<MailboxFinding>> {
     let cancel = boolean(snapshot, "has_cancel_token")?;
     let queue = count(snapshot, "queue_depth")?;
     let watcher = boolean(snapshot, "watcher_attached")?;
-    // Older servers can still provide the legacy observations. Current detail
-    // responses have no per-mailbox Herdr liveness to authorize a repair.
     let legacy_host =
         if snapshot.get("tmux_present").is_some() || snapshot.get("process_present").is_some() {
             Some((
@@ -41,7 +37,6 @@ fn measured_snapshot(snapshot: &Value) -> Measurement<Option<MailboxFinding>> {
         } else {
             None
         };
-    // Queued input can outlive its worker, so queue depth is not evidence of live work.
     let live = if let Some((tmux, process)) = legacy_host {
         Ok(tmux || process)
     } else {
@@ -117,8 +112,6 @@ fn observation_unavailable(issue: FieldIssue, evidence: Value) -> MailboxFinding
     finding
 }
 
-/// A snapshot read that did not answer leaves its channel out of `mailboxes`, which then
-/// undercounts `global_active`; a failed later read keeps its row and does not count here.
 fn unread_rows(body: &Value) -> Option<FieldIssue> {
     let field = "mailbox_observation_failures";
     let unread = match body.get(field) {

@@ -314,7 +314,11 @@ impl LeaseFixture {
         let parent = root.parent().unwrap();
         std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(std::fs::metadata(parent).unwrap().mode() & 0o7777, 0o700);
-        let control = parent.join(".gateway.lease");
+        let control = parent.join(if cfg!(target_os = "macos") {
+            ".gateway.lease"
+        } else {
+            ".gateway.seat-e3b0c44298fc1c14.lease"
+        });
         let donor = OpenOptions::new()
             .create_new(true)
             .read(true)

@@ -12,7 +12,7 @@ const COMPACT: &str = "/compact";
 
 fn unsupported_notice(provider: &ProviderKind) -> String {
     format!(
-        "{} is only available for live Claude or Codex TUI channels. Current provider: {}.",
+        "{} is available for Claude, Codex or Antigravity channels. Current provider: {}.",
         COMPACT,
         provider.display_name(),
     )
@@ -141,6 +141,7 @@ fn live_session_required_notice(provider: &ProviderKind) -> String {
 enum CompactAdapter {
     Claude,
     Codex,
+    Agy,
 }
 
 impl CompactAdapter {
@@ -149,7 +150,7 @@ impl CompactAdapter {
         match provider.compaction_adapter()? {
             ClaudeEnvironment => Some(Self::Claude),
             CodexCli => Some(Self::Codex),
-            StreamJsonDisabled(_) => None,
+            AgyRecorded => Some(Self::Agy),
         }
     }
 }
@@ -202,6 +203,12 @@ pub(in crate::services::discord) async fn cmd_compact(ctx: Context<'_>) -> Resul
         return Ok(());
     }
 
+    #[cfg(unix)]
+    if CompactAdapter::for_provider(&effective_provider) == Some(CompactAdapter::Agy) {
+        ctx.defer_ephemeral().await?;
+        text_reply::say(ctx, compact::agy_notice(ctx).await).await?;
+        return Ok(());
+    }
     let Some(logical_name) = logical_name else {
         text_reply::say(ctx, live_session_required_notice(&effective_provider)).await?;
         return Ok(());
@@ -280,13 +287,41 @@ mod tests {
     use std::collections::BTreeSet;
 
     #[test]
-    fn compact_preflight_allows_codex_and_claude_but_not_antigravity() {
+    fn compact_preflight_allows_codex_and_claude() {
         assert_eq!(provider_preflight_notice(&ProviderKind::Codex), None);
         assert_eq!(provider_preflight_notice(&ProviderKind::Claude), None);
-        let provider = ProviderKind::Antigravity;
-        assert_eq!(
-            provider_preflight_notice(&provider),
-            Some(unsupported_notice(&provider))
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn agy_compact_reaches_recorded_turn_admission() {
+        use crate::services::discord::{
+            make_shared_data_for_tests,
+            router::{self, HeadlessTurnReservation},
+        };
+        use poise::serenity_prelude::{ChannelId, UserId};
+        assert_eq!(provider_preflight_notice(&ProviderKind::Antigravity), None);
+        let shared = make_shared_data_for_tests();
+        let channel = ChannelId::new(1090701);
+        let owner = UserId::new(7);
+        let compact = HeadlessTurnReservation::agy_compact(&shared, channel)
+            .await
+            .unwrap();
+        let ordinary = router::reserve_headless_turn();
+        let (guard, _token) =
+            router::claim_reserved_headless_turn(&shared, channel, owner, &ordinary, None)
+                .await
+                .unwrap();
+        drop(guard);
+        assert!(
+            HeadlessTurnReservation::agy_compact(&shared, channel)
+                .await
+                .is_err()
+        );
+        assert!(
+            router::claim_reserved_headless_turn(&shared, channel, owner, &compact, None)
+                .await
+                .is_err()
         );
     }
 
@@ -628,11 +663,6 @@ mod host_guard_tests {
         assert_eq!(delivered.len(), 1, "{delivered:?}");
         assert!(delivered[0].starts_with("-# 🧹 "), "{delivered:?}");
         assert!(!delivered[0].contains('⏳'), "{delivered:?}");
-        assert!(!dedupe::external_input_relay_lease_present(
-            "claude",
-            logical,
-            channel.get()
-        ));
     }
 
     #[tokio::test]

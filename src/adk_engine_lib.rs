@@ -96,6 +96,7 @@ pub mod ui;
 // The scoped `dead_code` allows below moved here from the parent's `mod` lines unchanged.
 pub mod services {
     pub(crate) use adk_runtime::services::agent_protocol;
+    pub(crate) use adk_runtime::services::agy_acp;
     pub(crate) use adk_runtime::services::channel_roles;
     pub(crate) use adk_runtime::services::claude;
     pub(crate) use adk_runtime::services::claude_command;
@@ -143,7 +144,6 @@ pub mod services {
     pub mod queue;
     pub mod routines;
     pub mod running_binary;
-    pub mod runtime_registry;
     pub mod scheduling;
     pub mod session_activity;
     pub mod session_resume;

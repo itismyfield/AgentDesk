@@ -1,11 +1,8 @@
-//! Operator-close proof and replies; only the parent can issue the proof.
-
 use crate::services::session_host::herdr_gate::placed_pending::{
     PlacedPendingClose, PlacedPendingRecovery,
 };
 use crate::services::session_host::{HerdrGateRefusal, HerdrTarget, TerminationFence};
 
-/// Explicit operator intent bound to one gate; a cancel warrant cannot convert into it.
 pub struct OperatorTerminateWarrant<'a> {
     pub(super) proof: HerdrCloseProof<'a>,
 }

@@ -5,7 +5,6 @@
 //! terminal skips advance it, while a recoverable message blocked by capacity
 //! remains strictly beyond it for the retry.
 
-use crate::services::session_host;
 use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -877,54 +876,6 @@ async fn queue_membership_alone_does_not_advance_the_phase2_checkpoint() {
 /// frontier write but before the ledger append: the consult set stays empty and
 /// the row still ages to TooOld/DLQ (no false suppression, no silent loss).
 // .generation marker 는 Unix 전용 tmux wrapper 만 쓰고 non-unix 의 generation 은 0(불신)이라 generation 에 묶인 durable frontier 경로가 Windows 에는 없다.
-#[cfg(unix)]
-#[test]
-fn delivery_frontier_without_ledger_append_is_not_settled() {
-    let _root = scoped_runtime_root();
-    let provider = ProviderKind::Claude;
-    let channel_id = ChannelId::new(4_564_005);
-    let message = view(HUMAN_ID, false, 3600, "크래시 직전에 배달된 답변");
-    let tmux_session_name = "AgentDesk-claude-ledger-frontier-only";
-    let generation_path = session_host::session_temp_path(tmux_session_name, "generation");
-    std::fs::create_dir_all(std::path::Path::new(&generation_path).parent().unwrap()).unwrap();
-    std::fs::write(&generation_path, "test-generation").unwrap();
-    let generation_mtime_ns =
-        crate::services::discord::outbound::delivery_record::current_generation_mtime_ns(
-            tmux_session_name,
-        );
-
-    // The delivery committed (frontier written)...
-    use crate::services::discord::outbound::delivery_record::{self, DeliveredCommit};
-    let record = delivery_record::DeliveryRecord {
-        delivered_frontier: Some(DeliveredCommit {
-            range: (0, 128),
-            generation_mtime_ns,
-            attempts: 1,
-            panel_msg_id: Some(message.message_id),
-            panel_channel_id: Some(channel_id.get()),
-        }),
-        ..Default::default()
-    };
-    let path = delivery_record::delivery_record_path(&provider, channel_id.get()).unwrap();
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(&path, serde_json::to_string(&record).unwrap()).unwrap();
-
-    // ...but the ledger was never appended, so the consult set is empty.
-    let settled = crate::services::discord::outbound::completed_turn_ledger::settled_user_msg_ids(
-        &provider,
-        channel_id.get(),
-    );
-    assert!(
-        !settled.contains(&message.message_id),
-        "a delivery frontier must never leak into the settled set (#4600 P1)"
-    );
-    assert_eq!(
-        classify_catch_up_message(&message, &HashSet::new(), &settled, 300, &[], None, None),
-        CatchUpClassification::TooOld,
-        "ledger absence must fall through to TooOld/DLQ (no silent loss)"
-    );
-}
-
 // ---------------------------------------------------------------------------
 // #6042: catch-up phase 1 had no author authorization gate. Phase 2 already
 // refused unauthorized authors, so a message that arrived while the relay was
@@ -1405,14 +1356,41 @@ async fn active_agy_thread(
     parent: u64,
     thread: ChannelId,
 ) -> (Arc<serenity::Http>, tokio::task::JoinHandle<()>) {
+    let (http, server, _) = recording_agy_thread(parent, thread).await;
+    (http, server)
+}
+
+async fn recording_agy_thread(
+    parent: u64,
+    thread: ChannelId,
+) -> (
+    Arc<serenity::Http>,
+    tokio::task::JoinHandle<()>,
+    Arc<Mutex<Vec<String>>>,
+) {
+    let posts = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&posts);
     let created = chrono::Utc::now() - chrono::Duration::hours(2);
     let guild = serde_json::json!({"id":"42","name":"fixture","owner":true,"permissions":"0","features":[]});
     let threads = serde_json::json!({"threads":[{"id":thread.to_string(),"parent_id":parent.to_string(),"guild_id":"42","name":"new","type":11,
         "thread_metadata":{"archived":false,"locked":false,"auto_archive_duration":1440,
             "archive_timestamp":created,"create_timestamp":created}
     }],"members":[],"has_more":false});
-    let app = axum::Router::new().fallback(move |uri: axum::http::Uri| async move {
-        if uri.path().ends_with("/threads/active") {
+    let app = axum::Router::new().fallback(move |method: axum::http::Method, uri: axum::http::Uri, body: axum::body::Bytes| async move {
+        if method == axum::http::Method::POST {
+            let sent: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+            recorded
+                .lock()
+                .unwrap()
+                .push(sent["content"].as_str().unwrap_or_default().to_owned());
+            axum::Json(serde_json::json!({
+                "id":"990000000000000777","channel_id":thread.to_string(),"content":"",
+                "author":{"id":CURRENT_BOT_ID.to_string(),"username":"bot","discriminator":"0001","avatar":null},
+                "timestamp":"2026-10-01T00:00:00+00:00","edited_timestamp":null,"tts":false,
+                "mention_everyone":false,"mentions":[],"mention_roles":[],"attachments":[],
+                "embeds":[],"pinned":false,"type":0
+            }))
+        } else if uri.path().ends_with("/threads/active") {
             axum::Json(threads)
         } else if uri.path().ends_with(&format!("/channels/{parent}")) {
             axum::Json(serde_json::json!({"id":parent.to_string(),"guild_id":"42","name":"home","type":0}))
@@ -1432,7 +1410,7 @@ async fn active_agy_thread(
             .ratelimiter_disabled(true)
             .build(),
     );
-    (http, server)
+    (http, server, posts)
 }
 
 #[tokio::test(flavor = "current_thread")]

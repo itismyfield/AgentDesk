@@ -7,10 +7,29 @@ use super::publication::Audience;
 use super::{followup, publication, runtime};
 use crate::db::decisions::discussion::{self as store, Admission, Source};
 use crate::db::decisions::requests::{self, Lifecycle, RequestRow};
+use crate::services::discord::settings::bot_settings_allow_channel;
 use crate::services::discord::{Data, Error, SharedData};
 use crate::services::tui_input::human_frame::author_name;
 
 const PAGE: u8 = 100;
+
+pub(in crate::services::discord) async fn owned(
+    click: &discord::ComponentInteraction,
+    shared: &SharedData,
+) -> bool {
+    if !click.data.custom_id.starts_with(publication::BUTTON) {
+        return false;
+    }
+    let Some(pool) = shared.pg_pool.as_ref() else {
+        return false;
+    };
+    let Ok(Some(request)) = requests::of_thread(pool, click.channel_id.get()).await else {
+        return false;
+    };
+    let settings = shared.settings.read().await;
+    (request.logical_channel_id.parse::<discord::ChannelId>())
+        .is_ok_and(|logical| bot_settings_allow_channel(&settings, logical))
+}
 
 pub(in crate::services::discord) async fn component(
     ctx: &discord::Context,
@@ -130,7 +149,14 @@ async fn record(
     let source = Source::Discord(message.id.get());
     let picks = classify(request, said);
     let input = (by(&message.author), source);
-    admit(pool, request, input, picks.as_deref(), &message.content).await?;
+    let admission = admit(pool, request, input, picks.as_deref(), &message.content).await?;
+    let taken = matches!(
+        admission,
+        Admission::Recorded(_) | Admission::Repeated { .. }
+    );
+    if taken && !message.attachments.is_empty() {
+        followup::notify_files_dropped(pool, request.request_id, message.id).await?;
+    }
     Ok(())
 }
 

@@ -106,41 +106,34 @@ fn probe_is_fresh(probe: &ExecutionProbe, now: i64) -> bool {
         && probe.expires_at_ms.saturating_sub(probe.observed_at_ms) <= PROBE_TTL_MS
 }
 
-fn provider_reasons(provider: Option<&ProviderEvidence>, profile: &str) -> Vec<String> {
-    let Some(provider) = provider else {
+fn provider_reasons(
+    evidence: Option<&ProviderEvidence>,
+    provider: &str,
+    profile: &str,
+) -> Vec<String> {
+    let Some(evidence) = evidence else {
         return vec!["provider_not_probed".into()];
     };
-    if provider.failure.as_deref() == Some("provider_probe_timeout") {
+    if evidence.failure.as_deref() == Some("provider_probe_timeout") {
         return vec!["provider_probe_timeout".into()];
     }
     let mut reasons = Vec::new();
-    if !provider.cli_usable {
+    if !evidence.cli_usable {
         reasons.push("provider_cli_unavailable".into());
     }
-    if provider.credential_profiles.get(profile) != Some(&true) {
+    let credentials_detectable = crate::services::provider::provider_registry()
+        .iter()
+        .find(|entry| entry.id == provider)
+        .is_none_or(|entry| entry.auth.has_credential_detector());
+    if credentials_detectable && evidence.credential_profiles.get(profile) != Some(&true) {
         reasons.push(
-            if provider.failure.as_deref() == Some("credential_probe_timeout") {
+            if evidence.failure.as_deref() == Some("credential_probe_timeout") {
                 "provider_credential_probe_timeout"
             } else {
                 "provider_credentials_missing"
             }
             .into(),
         );
-    }
-    reasons
-}
-
-fn gateway_provider_reasons(
-    evidence: Option<&ProviderEvidence>,
-    provider: &ProviderKind,
-    profile: &str,
-) -> Vec<String> {
-    let mut reasons = provider_reasons(evidence, profile);
-    if provider
-        .registry_entry()
-        .is_some_and(|entry| !has_credential_detector(&entry.auth))
-    {
-        reasons.retain(|reason| reason != "provider_credentials_missing");
     }
     reasons
 }
@@ -153,7 +146,11 @@ pub async fn gateway_execution_reasons(provider: &ProviderKind) -> Vec<String> {
             .as_ref()
             .filter(|p| probe_is_fresh(p, now))
             .map(|p| {
-                gateway_provider_reasons(p.providers.get(provider.as_str()), provider, &profile)
+                provider_reasons(
+                    p.providers.get(provider.as_str()),
+                    provider.as_str(),
+                    &profile,
+                )
             })
     }) {
         return reasons;
@@ -178,7 +175,7 @@ fn gateway_probe_reasons(
     profile: &str,
 ) -> Vec<String> {
     match result {
-        Ok(evidence) => gateway_provider_reasons(Some(&evidence), provider, profile),
+        Ok(evidence) => provider_reasons(Some(&evidence), provider.as_str(), profile),
         Err(ProbeError::Timeout) => vec!["provider_probe_timeout".into()],
         Err(_) => vec!["execution_evidence_unavailable".into()],
     }
@@ -205,7 +202,7 @@ pub fn gateway_capable_peer<'a>(
         let ready = |capabilities: &Value| {
             let probe = published_probe(capabilities, now).ok()?;
             let evidence = probe.providers.get(provider.as_str());
-            Some(gateway_provider_reasons(evidence, provider, &profile).is_empty())
+            Some(provider_reasons(evidence, provider.as_str(), &profile).is_empty())
         };
         let capabilities = &node["capabilities"];
         let current = holds_token(capabilities);
@@ -241,6 +238,7 @@ pub(crate) fn evaluate(
         Err(reason) => reasons.push(reason.into()),
         Ok(probe) => reasons.extend(provider_reasons(
             probe.providers.get(provider),
+            provider,
             auth_profile,
         )),
     }
@@ -424,10 +422,6 @@ fn version_number(raw: &str) -> Option<&str> {
     })
 }
 
-fn has_credential_detector(spec: &provider_auth::ProviderAuthSpec) -> bool {
-    !spec.credential_paths.is_empty() || !spec.env_keys.is_empty() || spec.auth_check_argv.is_some()
-}
-
 impl ProviderCheck {
     fn reason(&self, timeout: bool) -> Option<ProviderFailure> {
         match (self.cli_installed, self.cli_usable) {
@@ -457,7 +451,7 @@ impl ProviderObservation {
                         .as_deref()
                         .and_then(version_number)
                         .map(str::to_owned),
-                    credential_present: has_credential_detector(&entry.auth).then(|| {
+                    credential_present: entry.auth.has_credential_detector().then(|| {
                         let profile = expected_auth_profile(entry.id, "", "");
                         evidence.credential_profiles.get(&profile) == Some(&true)
                     }),
@@ -492,7 +486,7 @@ impl ProviderObservation {
                     .iter()
                     .any(|entry| {
                         entry.id == id.as_str()
-                            && has_credential_detector(&entry.auth)
+                            && entry.auth.has_credential_detector()
                                 == check.credential_present.is_some()
                     })
                     || (check.cli_usable && !check.cli_installed)

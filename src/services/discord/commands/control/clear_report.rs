@@ -67,8 +67,8 @@ impl ClearReport {
             turn_removed: reset && progress.fence().episode.is_some(),
             native_completion: Some(confirmed),
             discarded: progress
-                .discarded()
-                .map(|ids| ids.iter().copied().map(MessageId::new).collect()),
+                .discarded_waiting()
+                .map(|ids| ids.into_iter().map(MessageId::new).collect()),
             ..Default::default()
         }
     }
@@ -137,40 +137,41 @@ impl ClearReport {
         if self.failed.contains(&"queue_read_only") {
             return self.warning().unwrap_or_default();
         }
-        let count = match &self.discarded {
-            Some(ids) => format!("대기 메시지 {}건을 비웠어요.", ids.len()),
-            None => COUNT_UNKNOWN.to_string(),
+        let mut lines: Vec<String> = match &self.discarded {
+            Some(ids) if ids.is_empty() => Vec::new(),
+            Some(ids) => vec![format!("대기 메시지 {}건을 비웠어요.", ids.len())],
+            None => vec![COUNT_UNKNOWN.into()],
         };
         if self.turn_continues {
-            return format!("{count}\n{TURN_CONTINUES}");
+            lines.push(TURN_CONTINUES.into());
+            return lines.join("\n");
         }
         if self.native_completion == Some(false) {
-            return format!(
-                "{count}\n세션 정리를 아직 확인하지 못했어요. 잠시 후 /clear를 다시 실행해 주세요."
+            lines.push(
+                "세션 정리를 아직 확인하지 못했어요. 잠시 후 /clear를 다시 실행해 주세요.".into(),
             );
+            return lines.join("\n");
         }
-        let mut lines = match &self.execution {
+        match &self.execution {
             Some(ExecutionCleanup::Superseded) => {
-                vec![count, "현재 세션은 이미 바뀌어 초기화하지 않았어요.".into()]
+                lines.push("현재 세션은 이미 바뀌어 초기화하지 않았어요.".into());
             }
-            Some(ExecutionCleanup::Held(_)) => vec![
-                count,
+            Some(ExecutionCleanup::Held(_)) => lines.push(
                 "이전 Herdr 실행을 정리하지 못했어요. 잠시 후 /clear를 다시 실행해 주세요.".into(),
-            ],
-            Some(ExecutionCleanup::Pending(_)) => vec![
-                count,
+            ),
+            Some(ExecutionCleanup::Pending(_)) => lines.push(
                 "이전 Herdr 실행은 끝났지만 정리가 남아 있어요. 잠시 후 /clear를 다시 실행해 주세요.".into(),
-            ],
+            ),
             Some(ExecutionCleanup::Retired)
                 if !self.failed.is_empty() || self.discarded.is_none() =>
             {
-                vec![count, "이전 Herdr 실행을 정리했어요.".into()]
+                lines.push("이전 Herdr 실행을 정리했어요.".into());
             }
             None if self.discarded.is_none() => {
-                vec![count, "세션 정리를 아직 확인하지 못했어요.".into()]
+                lines.push("세션 정리를 아직 확인하지 못했어요.".into());
             }
-            _ => vec![SESSION_CLEARED_RESPONSE.into(), count],
-        };
+            _ => lines.insert(0, SESSION_CLEARED_RESPONSE.into()),
+        }
         if self.conversation_reset
             && self.discarded.is_some()
             && matches!(
@@ -195,10 +196,11 @@ impl ClearReport {
         let counted = !cleared.persistence.count_unknown && cleared.persistence.failed.is_empty();
         self.discarded = counted.then(|| {
             let not_waiting = &cleared.persistence.not_waiting;
+            let retained = &cleared.retained_message_ids;
             cleared
                 .discarded_message_ids
                 .iter()
-                .filter(|id| !not_waiting.contains(id))
+                .filter(|id| !not_waiting.contains(id) && !retained.contains(id))
                 .copied()
                 .collect()
         });

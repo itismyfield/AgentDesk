@@ -16,7 +16,6 @@ use crate::services::discord::outbound::send_gate::{
 };
 use crate::services::provider::ProviderKind;
 
-mod js_handoff;
 mod thread_worker;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -392,7 +391,9 @@ fn map_turn_start_result(
             status: outcome.status.as_str(),
         }),
         Err(
-            HeadlessTurnStartError::Conflict(error) | HeadlessTurnStartError::InvalidTarget(error),
+            HeadlessTurnStartError::Conflict(error)
+            | HeadlessTurnStartError::SetupFailed(error)
+            | HeadlessTurnStartError::InvalidTarget(error),
         ) => Err(AgentHandoffError::conflict(error)),
         Err(HeadlessTurnStartError::Internal(error)) => {
             Err(AgentHandoffError::turn_unavailable(error))

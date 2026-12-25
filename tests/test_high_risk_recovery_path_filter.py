@@ -157,8 +157,7 @@ class HighRiskRecoveryPathFilterTests(unittest.TestCase):
         """High-risk recovery runs whenever verified evidence is unavailable."""
         workflow = self.workflow(WORKFLOW_DIR / "ci-main.yml")
         main = yaml.load(workflow.text, Loader=yaml.BaseLoader)
-        self.assertIn("main", main["on"]["push"]["branches"])
-        self.assertIn("workflow_dispatch", main["on"])
+        self.assertEqual(set(main["on"]), {"workflow_dispatch"})
         self.assertEqual(main["jobs"]["rust_build"]["needs"], "reuse_pr_sweep")
         self.assertEqual(main["jobs"]["rust_build"]["if"], "${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}")
         for name in ("rust_tests", "test_evidence"):
@@ -219,7 +218,7 @@ class HighRiskRecoveryPathFilterTests(unittest.TestCase):
     def test_recovery_code_and_shared_dependencies_select_the_lane(self) -> None:
         for path in (
             "src/services/hang_forensics.rs",
-            "src/services/discord/tui_direct_pending_start.rs",
+            "src/services/discord/turn_retirement.rs",
             "src/services/discord/task_notification_delivery/mod.rs",
             "Cargo.toml",
             "migrations/postgres/0101_canonical_discord_session_identity.sql",
@@ -238,7 +237,7 @@ class HighRiskRecoveryPathFilterTests(unittest.TestCase):
     def test_multi_area_pull_request_selects_the_union_of_its_lanes(self) -> None:
         areas = [
             ["dashboard/src/app.tsx"],
-            ["src/services/discord/tui_direct_pending_start.rs"],
+            ["src/services/discord/turn_retirement.rs"],
             ["migrations/postgres/0102_example.sql"],
             ["docs/architecture/relay.md"],
         ]

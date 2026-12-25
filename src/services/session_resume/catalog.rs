@@ -5,15 +5,14 @@ use std::time::{Instant, SystemTime};
 
 mod preview;
 
-use preview::preview;
 #[cfg(any(test, feature = "test-support"))]
 pub use preview::{PreviewDelay, delay_previews_for_tests};
+use preview::{codex_preview, preview, short_title};
 
 use super::PreviousSessionCandidate;
 use crate::services::claude_tui::transcript_tail::{
     claude_project_dir_candidates_for_cwd, default_claude_home,
 };
-use crate::services::session_selector_validity::Probe;
 use crate::services::tui_input::human_frame::history::v2::transcript_evidence;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -51,7 +50,6 @@ fn scoped_worktree_iter(
         .chain(scoped_worktree_entries(current, entries, deadline))
 }
 
-// Check raw entries before filtering can consume them without yielding a candidate.
 fn before_deadline<T>(
     entries: impl Iterator<Item = T>,
     deadline: Option<Instant>,
@@ -83,7 +81,6 @@ fn same_dir(a: &Path, b: &Path) -> bool {
             .is_some_and(|(a, b)| a == b)
 }
 
-/// Why a copy into `active` would not be read by the next launch; `Ok(None)` is the global home.
 fn launch_refusal(launch: Result<Option<&Path>, &str>, active: &Path) -> Option<String> {
     match launch {
         Ok(None) => None,
@@ -97,7 +94,6 @@ fn launch_refusal(launch: Result<Option<&Path>, &str>, active: &Path) -> Option<
     }
 }
 
-/// Extra Claude homes declared in `providers.claude.transcript_homes`; relative entries are ignored.
 pub fn transcript_homes() -> Vec<PathBuf> {
     crate::config::snapshot().map_or_else(Vec::new, |config| declared_homes(&config))
 }
@@ -107,7 +103,6 @@ fn declared_homes(config: &crate::config::Config) -> Vec<PathBuf> {
     declared.filter(|home| home.is_absolute()).collect()
 }
 
-/// The home the channel's next Claude launch reads, predicted only when a declared home could be copied from.
 pub fn predicted_launch(
     others: &[PathBuf],
     channel_id: Option<u64>,
@@ -137,26 +132,8 @@ fn validate_codex_target(
     now: SystemTime,
 ) -> Result<(), CodexTargetFailure> {
     use crate::services::codex_tui::session::prove_codex_rollout_by_session_id;
-    let path =
-        prove_codex_rollout_by_session_id(Some(id), Some(cwd), sessions).map_err(|reason| {
-            let proof = (reason["missing"] == "rollout_for_session_id")
-                .then(|| {
-                    Probe::in_home(
-                        "codex",
-                        PathBuf::from(cwd),
-                        id.to_owned(),
-                        sessions.and_then(Path::parent).map(Path::to_path_buf),
-                        prove_codex_rollout_by_session_id,
-                    )?
-                    .expired(now)
-                })
-                .flatten();
-            if proof.is_some() {
-                CodexTargetFailure::Expired
-            } else {
-                CodexTargetFailure::TranscriptMissing
-            }
-        })?;
+    let path = prove_codex_rollout_by_session_id(Some(id), Some(cwd), sessions)
+        .map_err(|_| CodexTargetFailure::TranscriptMissing)?;
     match transcript_evidence::inspect(&path, now) {
         Ok(Some((_, _, false))) => Ok(()),
         Ok(Some(_)) => Err(CodexTargetFailure::Expired),
@@ -165,7 +142,6 @@ fn validate_codex_target(
     }
 }
 
-/// Declared homes the dropdown may offer: none unless a copy would land in the home the next launch reads.
 pub fn offered_homes(
     others: Vec<PathBuf>,
     home: Option<&Path>,
@@ -184,7 +160,7 @@ pub struct ResumeChoice {
 }
 
 pub async fn provider_choices(
-    kind: crate::services::agent_protocol::RuntimeHandoffKind,
+    provider: crate::services::provider::ProviderKind,
     channel: u64,
     cwd: String,
     current: Option<String>,
@@ -193,11 +169,11 @@ pub async fn provider_choices(
     deadline: Instant,
 ) -> Vec<ResumeChoice> {
     use crate::services::{
-        agent_protocol::RuntimeHandoffKind,
         codex_tui::{rollout_index::cached_indexed_rollouts, rollout_tail::default_codex_home},
+        provider::ProviderKind,
     };
-    match kind {
-        RuntimeHandoffKind::ClaudeTui => {
+    match provider {
+        ProviderKind::Claude => {
             let home = claude_home();
             let others = transcript_homes();
             tokio::task::spawn_blocking(move || {
@@ -221,7 +197,7 @@ pub async fn provider_choices(
                 )
             })
         }
-        RuntimeHandoffKind::CodexTui => tokio::task::spawn_blocking(move || {
+        ProviderKind::Codex => tokio::task::spawn_blocking(move || {
             let homes = crate::services::discord::org_schema::launch_homes(
                 crate::services::provider::ProviderKind::Codex,
                 Some(channel),
@@ -246,32 +222,108 @@ pub async fn provider_choices(
                         continue;
                     };
                     let Some(id) = meta.id else { continue };
-                    if Some(id.as_str()) == current.as_deref()
-                        || live.contains(&id)
-                        || !id.contains(&partial)
-                        || seen.contains(&id)
-                        || validate_codex_target(&id, &cwd, Some(&root), now).is_err()
-                    {
+                    if Some(id.as_str()) == current.as_deref() || live.contains(&id) {
                         continue;
                     }
-                    seen.insert(id.clone());
-                    items.push((entry.modified, id));
+                    items.push((entry.modified, id, entry.path, entry.len, root.clone()));
                 }
             }
             items.sort_unstable_by(|a, b| b.cmp(a));
-            items
-                .into_iter()
-                .take(25)
-                .map(|(_, id)| ResumeChoice {
-                    label: id.clone(),
+            let partial = partial.to_lowercase();
+            let mut result = Vec::new();
+            for (modified, id, path, len, root) in
+                before_deadline(items.into_iter(), Some(deadline))
+            {
+                let title = codex_preview(&path, modified, len).title;
+                let label = choice_label(title, &id, modified, &cwd);
+                if seen.contains(&id)
+                    || !label.to_lowercase().contains(&partial) && !id.contains(&partial)
+                    || validate_codex_target(&id, &cwd, Some(&root), now).is_err()
+                {
+                    continue;
+                }
+                seen.insert(id.clone());
+                result.push(ResumeChoice {
+                    label,
                     session_id: id,
-                })
-                .collect()
+                });
+            }
+            result
         }),
-        _ => return Vec::new(),
+        ProviderKind::Antigravity => tokio::task::spawn_blocking(move || {
+            agy_choices(&cwd, current.as_deref(), &live, &partial, deadline)
+        }),
+        ProviderKind::Unsupported(_) => return Vec::new(),
     }
     .await
     .unwrap_or_default()
+}
+
+fn agy_choices(
+    cwd: &str,
+    current: Option<&str>,
+    live: &HashSet<String>,
+    partial: &str,
+    deadline: Instant,
+) -> Vec<ResumeChoice> {
+    use crate::services::agy_acp::session_files::{conversations, transcript_path};
+    let Some(profile) = crate::services::session_selector_validity::agy_profile() else {
+        return Vec::new();
+    };
+    let found = conversations(&profile).unwrap_or_else(|error| {
+        tracing::warn!(%error, "agy conversation list is unreadable");
+        Vec::new()
+    });
+    let (now, partial) = (SystemTime::now(), partial.to_lowercase());
+    let mut items: Vec<_> = before_deadline(found.into_iter(), Some(deadline))
+        .filter(|item| Some(item.id.as_str()) != current && !live.contains(&item.id))
+        .filter(|item| same_dir(Path::new(&item.cwd), Path::new(cwd)))
+        .filter_map(|item| {
+            let path = transcript_path(&profile, &item.id)?;
+            let Ok(Some((_, modified, false))) = transcript_evidence::inspect(&path, now) else {
+                return None;
+            };
+            let label = choice_label(short_title(&item.title), &item.id, modified, &item.cwd);
+            (label.to_lowercase().contains(&partial) || item.id.contains(&partial)).then_some((
+                modified,
+                ResumeChoice {
+                    label,
+                    session_id: item.id,
+                },
+            ))
+        })
+        .collect();
+    items.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
+    items.into_iter().map(|(_, choice)| choice).collect()
+}
+
+fn choice_label(title: String, session_id: &str, modified: SystemTime, cwd: &str) -> String {
+    let worktree = Path::new(cwd)
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy();
+    let age = SystemTime::now()
+        .duration_since(modified)
+        .unwrap_or_default()
+        .as_secs();
+    let relative = if age < 60 {
+        "방금".to_string()
+    } else if age < 3600 {
+        format!("{}분 전", age / 60)
+    } else if age < 86400 {
+        format!("{}시간 전", age / 3600)
+    } else {
+        format!("{}일 전", age / 86400)
+    };
+    let title = if title.is_empty() {
+        session_id.chars().take(8).collect()
+    } else {
+        title
+    };
+    format!(
+        "{title} · {relative} · {}",
+        worktree.chars().take(35).collect::<String>()
+    )
 }
 
 pub fn choices(
@@ -283,13 +335,11 @@ pub fn choices(
     partial: &str,
     deadline: Instant,
 ) -> Vec<ResumeChoice> {
-    // Reserve preview time even when directory discovery consumes its share of the budget.
     let discovery_deadline =
         Instant::now() + deadline.saturating_duration_since(Instant::now()) / 3;
     let now = SystemTime::now();
     let mut files = Vec::new();
     let mut active_ids = HashSet::new();
-    // Entries from a non-active home carry its directory name so the label shows where they live.
     let others = others
         .iter()
         .filter(|other| !home.is_some_and(|home| same_dir(home, other)));
@@ -351,7 +401,6 @@ pub fn choices(
         }
     }
     files.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    // The resume reads the active home whenever it holds the id, so a declared home's copy is not offered.
     files.retain(|file| file.3.is_none() || !active_ids.contains(&file.4.session_id));
     let mut seen = HashSet::new();
     let partial = partial.to_lowercase();
@@ -367,31 +416,11 @@ pub fn choices(
         if !preview.tui {
             continue;
         }
-        let worktree = Path::new(&candidate.cwd)
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy();
-        let age = SystemTime::now()
-            .duration_since(modified)
-            .unwrap_or_default()
-            .as_secs();
-        let relative = if age < 60 {
-            "방금".to_string()
-        } else if age < 3600 {
-            format!("{}분 전", age / 60)
-        } else if age < 86400 {
-            format!("{}시간 전", age / 3600)
-        } else {
-            format!("{}일 전", age / 86400)
-        };
-        let title = if preview.title.is_empty() {
-            candidate.session_id.chars().take(8).collect()
-        } else {
-            preview.title
-        };
-        let mut label = format!(
-            "{title} · {relative} · {}",
-            worktree.chars().take(35).collect::<String>()
+        let mut label = choice_label(
+            preview.title,
+            &candidate.session_id,
+            modified,
+            &candidate.cwd,
         );
         if let Some(name) = home_name {
             label.push_str(&format!(
@@ -410,10 +439,8 @@ pub fn choices(
     result
 }
 
-/// Strip a managed worktree timestamp so sibling discovery stays within the same channel lineage.
 fn worktree_lineage_stem(dir_name: &str) -> &str {
     let bytes = dir_name.as_bytes();
-    // Only a shaped ASCII suffix can be removed from a UTF-8 directory name.
     if bytes.len() > 16 {
         let tb = &bytes[bytes.len() - 16..];
         let shaped = tb[0] == b'-'

@@ -138,12 +138,9 @@ pub async fn get_input_result(agent_id: &str, origin_id: &str) -> Result<Value, 
     request_query(Method::GET, &path, &[("origin_id", origin_id)]).await
 }
 
-pub async fn stop_delegation(
-    channel_id: &str,
-    fence: &crate::services::agents::delegation::StopFence,
-) -> Result<Value, String> {
-    let path = format!("/api/turns/{channel_id}/cancel");
-    request_body(Method::POST, &path, fence).await
+pub async fn stop_automation(id: &str) -> Result<Value, String> {
+    let body = serde_json::json!({"action": "stop", "scope": "item", "id": id});
+    request_body(Method::POST, "/api/automations/control", &body).await
 }
 
 pub async fn end_channel_turn(channel: u64) -> Result<bool, String> {

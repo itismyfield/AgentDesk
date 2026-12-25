@@ -72,7 +72,7 @@ fn post_result(outcome: PostOutcome, action: &str) -> Post {
         PostOutcome::Refused(status) => {
             Post::NotSent(format!("agy Discord {action} refused ({status})"))
         }
-        PostOutcome::Withheld(reason) => Post::NotSent(reason),
+        PostOutcome::Withheld(reason) | PostOutcome::NotSent(reason, _) => Post::NotSent(reason),
         PostOutcome::Uncertain(reason) => Post::Unknown(reason),
     }
 }
@@ -101,6 +101,18 @@ impl Transport for GatewayPort {
         {
             return Post::NotSent("agy output scope or payload hash changed".into());
         }
+        if let Some((filename, bytes)) = &piece.attachment {
+            let outcome = self
+                .post_unit_attachment(
+                    channel,
+                    piece.payload.clone(),
+                    piece.output_origin.clone(),
+                    bytes.clone(),
+                    filename.clone(),
+                )
+                .await;
+            return post_result(outcome, "attachment");
+        }
         let port = Self {
             agy_correlation: Some(Correlation::from(piece)),
             preview_source: (!piece.source.is_empty()).then(|| {
@@ -109,7 +121,7 @@ impl Transport for GatewayPort {
                         .unwrap_or(channel),
                 )
             }),
-            reply_to: None,
+            reply_to: piece.reply_to,
             ..self.clone()
         };
         let result = port
@@ -612,8 +624,10 @@ mod tests {
             source: 0..payload.len(),
             payload: payload.into(),
             payload_hash: hash(payload),
+            attachment: None,
             nonce: "agy:echo".into(),
             output_origin: None,
+            reply_to: None,
         };
         let expected = Correlation::from(&piece);
         let mut message = serenity::Message::default();

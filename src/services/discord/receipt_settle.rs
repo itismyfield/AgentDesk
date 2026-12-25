@@ -1,6 +1,5 @@
 #[cfg(unix)]
 use super::turn_finalizer::execution_context::ExecutionContext;
-use crate::services::provider::ProviderKind;
 use crate::services::tui_input::input_key::is_discord_key;
 
 #[cfg(unix)]
@@ -30,45 +29,9 @@ pub(in crate::services::discord) async fn commit_native_receipt(
         outcome,
         confirmed_at,
     };
-    record_native_turn_receipt(pool, &receipt)
+    record_native_turn_receipt(pool, &receipt, turn.thread_id)
         .await
         .map_err(|error| error.to_string())
-}
-
-pub(in crate::services::discord) async fn legacy_receipt_allowed(
-    provider: &ProviderKind,
-    token: &str,
-    channel: u64,
-    message: u64,
-) -> bool {
-    #[cfg(unix)]
-    if provider.is_supported() {
-        let provider = provider.as_str().to_owned();
-        let Some(runtime) = super::runtime_store::runtime_root() else {
-            return false;
-        };
-        let token = token.to_owned();
-        return matches!(
-            tokio::task::spawn_blocking(move || {
-                crate::services::turn_orchestrator::native_settlement::boot::claims_input(
-                    &runtime,
-                    &provider,
-                    &token,
-                    channel,
-                    |attr| {
-                        attr.owning_episode
-                            .as_ref()
-                            .is_some_and(|episode| episode.user_message_id == message)
-                    },
-                )
-            })
-            .await,
-            Ok(Ok(false))
-        );
-    }
-    #[cfg(not(unix))]
-    let _ = (provider, token, channel, message);
-    true
 }
 
 pub(in crate::services::discord) fn delivery_origins(
@@ -94,6 +57,5 @@ mod relay_state_contract_refs {
     fn contract_symbols_exist() {
         let _ = super::commit_native_receipt;
         let _ = super::delivery_origins;
-        let _ = crate::services::discord::outbound::completed_turn_ledger::o_pending::project;
     }
 }

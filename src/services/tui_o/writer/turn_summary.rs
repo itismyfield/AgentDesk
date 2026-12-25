@@ -153,12 +153,6 @@ impl TurnSummaryRun {
         }
     }
 
-    pub(super) fn has_pending_projection_probe(&self) -> bool {
-        self.open
-            .as_ref()
-            .is_some_and(|turn| turn.first.is_some() && turn.eligible)
-    }
-
     fn open_for(&self, path: &Path) -> Option<&Turn> {
         self.open
             .as_ref()
@@ -415,7 +409,6 @@ impl TurnSummaryRun {
             ShadowProvider::Codex => {
                 value.pointer("/payload/type").and_then(Value::as_str) == Some("turn_aborted")
             }
-            ShadowProvider::Antigravity => return Vec::new(),
         };
         let closing = (self.provider == ShadowProvider::Claude)
             .then(|| claude_failure(value))
@@ -454,7 +447,6 @@ impl TurnSummaryRun {
                 match self.provider {
                     ShadowProvider::Claude => "claude",
                     ShadowProvider::Codex => "codex",
-                    ShadowProvider::Antigravity => return None,
                 },
                 self.channel,
                 started,

@@ -164,6 +164,38 @@ for conclusions in "cancelled" "failure" "" "$(printf 'cancelled\nfailure')"; do
     run_gate "remote freshness: target CI Main '${conclusions//$'\n'/,}' is not green" 1 "has no successful CI Main run" \
         _check_repo_remote_freshness
 done
+GH_STUB_RUNS="$TMP_ROOT/gh-runs"
+cat >"$GH_STUB_RUNS" <<EOF
+ci-main-build.yml $SHA_A success
+ci-main-build.yml $SHA_B success
+ci-main.yml $SHA_B failure
+ci-main-build.yml $SHA_C success
+ci-main.yml $SHA_C success
+EOF
+candidate_gate() {
+    # shellcheck disable=SC2329
+    gh() {
+        local workflow="" commit=""
+        while [ "$#" -gt 0 ]; do
+            case "$1" in
+                --workflow) workflow="$2" ;;
+                --commit) commit="$2" ;;
+            esac
+            shift
+        done
+        awk -v w="$workflow" -v c="$commit" '(w == "" || $1 == w) && $2 == c { print $3 }' "$GH_STUB_RUNS"
+    }
+    _check_repo_remote_freshness
+}
+for candidate in "$SHA_A 1 has no successful CI Main run" "$SHA_B 1 has no successful CI Main run" \
+    "$SHA_C 0 CI Main: success"; do
+    read -r DEPLOY_TARGET_SHA expected_rc expected_text <<<"$candidate"
+    leader_at "$DEPLOY_TARGET_SHA"
+    run_gate "candidate $DEPLOY_TARGET_SHA with separate build and full runs" "$expected_rc" "$expected_text" \
+        candidate_gate
+done
+leader_at "$SHA_B"
+DEPLOY_TARGET_SHA="$SHA_B"
 GH_STUB_CONCLUSIONS="success"
 GH_STUB_FAIL=1
 run_gate "remote freshness: CI Main status cannot be queried" 1 "could not query CI Main" \
@@ -365,7 +397,6 @@ check_runtime_guide_deploy() (
         prompts/shared-agent-rules-index.md
         prompts/adk-api-usage.md
         prompts/review-rules.md
-        prompts/review-tuning.md
         prompts/lite-channel-rules.md
         prompts/shared-agent-rules.md
         prompts/channel-role-binding.md
@@ -623,46 +654,41 @@ check_runtime_guide_deploy() (
     leader_at "$mixed_sha"
     export GH_STUB_CONCLUSIONS=success
     pinned_guide_sha="$(git -C "$SEED" cat-file blob "$mixed_sha:$guide" | shasum -a 256 | awk '{print $1}')"
-    for label in catch-up catch-up-fetch-failure mixed-successor; do
-        if [ "$label" = mixed-successor ]; then
-            printf 'newer code\n' >>"$SEED/code"
-            printf 'newer incompatible guide\n' >"$SEED/$guide"
-            git -C "$SEED" commit --quiet -am 'code and guide after the pinned release'
-            git -C "$SEED" push --quiet "$ORIGIN" main
-        fi
-        [ "$label" = catch-up ] || expected_sha="$pinned_guide_sha"
-        rm -f "$GH_CALLS_FILE" "$GUIDE_RESTART_CALLS"
-        rc=0
-        out="$(
-            _check_repo_remote_freshness
-            activate_release_fixture "$leader_root"
-            if [ "$label" = catch-up-fetch-failure ]; then
-                _refresh_runtime_guide_main() { echo "fixture: final fetch failed" >&2; return 1; }
-            fi
-            eval "$completion" 2>&1
-        )" || rc=$?
-        if [ "$label" = catch-up-fetch-failure ]; then
-            [ "$rc" -ne 0 ] && grep -qxF 'fixture: final fetch failed' <<<"$out" \
-                && ! grep -qxF '═══ Deploy Complete ═══' <<<"$out" \
-                || fail_test "$label: expected final fetch failure with no success marker: $out"
-        else
-            [ "$rc" -eq 0 ] && grep -qxF '═══ Deploy Complete ═══' <<<"$out" \
-                || fail_test "$label: regular deploy failed: $out"
-        fi
-        [[ "$(cat "$GH_CALLS_FILE")" == "run list --workflow ci-main.yml --commit $mixed_sha "* ]] \
-            && [ "$(wc -l <"$GH_CALLS_FILE")" -eq 1 ] \
-            || fail_test "$label: expected only the pinned binary's CI Main query"
-        [ "$(cat "$GUIDE_RESTART_CALLS")" = "$(printf 'regular %s\n' "$leader_root" "$peer_root")" ] \
-            && [ ! -s "$GUIDE_BUILD_CALLS" ] || fail_test "$label: extra restart or build"
-        for root in "$leader_root" "$peer_root"; do
-            [ "$(shasum -a 256 "$root/$guide" | awk '{print $1}')" = "$expected_sha" ] \
-                || fail_test "$label: $root guide has the wrong hash: $out"
-            if [ "$label" = catch-up ]; then
-                check_templates "$guide_after_code_sha" "$root"
-            else
-                check_templates "$mixed_sha" "$root"
-            fi
-        done
+    label=pinned-release-with-unreachable-origin
+    rm -f "$GH_CALLS_FILE" "$GUIDE_RESTART_CALLS"
+    rc=0
+    out="$(
+        _check_repo_remote_freshness
+        activate_release_fixture "$leader_root"
+        _refresh_runtime_guide_main() { echo "fixture: final fetch failed" >&2; return 1; }
+        eval "$completion" 2>&1
+    )" || rc=$?
+    [ "$rc" -eq 0 ] && grep -qxF '═══ Deploy Complete ═══' <<<"$out" \
+        || fail_test "$label: regular deploy failed: $out"
+    [[ "$(cat "$GH_CALLS_FILE")" == "run list --workflow ci-main.yml --commit $mixed_sha "* ]] \
+        && [ "$(wc -l <"$GH_CALLS_FILE")" -eq 1 ] \
+        || fail_test "$label: expected only the pinned binary's CI Main query"
+    [ "$(cat "$GUIDE_RESTART_CALLS")" = "$(printf 'regular %s\n' "$leader_root" "$peer_root")" ] \
+        && [ ! -s "$GUIDE_BUILD_CALLS" ] || fail_test "$label: extra restart or build"
+    for root in "$leader_root" "$peer_root"; do
+        [ "$(shasum -a 256 "$root/$guide" | awk '{print $1}')" = "$pinned_guide_sha" ] \
+            || fail_test "$label: $root guide has the wrong hash: $out"
+        check_templates "$mixed_sha" "$root"
+    done
+
+    label=next-deploy-syncs-guide
+    leader_at "$guide_after_code_sha"
+    rm -f "$GH_CALLS_FILE" "$GUIDE_RESTART_CALLS"
+    rc=0
+    out="$(AGENTDESK_DEPLOY_TARGET_SHA="$guide_after_code_sha" "$DEPLOY_SH" 2>&1)" || rc=$?
+    [ "$rc" -eq 0 ] && grep -qxF '═══ Deploy Complete ═══' <<<"$out" \
+        || fail_test "$label: expected release CLI success; rc=$rc: $out"
+    [ ! -s "$GH_CALLS_FILE" ] && [ ! -s "$GUIDE_RESTART_CALLS" ] && [ ! -s "$GUIDE_BUILD_CALLS" ] \
+        || fail_test "$label: CI query, restart or build invoked"
+    for root in "$leader_root" "$peer_root"; do
+        [ "$(shasum -a 256 "$root/$guide" | awk '{print $1}')" = "$expected_sha" ] \
+            || fail_test "$label: $root guide does not match the commit hash"
+        check_templates "$guide_after_code_sha" "$root"
     done
     [ "$failures" -eq 0 ]
 )
