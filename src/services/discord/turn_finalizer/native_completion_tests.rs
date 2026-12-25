@@ -631,7 +631,30 @@ mod work_dispatch {
                         ..
                     }
                 ));
+                use crate::domain::host_observation::EffortResume;
+                use crate::services::discord::runtime_store::channel_prefs::{
+                    TerminalMove, begin_terminal_move, terminal_moves,
+                };
+                use crate::services::session_host::{HostKind, thread_host};
+                let mut note = TerminalMove {
+                    host: HostKind::Herdr.as_str().into(),
+                    resume: Some(EffortResume {
+                        operation: "terminal-switch".into(),
+                        native_session: "native".into(),
+                        retired_nonce: herdr::EXECUTION.into(),
+                        required: true,
+                    }),
+                };
+                begin_terminal_move(&fixture.pool, channel, &note)
+                    .await
+                    .unwrap();
+                thread_host::begin_switch(channel, HostKind::Herdr, note.resume.take());
                 clear_idle(&shared).await;
+                assert_eq!(
+                    terminal_moves(&fixture.pool).await.unwrap(),
+                    [(channel, note)]
+                );
+                thread_host::end_switch(channel, false);
                 return;
             }
         }
