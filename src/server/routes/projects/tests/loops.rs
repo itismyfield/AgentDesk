@@ -1045,7 +1045,7 @@ async fn at_the_weekly_work_line_a_model_still_judges_but_makes_nothing_new_pg()
     let server = world.serve(SOON);
     let judged = |body: &mut Value| {
         body["pipeline"]["roles"]["writer"] = json!([codex(), headless()]);
-        body["pipeline"]["roles"]["reviewer"] = json!([codex()]);
+        body["pipeline"]["roles"]["reviewer"] = json!([codex(), thread()]);
         body["pipeline"]["stages"][1] = json!({
             "id": "check", "name": "검사", "judges": "make", "criteria": "acceptance",
             "run": {"agent": "reviewer", "brief": "제목의 말이 들어 있는지 본다"}});
