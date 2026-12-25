@@ -1,4 +1,3 @@
-#[cfg(unix)]
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -22,6 +21,7 @@ use crate::db::dispatched_sessions::{
 use crate::services::discord::SharedData;
 use crate::services::provider::ProviderKind;
 use crate::services::session_resume::catalog;
+use adk_engine::services::session_selector_validity::agy_transcript;
 
 pub(super) async fn autocomplete_session(
     ctx: Context<'_>,
@@ -53,18 +53,35 @@ pub(in crate::services::discord) async fn session_choices(
     partial: &str,
     deadline: Instant,
 ) -> Option<Vec<(String, String)>> {
-    #[cfg(unix)]
-    if *provider == ProviderKind::Antigravity {
-        return agy_choice(shared, channel).await.map(|choice| vec![choice]);
-    }
     let pool = shared.pg_pool.as_ref()?;
-    let key = resume_key(shared, channel, provider).await?;
+    #[cfg(unix)]
+    let (key, recorded) = if *provider == ProviderKind::Antigravity {
+        agy_recorded(shared, channel).await?
+    } else {
+        (resume_key(shared, channel, provider).await?, None)
+    };
+    #[cfg(not(unix))]
+    let (key, recorded) = (
+        resume_key(shared, channel, provider).await?,
+        None::<(String, String)>,
+    );
     let context = load_session_rebind_context_pg(pool, &key).await.ok()??;
-    let cwd = context.cwd?;
-    let live = load_live_bound_session_ids_pg(pool).await.ok()?;
-    let kind = crate::services::tui_o::cutover::intake_route::provider_kind(provider.as_str())?;
+    let cwd = recorded
+        .as_ref()
+        .map(|(_, cwd)| cwd.clone())
+        .or(context.cwd)?;
+    let mut live = load_live_bound_session_ids_pg(pool).await.ok()?;
+    let recorded = recorded.and_then(|(native, cwd)| {
+        let transcript = agy_transcript(&native).ok()?;
+        if transcript.is_some_and(|(_, expired)| expired) {
+            return None;
+        }
+        let worktree = Path::new(&cwd).file_name()?.to_string_lossy();
+        live.insert(native.clone());
+        Some((format!("기록된 대화 · {worktree}"), native))
+    });
     let choices = catalog::provider_choices(
-        kind,
+        provider.clone(),
         channel.get(),
         cwd,
         context.claude_session_id,
@@ -74,15 +91,22 @@ pub(in crate::services::discord) async fn session_choices(
     )
     .await;
     Some(
-        choices
+        recorded
             .into_iter()
-            .map(|choice| (choice.label, choice.session_id))
+            .chain(
+                choices
+                    .into_iter()
+                    .map(|choice| (choice.label, choice.session_id)),
+            )
             .collect(),
     )
 }
 
 #[cfg(unix)]
-async fn agy_choice(shared: &Arc<SharedData>, channel: ChannelId) -> Option<(String, String)> {
+async fn agy_recorded(
+    shared: &Arc<SharedData>,
+    channel: ChannelId,
+) -> Option<(String, Option<(String, String)>)> {
     use crate::services::tui_o::writer::agy_delivery::recorded_conversation;
     let provider = ProviderKind::Antigravity;
     let pool = shared.pg_pool.as_ref()?;
@@ -98,21 +122,20 @@ async fn agy_choice(shared: &Arc<SharedData>, channel: ChannelId) -> Option<(Str
     let HostedLookup::Found(row) = load_hosted_execution_pg(pool, key).await else {
         return None;
     };
-    let owner =
-        crate::services::turn_host::expected_owner(&provider, channel.get(), row.session_key())?;
+    let key = row.session_key()?.to_owned();
+    let owner = crate::services::turn_host::expected_owner(&provider, channel.get(), Some(&key))?;
     let HostedRecord::Known(record) = row.record else {
         return None;
     };
     if record.owner != owner {
         return None;
     }
-    let (native, cwd) = tokio::task::spawn_blocking(move || {
+    let recorded = tokio::task::spawn_blocking(move || {
         recorded_conversation(&record).filter(|(_, cwd)| Path::new(cwd).is_dir())
     })
     .await
-    .ok()??;
-    let worktree = Path::new(&cwd).file_name()?.to_string_lossy();
-    Some((format!("기록된 대화 · {worktree}"), native))
+    .ok()?;
+    Some((key, recorded))
 }
 
 pub(super) async fn autocomplete_cwd(

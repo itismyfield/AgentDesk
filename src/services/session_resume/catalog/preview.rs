@@ -185,7 +185,7 @@ fn without_author(prompt: &str) -> &str {
         .map_or(prompt, |(_, body)| body.trim_start())
 }
 
-fn short_title(value: &str) -> String {
+pub(super) fn short_title(value: &str) -> String {
     value
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
