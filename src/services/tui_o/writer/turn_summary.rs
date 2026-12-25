@@ -18,7 +18,8 @@ use crate::services::tui_prompt_dedupe::{
     binding_context::verified_codex_execution_root, binding_events as p5,
 };
 use crate::services::turn_summary_line::{
-    Footer, Model, Outcome, codex_terminal_notice, quota, recovery, render,
+    Footer, Model, Outcome, claude_quota_reset, codex_terminal_notice, quota, recovery, render,
+    reset_notice,
 };
 
 use super::translate::Thoughts;
@@ -58,6 +59,7 @@ struct Turn {
     context_window: Option<u64>,
     codex_model: Option<summary_context::CodexModel>,
     failure: Option<FailureEvidence>,
+    limit_reset: Option<DateTime<Utc>>,
 }
 
 fn codex_footer_root(
@@ -197,6 +199,7 @@ impl TurnSummaryRun {
                 .and_then(Value::as_u64),
             codex_model,
             failure: None,
+            limit_reset: None,
         });
     }
 
@@ -244,6 +247,10 @@ impl TurnSummaryRun {
         }
         if value["isSidechain"] != true {
             turn.failure = claude_failure(value);
+            turn.limit_reset = turn
+                .failure
+                .filter(|failure| failure.limit() == Some(true))
+                .and_then(|_| claude_quota_reset(value, timestamp(value)));
         }
         if let Some(usage) = value
             .pointer("/message/usage")
@@ -508,6 +515,11 @@ impl TurnSummaryRun {
                 quota,
             },
         );
+        if outcome == Outcome::AccountLimited
+            && let Some(reset) = turn.limit_reset
+        {
+            payload.push_str(&reset_notice(reset));
+        }
         if let Some(pairs) = restored_pairs {
             payload.push_str(&format!("\n-# (최근 대화 {pairs}개를 읽어들였습니다)"));
         }
