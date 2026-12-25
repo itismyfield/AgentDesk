@@ -17,7 +17,7 @@ import tempfile
 import uuid
 from datetime import datetime, timezone
 from lane_accounts import _id, _instant, _number
-from lane_session import read as load
+from lane_session import REASON, read as load
 
 
 FIELDS = (
@@ -257,6 +257,18 @@ def git(cwd, *command):
                           capture_output=True, text=True, timeout=30).stdout.strip()
 
 
+def advance(tree, base, expected, issue):
+    if git(tree, "status", "--porcelain"):
+        git(tree, "add", "--all")
+        git(tree, "commit", "-m", f"WIP Refs #{issue}" if issue else "WIP")
+    try:
+        git(tree, "merge", "--no-edit", expected)
+    except subprocess.SubprocessError:
+        conflicts = git(tree, "diff", "--name-only", "--diff-filter=U").splitlines()
+        git(tree, "merge", "--abort")
+        raise ValueError(f"could not merge {base}; conflicts: {', '.join(conflicts) or 'none'}") from None
+
+
 def private_root(path):
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
     info = path.lstat()
@@ -305,9 +317,8 @@ def worktree(args, call, role):
     if branch:
         if actual_branch != branch:
             raise ValueError("registered worktree branch mismatch")
-        git(tree, "merge-base", "--is-ancestor", expected, head)
-        if args.action == "start" and git(tree, "status", "--porcelain"):
-            raise ValueError("uncommitted work in earlier writer tree")
+        if args.action == "start":
+            advance(tree, base, expected, call["run"]["item"]["issue"])
     elif actual_branch != "HEAD":
         raise ValueError("registered detached worktree branch mismatch")
     elif head != expected:
@@ -527,7 +538,8 @@ def run(args):
     start_at = datetime.now(timezone.utc)
     fds = lock_fds() + ((lease,) if lease is not None else ())
     args.provider_attempted = True
-    child = subprocess.run(cmd, cwd=tree, env=env, stdin=subprocess.DEVNULL, pass_fds=fds)
+    child = subprocess.run(cmd, cwd=tree, env=env, stdin=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, pass_fds=fds)
     save(cwd / "native-completion.json", {"code": child.returncode, "session": args.session,
                                            "account": args.account, "model": args.model, "effort": args.effort})
     actual = identity(cwd, args.provider, args)
@@ -547,6 +559,18 @@ def run(args):
         return 71
     verify_result(args, cwd, tree, call)
     return 0
+
+
+def explain(error):
+    if isinstance(error, subprocess.CalledProcessError):
+        words = [str(word) for word in error.cmd]
+        named = "git " + words[3] if words[:2] == ["git", "-C"] else Path(words[0]).name
+        text = f"{named} exited {error.returncode}"
+    elif isinstance(error, subprocess.TimeoutExpired):
+        text = "command timed out"
+    else:
+        text = getattr(error, "strerror", None) or str(error)
+    print(REASON + " ".join(f"{type(error).__name__}: {text}".split())[:512], file=sys.stderr)
 
 
 def main():
@@ -576,10 +600,11 @@ def main():
         if not (args.host_helper and args.workspace_root and args.clone_root):
             raise ValueError("missing host worktree registration")
         return run(args)
-    except Unobservable:
+    except Unobservable as error:
+        explain(error)
         return 71
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, SystemExit, subprocess.SubprocessError):
-        print("registered lane adapter could not verify its host state", file=sys.stderr)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, SystemExit, subprocess.SubprocessError) as error:
+        explain(error)
         return 71 if args.action in ("snapshot", "inspect") or args.provider_attempted else 66
 
 
