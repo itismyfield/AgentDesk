@@ -1,6 +1,8 @@
 //! Recovery compares the recorded owner with the provider asking to recover the turn.
 use super::*;
-use crate::db::dispatched_sessions::hosted_execution::{HostedObservation, HostedOwner, SourceRef};
+use crate::db::dispatched_sessions::hosted_execution::{
+    HostedLocation, HostedObservation, HostedOwner, SourceRef,
+};
 use crate::services::herdr_launch::HerdrLaunchEndpoint;
 use crate::services::turn_host::HerdrTurnPlan;
 
@@ -19,6 +21,7 @@ fn plan_and_record(provider: &str, channel: u64) -> (HerdrTurnPlan, HostedExecut
     let nonce = "0123456789abcdef0123456789abcdef";
     let record = HostedExecution {
         ownership: Default::default(),
+        launch: None,
         schema: 1,
         state: HostedState::Bound,
         execution_nonce: nonce.into(),
@@ -43,6 +46,7 @@ fn plan_and_record(provider: &str, channel: u64) -> (HerdrTurnPlan, HostedExecut
         owner,
     };
     let plan = HerdrTurnPlan {
+        host: crate::services::session_host::HostKind::Herdr,
         endpoint: HerdrLaunchEndpoint {
             execution_node: NODE.into(),
             config_key: "mini".into(),
@@ -61,10 +65,9 @@ fn the_owner_is_compared_with_the_asking_provider_never_a_claude_constant() {
     let root = std::path::Path::new("/adk/runtime");
     for provider in [ProviderKind::Claude, ProviderKind::Codex] {
         let (plan, record) = plan_and_record(provider.as_str(), channel.get());
-        let at = record.location.clone().unwrap();
         let ids = (&provider, "fixture", channel, "AgentDesk-dead-bound");
         assert!(
-            !owner_differs((&record, &at), &plan, ids, (root, NODE)),
+            !owner_differs(&record, &plan, ids, (root, NODE)),
             "{provider:?}: its own execution is recoverable"
         );
         let other = match provider {
@@ -73,14 +76,14 @@ fn the_owner_is_compared_with_the_asking_provider_never_a_claude_constant() {
         };
         let ids = (&other, "fixture", channel, "AgentDesk-dead-bound");
         assert!(
-            owner_differs((&record, &at), &plan, ids, (root, NODE)),
+            owner_differs(&record, &plan, ids, (root, NODE)),
             "{provider:?}: another provider's execution is never this one's"
         );
         let mut retired = record.clone();
         retired.state = HostedState::Retired;
         let ids = (&provider, "fixture", channel, "AgentDesk-dead-bound");
-        assert!(owner_differs((&retired, &at), &plan, ids, (root, NODE)));
+        assert!(owner_differs(&retired, &plan, ids, (root, NODE)));
         let ids = (&provider, "other-token", channel, "AgentDesk-dead-bound");
-        assert!(owner_differs((&record, &at), &plan, ids, (root, NODE)));
+        assert!(owner_differs(&record, &plan, ids, (root, NODE)));
     }
 }

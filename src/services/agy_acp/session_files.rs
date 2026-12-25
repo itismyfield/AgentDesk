@@ -64,6 +64,75 @@ pub fn transcript_path(profile: &Path, session: &str) -> Option<PathBuf> {
     })
 }
 
+pub struct Conversation {
+    pub id: String,
+    pub cwd: String,
+    pub title: String,
+}
+
+pub fn conversations(profile: &Path) -> rusqlite::Result<Vec<Conversation>> {
+    let summaries = ["antigravity-acp", "conversation_summaries.db"];
+    let Some((path, _)) = managed_path(profile, &summaries, true) else {
+        return Ok(Vec::new());
+    };
+    let db = open_read_only(&path)?;
+    let mut query = db.prepare(
+        "SELECT conversation_id, COALESCE(NULLIF(TRIM(title), ''), preview), workspace_uris
+         FROM conversation_summaries WHERE parent_conversation_id = ''
+         ORDER BY last_modified_time DESC",
+    )?;
+    let rows = query.query_map([], |row| {
+        let (id, title, folders): (String, String, String) =
+            (row.get(0)?, row.get(1)?, row.get(2)?);
+        let cwd = conversation_folder(&folders).filter(|_| is_native_session_id(&id));
+        Ok(cwd.map(|cwd| Conversation { id, cwd, title }))
+    })?;
+    rows.filter_map(Result::transpose).collect()
+}
+
+fn conversation_folder(uris: &str) -> Option<String> {
+    let uris: Vec<String> = serde_json::from_str(uris).ok()?;
+    let folder = |uri: &String| url::Url::parse(uri).ok()?.to_file_path().ok();
+    let folders: Vec<PathBuf> = uris.iter().map(folder).collect::<Option<_>>()?;
+    let (first, aliases) = folders.split_first()?;
+    let real = |path: &PathBuf| std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+    let same = aliases.iter().all(|alias| real(alias) == real(first));
+    same.then(|| first.to_str().map(str::to_owned))?
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn record_conversation_for_tests(
+    profile: &Path,
+    id: &str,
+    cwds: &[&Path],
+    title: &str,
+) -> PathBuf {
+    let transcript = transcript_path(profile, id).unwrap();
+    std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    std::fs::write(&transcript, "{}\n").unwrap();
+    let db = Connection::open(profile.join("antigravity-acp/conversation_summaries.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS conversation_summaries (conversation_id text PRIMARY KEY,
+             title text NOT NULL DEFAULT '', preview text NOT NULL DEFAULT '',
+             last_modified_time datetime NOT NULL, workspace_uris text NOT NULL,
+             parent_conversation_id text NOT NULL DEFAULT '')",
+    )
+    .unwrap();
+    let folders: Vec<_> = cwds
+        .iter()
+        .map(|cwd| String::from(url::Url::from_file_path(cwd).unwrap()))
+        .collect();
+    let folders = serde_json::to_string(&folders).unwrap();
+    db.execute(
+        "INSERT INTO conversation_summaries
+             (conversation_id, title, last_modified_time, workspace_uris)
+         VALUES (?1, ?2, '2026-12-24 23:45:27.851877654+00:00', ?3)",
+        [id, title, &folders],
+    )
+    .unwrap();
+    transcript
+}
+
 pub fn is_native_session_id(id: &str) -> bool {
     Uuid::parse_str(id).is_ok_and(|uuid| uuid.get_version_num() == 4 && id.len() == 36)
 }

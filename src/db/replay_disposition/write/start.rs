@@ -1,11 +1,8 @@
-//! Registration and start of a receipt; the request start path connects these.
-
 use super::super::receipt::ReceiptSnapshot;
 use super::{WriteError, commit, refused};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 
-/// The original request: stable key, scope, every absorbed source, original text and side inputs.
 pub struct CanonicalInput {
     pub request_key: String,
     pub provider: String,
@@ -16,19 +13,15 @@ pub struct CanonicalInput {
     pub agent_id: String,
     pub attachments: serde_json::Value,
     pub reply_context: Option<String>,
-    /// `new_input` for a fresh request, `reentry` for a stored operation coming back.
     pub provenance: &'static str,
 }
 
 impl CanonicalInput {
-    /// Hash of the original text, independent of any history added to the executed prompt.
     pub(crate) fn original_hash(&self) -> String {
         hex::encode(Sha256::digest(self.original_text.as_bytes()))
     }
 }
 
-/// Registers the request once under its key, or returns the receipt already stored under it.
-/// Same-key registrations are serialised, so a later one reuses the first instead of being fenced.
 pub async fn register_or_reuse(
     pool: &PgPool,
     input: &CanonicalInput,
@@ -40,7 +33,6 @@ pub async fn register_or_reuse(
     Ok(stored)
 }
 
-/// Reuses the caller's transaction so preserving an unstarted delivery cannot commit half custody.
 pub async fn register_or_reuse_on_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     input: &CanonicalInput,
@@ -66,7 +58,6 @@ pub async fn register_or_reuse_on_tx(
     Ok(stored.receipt)
 }
 
-/// A stored receipt with the request identity it was registered under.
 #[derive(sqlx::FromRow)]
 struct StoredRequest {
     #[sqlx(flatten)]
@@ -80,7 +71,6 @@ struct StoredRequest {
 }
 
 impl StoredRequest {
-    /// Same key, scope, sources, owner, agent, side inputs and original text; provenance may differ.
     fn names(&self, input: &CanonicalInput) -> bool {
         let receipt = &self.receipt;
         receipt.request_key.as_deref() == Some(input.request_key.as_str())

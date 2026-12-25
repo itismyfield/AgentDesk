@@ -27,7 +27,8 @@ class CompletionTests(unittest.TestCase):
         self.root = self.base / str(uuid.uuid4())
         self.root.mkdir(mode=0o700)
         self.manifest = {'root':str(self.root), 'instance_id':self.root.name,
-                         'worktree':'/synthetic/declared-worktree', 'head':'a'*40, 'api':{'port':18791}}
+                         'worktree':'/synthetic/declared-worktree', 'head':'a'*40, 'api':{'port':18791},
+                         'profile':{'channels':['900004', '900005']}}
         self.nonce = str(uuid.uuid4())
         dead = subprocess.Popen([sys.executable, '-c', 'pass'], env={'PATH':'/usr/bin:/bin'})
         dead.wait(timeout=5)
@@ -189,7 +190,7 @@ class CompletionTests(unittest.TestCase):
                     except (LeaseBusy, lifecycle.CleanupPending) as error:
                         outcome = error
                     self.assertIs(outcome, busy, 'unbound recorded owner must preserve the original Busy refusal')
-                    acquire.assert_called_once_with(self.root, self.manifest['instance_id'])
+                    acquire.assert_called_once_with(self.root, self.manifest['instance_id'], self.manifest['profile']['channels'])
                     killed.assert_not_called()
                     if name == 'record_instance_id':
                         cleanup.assert_called_once_with(old, record, .001)
@@ -237,7 +238,7 @@ class CompletionTests(unittest.TestCase):
                 except (LeaseBusy, lifecycle.CleanupPending) as error:
                     outcome = error
                 self.assertIs(outcome, pending, 'HOLD must not be recategorized as Busy or success')
-                acquire.assert_called_once_with(self.root, self.manifest['instance_id'])
+                acquire.assert_called_once_with(self.root, self.manifest['instance_id'], self.manifest['profile']['channels'])
                 cleanup.assert_called_once_with(manifest, record, .1)
                 killed.assert_not_called()
                 candidate.close.assert_called_once_with()

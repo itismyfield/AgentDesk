@@ -145,7 +145,7 @@ impl RoutineStore {
         }
         let waiting: Option<(String, DateTime<Utc>)> = sqlx::query_as(
             "UPDATE routine_runs
-             SET status = $2, updated_at = NOW(),
+             SET status = $2, finished_at = NOW(), updated_at = NOW(),
                  result_json = CASE WHEN result_json IS NULL THEN '{}'::jsonb
                                     WHEN jsonb_typeof(result_json) = 'object' THEN result_json
                                     ELSE jsonb_build_object('result', result_json) END || $3
