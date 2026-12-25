@@ -183,6 +183,7 @@ struct CachedCodexFile {
 enum CachedParsedFile {
     Claude(CachedClaudeFile),
     Codex(CachedCodexFile),
+    Antigravity(Vec<UsageRecord>),
 }
 
 struct CachedUsageFile {
@@ -408,6 +409,19 @@ struct CodexLine<'a> {
     payload: Option<CodexPayload<'a>>,
 }
 
+#[derive(Deserialize)]
+struct AntigravityStep<'a> {
+    #[serde(borrow)]
+    created_at: Cow<'a, str>,
+    #[serde(default, borrow)]
+    model: Option<Cow<'a, str>>,
+    input_tokens: u64,
+    #[serde(default)]
+    cache_read_tokens: u64,
+    #[serde(default)]
+    output_tokens: u64,
+}
+
 // ── Pricing table ──────────────────────────────────────────────
 
 type PricingTable = [(&'static [&'static str], f64, f64, f64)];
@@ -564,16 +578,15 @@ fn codex_usage_record(
 fn shorten_model(model: &str) -> String {
     let model = model.strip_prefix("ocx-claude-native--").unwrap_or(model);
     match model {
-        m if m.contains("gemini-3.1-pro-preview") || m.contains("gemini-2.5-pro") => {
-            "Gemini 2.5 Pro".into()
-        }
-        m if m.contains("gemini-2.5-flash-lite") || m.contains("flash-lite") => {
-            "Gemini 2.5 Flash Lite".into()
-        }
-        m if m.contains("gemini-2.5-flash") || (m.contains("gemini") && m.contains("flash")) => {
-            "Gemini 2.5 Flash".into()
-        }
-        m if m.contains("gemini") => "Gemini".into(),
+        m if m.starts_with("gemini-") => m
+            .split('-')
+            .map(|word| {
+                let mut rest = word.chars();
+                let first = rest.next().into_iter().flat_map(char::to_uppercase);
+                first.chain(rest).collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
         m if m.contains("opus-4-8") => "Opus 4.8".into(),
         m if m.contains("opus-4-6") => "Opus 4.6".into(),
         m if m.contains("opus-4-5") => "Opus 4.5".into(),
@@ -1159,38 +1172,89 @@ fn materialize_codex_records(
     }
 }
 
+fn find_antigravity_transcripts(gemini_root: &Path) -> Vec<PathBuf> {
+    ["antigravity-cli", "antigravity-acp"]
+        .into_iter()
+        .filter_map(|profile| fs::read_dir(gemini_root.join(profile).join("brain")).ok())
+        .flat_map(|entries| entries.flatten())
+        .map(|entry| entry.path().join(".system_generated/logs/transcript.jsonl"))
+        .filter(|path| path.is_file())
+        .collect()
+}
+
+fn parse_antigravity_file(path: &Path) -> Vec<UsageRecord> {
+    record_file_parse(path);
+    let Ok(file) = fs::File::open(path) else {
+        return Vec::new();
+    };
+    let session_id = path
+        .ancestors()
+        .nth(3)
+        .and_then(Path::file_name)
+        .map(|id| id.to_string_lossy().into_owned());
+    let mut model = "antigravity".to_string();
+    let mut records = Vec::new();
+    for line in BufReader::new(file).lines().map_while(Result::ok) {
+        let Ok(step) = serde_json::from_str::<AntigravityStep<'_>>(&line) else {
+            continue;
+        };
+        let Some(timestamp) = parse_ts(&step.created_at) else {
+            continue;
+        };
+        if let Some(named) = step.model {
+            model = named.into_owned();
+        }
+        records.push(UsageRecord {
+            timestamp,
+            model: model.clone(),
+            input_tokens: step.input_tokens,
+            output_tokens: step.output_tokens,
+            cache_read_tokens: step.cache_read_tokens,
+            cache_creation_tokens: 0,
+            cache_creation_1h_tokens: 0,
+            provider: "Antigravity".into(),
+            agent: "antigravity".into(),
+            session_id: session_id.clone(),
+        });
+    }
+    records
+}
+
 #[derive(Clone, Copy)]
 enum UsageFileKind {
     Claude,
     Codex,
+    Antigravity,
 }
 
 fn scan_usage_records(home: &Path, start: DateTime<Utc>, end: DateTime<Utc>) -> Vec<UsageRecord> {
-    let claude_root = home.join(".claude").join("projects");
-    let codex_root = home.join(".codex").join("sessions");
-    let claude_all = find_jsonl(&claude_root);
-    let codex_all = find_jsonl(&codex_root);
-
-    let mut active_files: HashSet<PathBuf> =
-        HashSet::with_capacity(claude_all.len() + codex_all.len());
-    for path in claude_all.iter().chain(codex_all.iter()) {
-        active_files.insert(path.clone());
-    }
+    let roots = [
+        home.join(".claude").join("projects"),
+        home.join(".codex").join("sessions"),
+        home.join(".gemini"),
+    ];
+    let files: Vec<(PathBuf, UsageFileKind)> = [
+        (find_jsonl(&roots[0]), UsageFileKind::Claude),
+        (find_jsonl(&roots[1]), UsageFileKind::Codex),
+        (
+            find_antigravity_transcripts(&roots[2]),
+            UsageFileKind::Antigravity,
+        ),
+    ]
+    .into_iter()
+    .flat_map(|(paths, kind)| paths.into_iter().map(move |path| (path, kind)))
+    .collect();
+    let active_files: HashSet<PathBuf> = files.iter().map(|(path, _)| path.clone()).collect();
 
     let start_sys = SystemTime::from(start);
-    let mut candidates: Vec<(PathBuf, UsageFileKind, Option<FileStamp>)> = Vec::new();
-    for path in claude_all {
-        let stamp = file_stamp(&path);
-        if stamp.is_none_or(|s| s.modified >= start_sys) {
-            candidates.push((path, UsageFileKind::Claude, stamp));
-        }
-    }
-    for path in codex_all {
-        let stamp = file_stamp(&path);
-        if stamp.is_none_or(|s| s.modified >= start_sys) {
-            candidates.push((path, UsageFileKind::Codex, stamp));
-        }
-    }
+    let candidates: Vec<(PathBuf, UsageFileKind, Option<FileStamp>)> = files
+        .into_iter()
+        .map(|(path, kind)| {
+            let stamp = file_stamp(&path);
+            (path, kind, stamp)
+        })
+        .filter(|(_, _, stamp)| stamp.is_none_or(|s| s.modified >= start_sys))
+        .collect();
 
     let mut resolved_files: Vec<(PathBuf, Arc<CachedParsedFile>)> =
         Vec::with_capacity(candidates.len());
@@ -1201,7 +1265,7 @@ fn scan_usage_records(home: &Path, start: DateTime<Utc>, end: DateTime<Utc>) -> 
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         cache.retain(|path, _| {
-            if path.starts_with(&claude_root) || path.starts_with(&codex_root) {
+            if roots.iter().any(|root| path.starts_with(root)) {
                 active_files.contains(path)
             } else {
                 true
@@ -1231,6 +1295,9 @@ fn scan_usage_records(home: &Path, start: DateTime<Utc>, end: DateTime<Utc>) -> 
                     Arc::new(CachedParsedFile::Claude(parse_claude_file(&path)))
                 }
                 UsageFileKind::Codex => Arc::new(CachedParsedFile::Codex(parse_codex_file(&path))),
+                UsageFileKind::Antigravity => {
+                    Arc::new(CachedParsedFile::Antigravity(parse_antigravity_file(&path)))
+                }
             };
             newly_parsed.push((path, stamp, parsed));
         }
@@ -1280,6 +1347,12 @@ fn scan_usage_records(home: &Path, start: DateTime<Utc>, end: DateTime<Utc>) -> 
                 &ws_map,
                 &mut cwd_cache,
                 &mut all,
+            ),
+            CachedParsedFile::Antigravity(records) => all.extend(
+                records
+                    .iter()
+                    .filter(|record| record.timestamp >= start && record.timestamp <= end)
+                    .cloned(),
             ),
         }
     }
@@ -3348,5 +3421,75 @@ mod tests {
         eprintln!(
             "[receipt-cache-bench] baseline_3x_uncached={baseline_ms:.2}ms cold_single_pass_batch={cold_batch_ms:.2}ms warm_refresh={warm_ms:.2}ms"
         );
+    }
+
+    #[test]
+    fn antigravity_transcripts_add_tokens_and_models_without_a_price() {
+        let home = tempfile::tempdir().unwrap();
+        let claude = home.path().join(".claude/projects");
+        fs::create_dir_all(&claude).unwrap();
+        fs::write(
+            claude.join("session.jsonl"),
+            usage_line("2026-10-03T00:00:00Z"),
+        )
+        .unwrap();
+        let start = "2026-10-01T00:00:00Z".parse().unwrap();
+        let end = "2026-10-30T00:00:00Z".parse().unwrap();
+        let before = collect_from_home(home.path(), start, end, "October");
+
+        let acp = [
+            r#"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-10-04T00:00:00Z","content":"hi"}"#,
+            r#"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-10-04T00:00:01Z","model":"gemini-4-neon-high","input_tokens":60,"cache_read_tokens":40,"output_tokens":12,"content":"ok"}"#,
+            r#"{"step_index":2,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-10-04T00:00:02Z","content":"tool"}"#,
+            r#"{"step_index":3,"source":"SYSTEM","type":"CHECKPOINT","status":"DONE","created_at":"2026-10-04T00:00:03Z","input_tokens":30,"cache_read_tokens":5,"output_tokens":3}"#,
+            r#"{"step_index":4,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-11-04T00:00:00Z","model":"gemini-4-neon-high","input_tokens":900,"cache_read_tokens":0,"output_tokens":9}"#,
+        ];
+        let cli = r#"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-10-05T00:00:00Z","model":"gemini-3.8-flash-low","input_tokens":20,"cache_read_tokens":0,"output_tokens":5}"#;
+        for (conversation, text) in [
+            ("antigravity-acp/brain/a", acp.join("\n")),
+            ("antigravity-cli/brain/b", cli.to_string()),
+        ] {
+            let logs = home
+                .path()
+                .join(".gemini")
+                .join(conversation)
+                .join(".system_generated/logs");
+            fs::create_dir_all(&logs).unwrap();
+            for name in ["transcript.jsonl", "transcript_full.jsonl"] {
+                fs::write(logs.join(name), &text).unwrap();
+            }
+        }
+
+        let after = collect_from_home(home.path(), start, end, "October");
+        let mut models: Vec<_> = after
+            .models
+            .iter()
+            .filter(|model| model.provider == "Antigravity")
+            .map(|model| {
+                (
+                    model.display_name.as_str(),
+                    model.input_tokens,
+                    model.cache_read_tokens,
+                    model.output_tokens,
+                    model.cost,
+                )
+            })
+            .collect();
+        models.sort_by_key(|model| model.0);
+        assert_eq!(
+            models,
+            [
+                ("Gemini 3.8 Flash Low", 20, 0, 5, None),
+                ("Gemini 4 Neon High", 90, 45, 15, None),
+            ]
+        );
+        let shares: Vec<_> = after
+            .providers
+            .iter()
+            .map(|share| (share.provider.as_str(), share.tokens))
+            .collect();
+        assert_eq!(shares, [("Antigravity", 175), ("Claude", 15)]);
+        assert_eq!(after.total, before.total);
+        assert_eq!(after.stats.total_sessions, 3);
     }
 }
