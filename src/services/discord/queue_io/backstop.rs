@@ -293,69 +293,75 @@ pub fn spawn_turn_completion_idle_queue_listener(shared: Arc<SharedData>, provid
                 ticks.tick().await;
                 for channel in queue_dispatch::kickoff::idle_channels(&shared, &provider).await {
                     schedule_deferred_idle_queue_kickoff_immediate(
-                        shared.clone(), provider.clone(), channel, "idle_queue_backstop",
+                        shared.clone(),
+                        provider.clone(),
+                        channel,
+                        "idle_queue_backstop",
                     );
                 }
             }
         };
         let completions = async {
-        let _ =
-            reconcile_all_ready_idle_queues(&shared, &provider, "turn_completion_listener_start")
-                .await;
-        #[cfg(any(test, feature = "test-support"))]
-        for (channel_id, _) in shared.mailboxes.snapshot_all().await {
-            cancel_backstop_test_support::set_listener_ready(channel_id);
-        }
-        loop {
-            match rx.recv().await {
-                Ok(event) => {
-                    if !event.queue_is_eligible() {
+            let _ = reconcile_all_ready_idle_queues(
+                &shared,
+                &provider,
+                "turn_completion_listener_start",
+            )
+            .await;
+            #[cfg(any(test, feature = "test-support"))]
+            for (channel_id, _) in shared.mailboxes.snapshot_all().await {
+                cancel_backstop_test_support::set_listener_ready(channel_id);
+            }
+            loop {
+                match rx.recv().await {
+                    Ok(event) => {
+                        if !event.queue_is_eligible() {
+                            tracing::debug!(
+                                target: "agentdesk::discord::turn_completion_events",
+                                provider = provider.as_str(),
+                                channel_id = event.channel_id.get(),
+                                "mailbox release observed before terminal projection settled; queue kick withheld"
+                            );
+                            continue;
+                        }
                         tracing::debug!(
                             target: "agentdesk::discord::turn_completion_events",
                             provider = provider.as_str(),
                             channel_id = event.channel_id.get(),
-                            "mailbox release observed before terminal projection settled; queue kick withheld"
+                            "queue-eligible completion event received; kicking idle queue channel"
                         );
-                        continue;
+                        kick_idle_queue_channel_if_context_available(
+                            &shared,
+                            &provider,
+                            event.channel_id,
+                            "turn_completion_event",
+                        )
+                        .await;
+                        #[cfg(any(test, feature = "test-support"))]
+                        cancel_backstop_test_support::listener_event_completed(event.channel_id);
                     }
-                    tracing::debug!(
-                        target: "agentdesk::discord::turn_completion_events",
-                        provider = provider.as_str(),
-                        channel_id = event.channel_id.get(),
-                        "queue-eligible completion event received; kicking idle queue channel"
-                    );
-                    kick_idle_queue_channel_if_context_available(
-                        &shared,
-                        &provider,
-                        event.channel_id,
-                        "turn_completion_event",
-                    )
-                    .await;
-                    #[cfg(any(test, feature = "test-support"))]
-                    cancel_backstop_test_support::listener_event_completed(event.channel_id);
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
-                    tracing::warn!(
-                        skipped,
-                        "Queue completion listener missed events; reconciling queued channels"
-                    );
-                    let _ = reconcile_all_ready_idle_queues(
-                        &shared,
-                        &provider,
-                        "turn_completion_event_lagged",
-                    )
-                    .await;
-                    #[cfg(any(test, feature = "test-support"))]
-                    for (channel, _) in shared.mailboxes.snapshot_all().await {
-                        cancel_backstop_test_support::set_listener_ready(channel);
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                        tracing::warn!(
+                            skipped,
+                            "Queue completion listener missed events; reconciling queued channels"
+                        );
+                        let _ = reconcile_all_ready_idle_queues(
+                            &shared,
+                            &provider,
+                            "turn_completion_event_lagged",
+                        )
+                        .await;
+                        #[cfg(any(test, feature = "test-support"))]
+                        for (channel, _) in shared.mailboxes.snapshot_all().await {
+                            cancel_backstop_test_support::set_listener_ready(channel);
+                        }
                     }
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => {
-                    tracing::error!("turn completion bus closed");
-                    break;
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                        tracing::error!("turn completion bus closed");
+                        break;
+                    }
                 }
             }
-        }
         };
         tokio::select! {
             _ = sweep => {},

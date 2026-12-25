@@ -139,26 +139,27 @@ async fn held_until_release(id: u64, completion: bool) {
             if at != channel {
                 return None;
             }
-            let delivered = if reason == "source_released" || tokio::time::Instant::now() >= ready_at {
-                let taken = shared
-                    .mailbox(at)
-                    .take_next_soft(queue_persistence_context(&shared, &provider, at))
-                    .await;
-                let msg = taken.intervention.unwrap().message_id;
-                assert!(
-                    shared
+            let delivered =
+                if reason == "source_released" || tokio::time::Instant::now() >= ready_at {
+                    let taken = shared
                         .mailbox(at)
-                        .abandon_pending_dispatch_if_lease_matches(
-                            msg,
-                            taken.dispatch_lease.unwrap(),
-                            queue_persistence_context(&shared, &provider, at)
-                        )
-                        .await
-                );
-                Some(msg)
-            } else {
-                None
-            };
+                        .take_next_soft(queue_persistence_context(&shared, &provider, at))
+                        .await;
+                    let msg = taken.intervention.unwrap().message_id;
+                    assert!(
+                        shared
+                            .mailbox(at)
+                            .abandon_pending_dispatch_if_lease_matches(
+                                msg,
+                                taken.dispatch_lease.unwrap(),
+                                queue_persistence_context(&shared, &provider, at)
+                            )
+                            .await
+                    );
+                    Some(msg)
+                } else {
+                    None
+                };
             tx.send(delivered).unwrap();
             Some(IdleQueueKickoffChannelOutcome {
                 started: delivered.is_some(),
@@ -198,11 +199,19 @@ async fn held_until_release(id: u64, completion: bool) {
     ));
     if completion {
         tokio::time::advance(std::time::Duration::from_secs(1)).await;
-        assert_eq!(tokio::time::timeout(std::time::Duration::from_millis(20), rx.recv()).await.unwrap(), Some(None));
+        assert_eq!(
+            tokio::time::timeout(std::time::Duration::from_millis(20), rx.recv())
+                .await
+                .unwrap(),
+            Some(None)
+        );
         tokio::time::advance(std::time::Duration::from_secs(60)).await;
     } else {
         schedule_deferred_idle_queue_kickoff_immediate(
-            shared.clone(), provider, channel, "source_released",
+            shared.clone(),
+            provider,
+            channel,
+            "source_released",
         );
     }
     assert_eq!(
@@ -363,8 +372,13 @@ async fn race_loss_recheck_fences_on_transition_without_parking_a_waiter_5170() 
                     mailbox_take_next_automatic_intervention(&shared, &provider, channel).await;
                 let input = taken.intervention.unwrap();
                 let started = mailbox_try_start_turn(
-                    &shared, channel, Arc::new(CancelToken::new()), input.author_id, input.message_id,
-                ).await;
+                    &shared,
+                    channel,
+                    Arc::new(CancelToken::new()),
+                    input.author_id,
+                    input.message_id,
+                )
+                .await;
                 Some(IdleQueueKickoffChannelOutcome { started })
             })
         }));

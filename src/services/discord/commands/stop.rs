@@ -267,10 +267,19 @@ mod tests {
             let token = Arc::new(CancelToken::new());
             let parent = ChannelId::new(5_176_006);
             if slash {
-                crate::services::discord::session_runtime::remember_thread_parent_for_tests(channel, parent);
-                assert!(shared.mailbox(parent).try_start_turn(
-                    Arc::new(CancelToken::new()), UserId::new(7), MessageId::new(71),
-                ).await);
+                crate::services::discord::session_runtime::remember_thread_parent_for_tests(
+                    channel, parent,
+                );
+                assert!(
+                    shared
+                        .mailbox(parent)
+                        .try_start_turn(
+                            Arc::new(CancelToken::new()),
+                            UserId::new(7),
+                            MessageId::new(71),
+                        )
+                        .await
+                );
             }
             let mailbox = shared.mailbox(channel);
             assert!(
@@ -304,12 +313,19 @@ mod tests {
                     cancelled_herdr: None,
                 }
             };
-            assert!(matches!(&reply.stop, CommandStop::Stop(stop) if Arc::ptr_eq(stop.token(), &token)));
+            assert!(
+                matches!(&reply.stop, CommandStop::Stop(stop) if Arc::ptr_eq(stop.token(), &token))
+            );
             if reaped {
                 let (generation, mut exited) = token.child_exit_watch().unwrap();
                 drop(child.take());
-                tokio::time::timeout(Duration::from_secs(5), exited.wait_for(|seen| *seen == generation))
-                    .await.unwrap().unwrap();
+                tokio::time::timeout(
+                    Duration::from_secs(5),
+                    exited.wait_for(|seen| *seen == generation),
+                )
+                .await
+                .unwrap()
+                .unwrap();
                 assert!(token.child_exit_matches(generation));
             }
             if slash {
@@ -319,7 +335,13 @@ mod tests {
                 complete_text_stop(&shared, &provider, channel, "!stop", true, &token).await;
             }
             if let Some(child) = child {
-                assert!(mailbox.snapshot().await.cancel_token.is_some_and(|held| Arc::ptr_eq(&held, &token)));
+                assert!(
+                    mailbox
+                        .snapshot()
+                        .await
+                        .cancel_token
+                        .is_some_and(|held| Arc::ptr_eq(&held, &token))
+                );
                 drop(child);
             }
             tokio::time::timeout(Duration::from_secs(5), finished.wait())
