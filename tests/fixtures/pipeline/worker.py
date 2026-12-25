@@ -61,6 +61,8 @@ def host() -> None:
                     for i, account in enumerate(("first", "second"))]
         if (HERE / "host-no-accounts").exists():
             accounts = []
+        if request["provider"] != "claude":
+            accounts = [dict(id=request["provider"], enabled=True, relogin=False, kind="unmanaged", work=False)]
         json.dump({"order": [a["id"] for a in accounts], "accounts": accounts}, sys.stdout)
         return
     args = dict(zip(sys.argv[2::2], sys.argv[3::2]))
@@ -72,7 +74,7 @@ def host() -> None:
     while (HERE / "host-hold").exists():
         time.sleep(0.01)
     plan = json.loads((HERE / "host-plan").read_text(encoding="utf-8"))
-    if plan.get("quota") == args["--account"]:
+    if args["--account"] in plan.get("quota", []):
         sys.exit(75)
     if mode != "ask" and plan.get("omit"):
         return
@@ -262,6 +264,9 @@ def engine() -> None:
         hold(result.parents[1], root / "plan")
     if plan == "unproven":
         sys.exit(255)
+    if plan == "linger":
+        result.write_text('{"status": "ok"}', encoding="utf-8")
+        time.sleep(60)
     if args["--acct"] == "first":
         sys.exit(1)
     result.write_text('{"status": "ok"}', encoding="utf-8")
@@ -402,6 +407,8 @@ def adapter_contract() -> None:
         assert failed["status"] == "errored", failed
         again = follow(retry, "limit", previous_run_id=silent, previous_handle=failed["handle"])
         assert again["status"] == "ok", again
+        lingering = follow(str(uuid.uuid4()), "linger")
+        assert lingering["status"] == "ok", lingering
         doubted = follow(unproven, "unproven")
         assert doubted["status"] == "unknown", doubted
         stopped = call(unproven, "cancel")
@@ -429,7 +436,7 @@ def adapter_contract() -> None:
         assert [call(unwatched, "run")["status"] for _ in range(3)] == ["pending"] * 3
         assert tool_alive(root / "state" / unwatched) and dispatches(unwatched) == 1
         orphan = follow(unwatched, "limit")
-        assert orphan["status"] == "orphaned" and dispatches(unwatched) == 1, orphan
+        assert orphan["status"] == "invalid_result" and dispatches(unwatched) == 1, orphan
         ask = {"ask_id": str(uuid.uuid4()), "say": "submit"}
         asked = settled(killed, "ask", ask)
         assert asked["status"] == "ok" and asked["ask_id"] == ask["ask_id"], asked
@@ -445,6 +452,7 @@ def main() -> None:
 
         lane_host_adapter.physical_host = lambda: "mac"
         lane_host_adapter.SEAT_S = 2
+        lane_host_adapter.LINGER_S = 1
         del sys.argv[1]
         sys.exit(lane_host_adapter.main())
     if sys.argv[1:2] == ["engine"]:

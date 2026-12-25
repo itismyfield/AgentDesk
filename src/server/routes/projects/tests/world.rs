@@ -347,7 +347,7 @@ pub(super) fn actual_lane_kill(call: &Value, field: &str) {
     assert!(status.success(), "{call}");
 }
 
-pub(super) async fn registered_lanes() -> World {
+pub(super) async fn registered_lanes(edit: impl FnOnce(&mut Value)) -> World {
     let world = World::with(|source| {
         let root =
             std::path::PathBuf::from(source["workspaces"]["lab"]["tools_dir"].as_str().unwrap());
@@ -387,6 +387,7 @@ pub(super) async fn registered_lanes() -> World {
         let mut wsl = source["workspaces"]["lab"]["tools"]["lane"].clone();
         wsl["argv"][1] = json!("wsl");
         source["workspaces"]["lab"]["tools"]["lane-wsl"] = wsl;
+        edit(source);
     })
     .await;
     for (mode, expected) in [

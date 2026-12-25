@@ -493,7 +493,8 @@ impl Case {
         for by in self.definition.pool(role, self.level.as_deref()) {
             let mine = || past().filter(|run| run.agent() == Some(by));
             let full =
-                |run: &Run| run.ended(Outcome::NotStarted) && run.check_after > Some(self.now);
+                |run: &&Run| run.ended(Outcome::NotStarted) && run.check_after > Some(self.now);
+            let full = mine().find(full);
             let own = makers.iter().any(|maker| maker.subject() == by.subject());
             if own || previous.is_some() && by.rework == Some(false) {
                 continue;
@@ -502,7 +503,8 @@ impl Case {
             let other = previous.is_some_and(|previous| previous != by);
             let near = makers.iter().any(|maker| maker.provider == by.provider);
             match (desk.load)(stage, role, by) {
-                _ if mine().any(full) => reason = "lane_full",
+                _ if full.is_some_and(Run::limited) => reason = "provider_limited",
+                _ if full.is_some() => reason = "lane_full",
                 Ok(load) => ranked.push(((mine().any(failed), other, near, load), by)),
                 Err(blocked) => reason = blocked,
             }

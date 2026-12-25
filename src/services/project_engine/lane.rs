@@ -58,7 +58,8 @@ pub(super) async fn input(pool: &PgPool, open: &Open, run: &Run) -> Result<Value
     let previous = work::past(case, run)
         .rev()
         .filter(|old| old.kind == run.kind && old.agent() == by)
-        .filter(|old| !old.voided() && !old.ended(Outcome::Errored))
+        .filter(|old| !old.voided() || old.ended(Outcome::NotStarted))
+        .filter(|old| !old.ended(Outcome::Errored))
         .find(|old| {
             old.handle
                 .as_ref()

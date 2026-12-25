@@ -14,6 +14,7 @@ import subprocess
 import stat
 import sys
 import tempfile
+import time
 import uuid
 from datetime import datetime, timezone
 from lane_accounts import _id, _instant, _number
@@ -25,6 +26,7 @@ FIELDS = (
     "weekly_reset_at", "session_reset_at", "work_weekly_cap", "work_session_cap",
 )
 SEAT_S = 8
+LINGER_S = 60
 
 
 def absolute(value):
@@ -433,6 +435,16 @@ def report_shape(cwd, call):
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False
 
+def attend(child, cwd, call):
+    while True:
+        try:
+            return child.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            if report_shape(cwd, call) and time.time() - (cwd / "result.json").stat().st_mtime >= LINGER_S:
+                child.terminate()
+                return 0
+
+
 def inspect(args):
     cwd = Path.cwd()
     if args.host != args.machine or not native_uuid(args.session):
@@ -538,9 +550,10 @@ def run(args):
     start_at = datetime.now(timezone.utc)
     fds = lock_fds() + ((lease,) if lease is not None else ())
     args.provider_attempted = True
-    child = subprocess.run(cmd, cwd=tree, env=env, stdin=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL, pass_fds=fds)
-    save(cwd / "native-completion.json", {"code": child.returncode, "session": args.session,
+    child = subprocess.Popen(cmd, cwd=tree, env=env, stdin=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, pass_fds=fds)
+    code = attend(child, cwd, call)
+    save(cwd / "native-completion.json", {"code": code, "session": args.session,
                                            "account": args.account, "model": args.model, "effort": args.effort})
     actual = identity(cwd, args.provider, args)
     if actual and native and actual != native:
@@ -549,11 +562,11 @@ def run(args):
         save(binding, {**current, "generation": str(cwd), "account": args.account, "native": actual})
     if actual and not exact_launch(cwd, args, args.model, args.effort):
         return 71
-    if child.returncode == 255:
+    if code == 255:
         return 71
-    if child.returncode and quota_verified(args, registered, actual, cursor, start_at):
+    if code and quota_verified(args, registered, actual, cursor, start_at):
         return 75
-    if child.returncode:
+    if code:
         return 65 if actual and registered.records(actual, args.provider) and not report_shape(cwd, call) else 1
     if not actual or not registered.records(actual, args.provider):
         return 71

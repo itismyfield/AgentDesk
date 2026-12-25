@@ -45,6 +45,8 @@ pub(super) struct Report {
     pub cost_usd: Option<f64>,
     pub check_after_s: Option<u32>,
     pub started: Option<bool>,
+    #[serde(default)]
+    pub limited: bool,
     pub handle: Option<Value>,
     #[serde(default)]
     pub question: String,
