@@ -141,8 +141,6 @@ pub(crate) struct QueueEntry {
 pub mod compat;
 pub mod v2;
 pub use v2::actor::v2_queue;
-#[cfg(unix)]
-pub use v2::claude_handoff::Held as HandoffHeld;
 pub(super) use v2::clear::clear_channel as clear_v2_channel;
 pub use v2::decision::Held as DecisionHeld;
 pub use v2::origin::{Waiting, live_origins, waiting_origin};

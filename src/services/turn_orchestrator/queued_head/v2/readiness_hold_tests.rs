@@ -117,7 +117,7 @@ fn a_stored_file_with_the_dropped_handoff_key_loads_and_starts_its_input() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let dir = queue_dir();
     let current = owner(&dir, &[(6, 7)]);
-    let mut stored: serde_json::Value = serde_json::from_str(&current.json().unwrap()).unwrap();
+    let mut stored = current.json().unwrap();
     stored["unfinished_handoff"] = json!({
         "id": "handoff", "logical": "o", "session_key": "session",
         "original": sources::identity(&current.snapshot.items[0]),
