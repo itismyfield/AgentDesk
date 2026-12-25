@@ -284,8 +284,9 @@ fn stored_interrupt() -> (Settlement, Settlement, [u64; 2], [Barrier; 2]) {
         forged.extra.insert("native_proof".into(), proof);
         assert!(saved.admits_native(NS, &forged).is_err(), "{path}");
     }
-    let mut unproven = proof.clone();
-    unproven.supersedes = None;
+    let mut unproven = json!(proof);
+    unproven["supersedes"].take();
+    let unproven = serde_json::from_value(unproven).unwrap();
     assert!(prompt.verified_interrupt(&unproven).is_none());
     let superseded = Barrier::Superseded(prompt.verified_interrupt(proof).unwrap());
     (pending, saved, [own, end], [prompt, superseded])
