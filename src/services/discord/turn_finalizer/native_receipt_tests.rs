@@ -3265,6 +3265,18 @@ pub(in crate::services::discord) async fn steered_group(
     answered: &str,
     bodies: &[&str],
 ) {
+    let receive = prepare_steered_group(shared, root, channel, target, answered, bodies).await;
+    receive().await;
+}
+
+pub(in crate::services::discord) async fn prepare_steered_group(
+    shared: &Arc<SharedData>,
+    root: &Path,
+    channel: u64,
+    target: Value,
+    answered: &str,
+    bodies: &[&str],
+) -> impl FnOnce() -> futures::future::BoxFuture<'static, ()> + use<> {
     let codex = shared.provider == ProviderKind::Codex;
     let path = root.join("runtime/steered.json");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -3295,14 +3307,20 @@ pub(in crate::services::discord) async fn steered_group(
         busy_rows(&mut file, codex, if body == answered { 2 } else { 3 }, body);
         joins.push(id);
     }
-    if codex {
-        let owner = active_owner(shared, channel).await;
-        let fixture = receipt_fixture(&owner, &joins[0], &path).await;
-        let mut capture = SupplyCapture::new(&fixture, &root.join("writer"), true);
-        native_poll(&mut capture, shared).await;
-        for id in joins {
-            assert!(!owned_receipts(&owner, &id).await.is_empty());
-        }
+    let shared = shared.clone();
+    let writer = root.join("writer");
+    move || {
+        Box::pin(async move {
+            if codex {
+                let owner = active_owner(&shared, channel).await;
+                let fixture = receipt_fixture(&owner, &joins[0], &path).await;
+                let mut capture = SupplyCapture::new(&fixture, &writer, true);
+                native_poll(&mut capture, &shared).await;
+                for id in joins {
+                    assert!(!owned_receipts(&owner, &id).await.is_empty());
+                }
+            }
+        })
     }
 }
 

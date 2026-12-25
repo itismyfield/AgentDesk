@@ -446,6 +446,10 @@ async fn settle(
             return Err("native clear requires Herdr termination permission".into());
         }
         drop(state);
+        #[cfg(test)]
+        if let Ok(Some(receipt)) = super::AFTER_CLEAR_CAPTURE.try_with(std::cell::Cell::take) {
+            receipt.await;
+        }
         let protected = episode.as_ref().map(|ep| &ep.attempt);
         if recover_ended(shared, channel, owner, Some((&lookup, protected)))
             .await?

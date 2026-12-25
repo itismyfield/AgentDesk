@@ -1973,6 +1973,68 @@ use crate::services::turn_orchestrator::queued_head::v2::Fault;
 use crate::services::discord::runtime_bootstrap::test_fixture::StoredRuntime;
 use crate::services::discord::turn_finalizer::active_supply;
 
+#[test]
+fn codex_clear_finishes_when_the_second_input_joins_during_capture_pg() {
+    use crate::services::discord::commands::control::native::{AFTER_CLEAR_CAPTURE, clear_ports};
+    use crate::services::discord::dl_turn_finalizer_unix_test_host::native_input_tests::native_receipt_tests::prepare_steered_group;
+    use crate::services::discord::shared_state::ChannelOwners;
+    use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
+
+    let name =
+        "restart_channel_tests::codex_clear_finishes_when_the_second_input_joins_during_capture_pg";
+    let Some((rig, runtime)) = rig_child(name) else {
+        return;
+    };
+    let guard = crate::config::TestRuntimeRootGuard::new();
+    let root = guard.path().canonicalize().unwrap();
+    runtime.block_on(async {
+        let provider = ProviderKind::Codex;
+        let state = herdr::HostedState::Bound;
+        let node = Node::bind_booted(&rig, Some(state), None, &provider, 1).await;
+        install_owner(&node).await;
+        let shared = &node.shared;
+        let http = Arc::new(serenity::Http::new(""));
+        shared
+            .turn_view_reconciler
+            .record_test_reactions(http.clone());
+        let authority =
+            adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+        let namespace = format!("codex/{}", shared.token_hash);
+        let active = ActivationRoot::activate(&authority, &root, &namespace, || Ok(())).unwrap();
+        let owners = ChannelOwners::new(active)
+            .unwrap()
+            .with_clear_ports(clear_ports());
+        assert!(shared.restart.native_channel_owners.set(owners).is_ok());
+        let record = rig.record_as((&shared.token_hash, &node.key), state, "codex");
+        let at = record.location.unwrap();
+        let target = json!({"host":at.host, "root":at.socket_addr, "owner":record.owner.logical_key,
+            "execution_nonce":record.execution_nonce});
+        let receipt = prepare_steered_group(shared, &root, CHANNEL, target, "", &["second"]).await;
+        let clear = clear_channel_session_state(&http, shared, &provider, channel(), "/clear");
+        let report = AFTER_CLEAR_CAPTURE
+            .scope(std::cell::Cell::new(Some(receipt())), clear)
+            .await
+            .unwrap();
+        assert!(
+            shared
+                .turn_view_reconciler
+                .ops()
+                .iter()
+                .any(|op| op.target.message_id.get() == CHANNEL + 2 && op.emoji == '➕' && op.add)
+        );
+        assert!(report.confirmed(), "{report:?}");
+        assert_eq!(report.discarded_count(), Some(0));
+        assert_eq!(
+            rig.writes(),
+            [(herdr::SINGLE_PANE_TERMINATION.to_owned(), at.pane_id)]
+        );
+        assert!(items(&node).await.is_empty());
+        assert!(retained(&node).await.is_empty());
+        assert!(!writer_check(&node).await);
+        node.finish().await;
+    });
+}
+
 async fn steer_inputs(
     node: &Node,
     root: &std::path::Path,
