@@ -396,6 +396,20 @@ fn herdr_launch_attach_logs_before_it_publishes_and_binds_only_on_its_own_source
         drop(reader);
     }
     {
+        let herdr = &mut Herdr::new("foreign-first");
+        let session = uuid();
+        let nonce = herdr.launch(&session);
+        std::fs::write(
+            herdr.ingress.path(&session),
+            format!("{}\n", json!({"type": "mode", "sessionId": uuid()})),
+        )
+        .unwrap();
+        let reader = herdr.pane(&nonce, |_| {});
+        let attached = herdr.launched(&nonce, &session, &reader);
+        assert_eq!(herdr.saved_session(), None, "{attached:?}");
+        assert_eq!(herdr.row().0, Some(HostedState::Pending));
+    }
+    {
         // Cold start: the transcript is not written yet, so the log holds a Pending and the row stays
         // Pending even though Herdr reports the launched session.
         let herdr = &mut Herdr::new("cold");
