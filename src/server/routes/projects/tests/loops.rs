@@ -1241,6 +1241,7 @@ async fn video_and_voice_join_only_after_both_pass_and_repair_only_voice_pg() {
 async fn deployment_receipt_starts_the_headless_verifier_without_a_coordinator_pg() {
     let mut world = World::with(|source| {
         source["workspaces"]["lab"]["tools"]["deploy_receipt"] = json!({"argv": ["worker.py"]});
+        source["projects"]["judge_eval"] = json!({"min_samples": 5});
     })
     .await;
     let commit = "a".repeat(40);
@@ -1263,7 +1264,26 @@ async fn deployment_receipt_starts_the_headless_verifier_without_a_coordinator_p
             {"id": "verify", "name": "Verify", "judges": "deploy", "needs": ["merge"], "run": {"agent": "verifier", "brief": "check deployment"}, "criteria": "acceptance"}
         ]);
     }).await;
+    let sample = json!({
+        "item": {"title": "undeployed", "acceptance": [{"id": "done", "text": "deployed"}]},
+        "reports": {
+            "make": {"status": "ok", "outputs": {"doc": {"text": "draft"}}},
+            "merge": {"status": "ok", "outputs": {"main_commit": commit}},
+            "deploy": {"status": "ok", "outputs": {"rollout": {"commit": "b".repeat(40)}}}},
+        "expected": "fail"});
+    let evals = "/projects/release/evals";
+    let asked = json!({"stage": "verify", "candidate": headless(), "samples": vec![sample; 5]});
+    let asked = world.site.done("POST", evals, asked).await;
+    let batch = &asked["batch"].as_str().unwrap()[..8];
+    for index in 0..5 {
+        world.answers(
+            &format!("lane-eval-{batch}-{index}"),
+            &json!({"status": "ok", "criteria": [{"id": "done", "pass": false, "reason": "another commit is deployed"}]}),
+        );
+    }
     let server = world.serve(SOON);
+    let agreed = |evals: &Value| evals[0]["payload"]["agreement"] == 1.0;
+    world.until(evals, "evals", agreed).await;
     world.add("release", "release", "release").await;
     let make = world.turn().await;
     world.write(&make).await;
