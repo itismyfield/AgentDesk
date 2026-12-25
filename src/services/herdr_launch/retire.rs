@@ -1,12 +1,10 @@
-//! An exact pane read and nonce CAS shared by explicit retire and Missing recovery.
 use sqlx::PgPool;
 
 use crate::db::dispatched_sessions::hosted_execution::{
-    HostedCasOutcome, HostedExecution, HostedObservation, HostedOwner, HostedRecord, HostedState,
-    retire_pg,
+    HostedCasOutcome, HostedExecution, HostedObservation, HostedOwner, HostedState, retire_pg,
 };
 use crate::services::claude::herdr_turn::{HoldRelease, release_hold};
-use crate::services::session_host::{PaneProvider, PaneReading, herdr_endpoints};
+use crate::services::session_host::{PaneProvider, PaneReading};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
@@ -32,52 +30,9 @@ pub struct Retired {
     pub hold: HoldRelease,
 }
 
-/// One read of the registered exact endpoint and whether it proves the execution ended.
 pub struct Proof {
     pub reading: PaneReading,
     pub ended: bool,
-}
-
-/// Reads only the registered exact endpoint; nothing is written.
-pub async fn prove(row: &HostedObservation) -> Result<Proof, RetireRefusal> {
-    let HostedRecord::Known(record) = &row.record else {
-        return Err(RetireRefusal::NoRow("unreadable record"));
-    };
-    let view = herdr_endpoints()
-        .view(record)
-        .ok_or(match record.location {
-            None => RetireRefusal::Unproven("no recorded pane"),
-            Some(_) => RetireRefusal::NoLocalEndpoint,
-        })?;
-    let proof_record = record.clone();
-    let (reading, ended) = tokio::task::spawn_blocking(move || {
-        let reading = view.read_execution();
-        let ended = view.ended(&proof_record, &reading);
-        (reading, ended)
-    })
-    .await
-    .unwrap_or_else(|error| (PaneReading::Unreadable(error.to_string()), false));
-    Ok(Proof { reading, ended })
-}
-
-/// Reads only the registered exact endpoint, then retires only that observed row and nonce.
-pub async fn observed(
-    pool: &PgPool,
-    row: &HostedObservation,
-    scope: Scope,
-) -> Result<Retired, RetireRefusal> {
-    let HostedRecord::Known(record) = &row.record else {
-        return Err(RetireRefusal::NoRow("unreadable record"));
-    };
-    let Proof { reading, ended } = prove(row).await?;
-    if scope == Scope::Missing && !matches!(reading, PaneReading::Missing) {
-        return Err(RetireRefusal::Unproven("pane is not confirmed missing"));
-    }
-    let retired = on_reading(pool, row, record, &reading, ended).await?;
-    if scope == Scope::Missing {
-        note_missing(record);
-    }
-    Ok(retired)
 }
 
 /// Keeps a Missing retirement for the next front's judgement; a manual retire never records one.

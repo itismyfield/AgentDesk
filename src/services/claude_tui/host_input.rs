@@ -9,7 +9,7 @@ use super::input::{
 };
 #[cfg(any(test, feature = "test-support"))]
 use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
-use crate::services::provider::{CancelToken, cancel_requested};
+use crate::services::provider::{CancelToken, ProviderKind, cancel_requested};
 #[cfg(any(test, feature = "test-support"))]
 use crate::services::session_host::herdr_endpoints;
 use crate::services::session_host::{
@@ -28,6 +28,15 @@ pub enum InputRefusal {
     Conflict,
     IdentityMismatch,
     Herdr(HerdrGateRefusal),
+}
+
+pub trait HostedPane: Send + Sync {
+    fn host(&self) -> &'static str;
+    fn alive(&self) -> bool;
+    fn present(&self) -> bool;
+    fn paste(&self, provider: &ProviderKind, frame: &str) -> InputRun;
+    fn empty_composer(&self) -> InputRun;
+    fn after_busy(&self, _session: &str) {}
 }
 
 pub trait MutationGate {
@@ -285,7 +294,7 @@ impl Plan<'_> {
 pub(crate) const PROMPT_INPUT_BEFORE_ENTER_SETTLE: std::time::Duration =
     std::time::Duration::from_millis(200);
 
-const EMPTY_COMPOSER_KEYS: usize = 64;
+pub(crate) const EMPTY_COMPOSER_KEYS: usize = 64;
 const ENTER_READMITS: usize = 3;
 const ENTER_READMIT_GAP: std::time::Duration = std::time::Duration::from_millis(250);
 const ENTER_READMIT_BUDGET: std::time::Duration = std::time::Duration::from_secs(1);
@@ -509,9 +518,37 @@ pub fn run_herdr(
     run_plan(&plan_target, target, actions, cancel_token)
 }
 
-#[cfg(unix)]
-pub(crate) fn empty_composer(target: &HerdrTarget) -> InputRun {
-    run_herdr(target, &[TuiInputAction::EmptyComposer], None)
+pub(crate) fn past_completion(text: &str) -> std::borrow::Cow<'_, str> {
+    let last = text.split_whitespace().next_back();
+    if last.is_some_and(|word| word.starts_with(['@', '$'])) {
+        format!("{text} ").into()
+    } else {
+        text.into()
+    }
+}
+
+pub(crate) fn run_codex_herdr(
+    target: &HerdrTarget,
+    actions: &[TuiInputAction],
+    cancel_token: Option<&CancelToken>,
+) -> PlanRun {
+    let mut actions = actions.to_vec();
+    if let [
+        ..,
+        TuiInputAction::Literal(text) | TuiInputAction::PasteBuffer(text),
+        TuiInputAction::Enter,
+    ] = actions.as_mut_slice()
+    {
+        *text = past_completion(text).into_owned();
+    }
+    writer(
+        target.pane_id(),
+        target,
+        AuthorizedHostTarget::herdr(target),
+        cancel_token,
+        Protocol::Codex,
+    )
+    .run(&actions, |_, _, _| Ok(()))
 }
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
@@ -566,7 +603,7 @@ mod spy {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::session_host::{HostError, HostMutation, SubmitOutcome};
+    use crate::services::session_host::{HostError, HostMutation, herdr_written};
 
     /// Only a refusal or an unsent transport error proves a failed first Herdr write left nothing.
     #[test]
@@ -574,7 +611,7 @@ mod tests {
         use crate::services::session_host::HostRefusal;
         let run = |result| InputRun::Indeterminate {
             confirmed: 0,
-            cause: StopCause::Send(SubmitOutcome::herdr_written(result).unwrap_err()),
+            cause: StopCause::Send(herdr_written(result).unwrap_err()),
         };
         assert!(run(Ok(HostMutation::Refused(HostRefusal::TargetMissing))).unsent());
         assert!(run(Err(HostError::Transport("socket".into()))).unsent());

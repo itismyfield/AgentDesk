@@ -42,7 +42,8 @@ fn herdr_cold_start_preserves_no_key_proof_through_owned_launch_and_settlement()
     let entered = runtime.enter();
     let provider = ProviderKind::Claude;
     let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
-    let host = TurnHost::Herdr(Box::new(HerdrTurnPlan {
+    let host = TurnHost::Hosted(Box::new(HerdrTurnPlan {
+        host: crate::services::session_host::HostKind::Herdr,
         endpoint: HerdrLaunchEndpoint {
             execution_node: "fixture".into(),
             config_key: "fixture".into(),
