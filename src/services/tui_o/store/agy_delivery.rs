@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{ChannelStore, StoreError, damage, durable};
 use crate::domain::file_sync::fsync_parent_dir;
+use crate::domain::token_usage::TurnTokenUsage;
 use crate::services::cluster::intake_router_hook::owner_record::output::Origin;
 use crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE;
 use uuid::Uuid;
@@ -83,7 +84,7 @@ pub(crate) struct Recorded {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub footer: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub usage: Option<crate::domain::token_usage::TurnTokenUsage>,
+    pub usage: Option<TurnTokenUsage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -145,6 +146,7 @@ pub struct TranscriptSource {
     pub user_text: String,
     pub started_at: String,
     pub channel_context: bool,
+    pub prompt_context: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub default_usage_profile: bool,
 }
@@ -895,9 +897,15 @@ impl TurnLease {
         pool: &sqlx::PgPool,
         token_hash: &str,
         execution: Option<uuid::Uuid>,
+        usage: Option<TurnTokenUsage>,
     ) -> Result<(), String> {
+        let tokens = usage
+            .and_then(TurnTokenUsage::context_tokens)
+            .and_then(|tokens| i64::try_from(tokens).ok());
         sqlx::query(
-                        "UPDATE sessions SET status='idle', active_turn_nonce=NULL, last_heartbeat=NOW()
+                        "UPDATE sessions SET status='idle', active_turn_nonce=NULL, last_heartbeat=NOW(),
+                                tokens=CASE WHEN $5::bigint IS NOT NULL AND hosted_execution->>'execution_nonce'=$4 THEN $5 ELSE tokens END,
+                                tokens_updated_at=CASE WHEN $5::bigint IS NOT NULL AND hosted_execution->>'execution_nonce'=$4 THEN NOW() ELSE tokens_updated_at END
                          WHERE provider IN ('antigravity','claude','codex') AND identity_kind='discord_channel'
                            AND channel_id=$1 AND discord_token_hash=$2
                            AND ((active_turn_nonce=$3 AND hosted_execution->>'execution_nonce'=$4)
@@ -909,6 +917,7 @@ impl TurnLease {
                     .bind(token_hash)
                     .bind(self.key.nonce.to_string())
                     .bind(execution.map(|execution| execution.simple().to_string()))
+                    .bind(tokens)
                     .execute(pool)
                     .await
                     .map_err(|error| error.to_string())?;
