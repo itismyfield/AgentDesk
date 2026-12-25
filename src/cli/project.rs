@@ -82,7 +82,7 @@ enum ItemCommand {
         reason: Option<String>,
         #[arg(long, requires = "reason", help = "1 to 300 characters")]
         text: Option<String>,
-        #[arg(long, requires = "reason")]
+        #[arg(long, requires = "reason", value_parser = str::parse::<Value>)]
         #[arg(
             help = "JSON: {kind: after, at}, {kind: item_released, uid}, {kind: deployment, run_id} or {kind: decision, request_id, option}; without it the operator is asked instead"
         )]
