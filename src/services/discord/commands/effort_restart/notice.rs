@@ -1,4 +1,3 @@
-//! The one notice a turn cut by an effort restart is owed, staged in the outbox under that turn.
 use crate::services::message_outbox::{
     OutboxMessage, enqueue_outbox_pg_returning_id_with_persistent_dedupe,
 };
@@ -6,7 +5,6 @@ use sha2::{Digest, Sha256};
 
 const TEXT: &str = "⚠️ effort 변경을 적용하려고 진행 중이던 작업을 중단했습니다. 같은 세션을 다시 시작한 뒤 자동으로 이어갑니다.";
 
-/// Stages the notice keyed by the cut episode, so a repeat for that episode stages nothing more.
 pub(super) async fn interrupted(
     pool: &sqlx::PgPool,
     provider: &str,

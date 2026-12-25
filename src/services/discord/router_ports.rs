@@ -1,6 +1,3 @@
-//! Router entry points the Discord runtime reaches through `SharedData`; the bootstrap installs
-//! the router's own functions so this side never names the router module.
-
 #[cfg(unix)]
 use std::collections::HashSet;
 use std::future::Future;
@@ -28,10 +25,8 @@ use crate::services::turn_orchestrator::{DispatchLease, Intervention};
 
 use super::super::{Error, SharedData};
 
-/// The hosted-TUI promote gate's future, borrowed from its arguments.
 pub type PromoteBlockedFuture<'a> = Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
 
-/// A router future borrowed from its arguments.
 pub type PortFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 #[cfg(unix)]
@@ -60,7 +55,6 @@ type AttachRestartedHerdrSource = for<'a> fn(
 type QueuedParentWatch =
     fn(&Arc<SharedData>, &Arc<serenity::Http>, ProviderKind, (ChannelId, serenity::MessageId));
 
-/// One dequeued intervention's queued admission request, as the router's admission takes it.
 pub struct QueuedAdmission<'a> {
     pub provider: ProviderKind,
     pub channel_id: ChannelId,
@@ -72,11 +66,8 @@ pub struct QueuedAdmission<'a> {
     pub dispatch_lease: Option<Arc<DispatchLease>>,
 }
 
-/// How a queued admission ended; only an admitted intake runs the caller's step and finishes.
 pub enum QueuedRun {
-    /// Deferred, refused a non-portable attachment, or consumed into a held request.
     NotAdmitted,
-    /// Admission could not restore the dequeued head.
     RejectedRestore,
     Finished(Result<IntakeExecution, Error>),
 }
@@ -85,22 +76,17 @@ pub enum QueuedRun {
 pub struct RouterPorts {
     #[cfg(unix)]
     pub agy_compact: AgyCompact,
-    /// Wakes the channel's owner drive.
     #[cfg(unix)]
     pub owner_wake: fn(&Arc<SharedData>, ChannelId),
-    /// Whether the hosted TUI must defer a queued turn's promotion.
     pub promote_readiness_blocked:
         for<'a> fn(&'a Arc<SharedData>, &'a ProviderKind, ChannelId) -> PromoteBlockedFuture<'a>,
-    /// Admits a queued intervention; when admitted, awaits `after_admission` and then finishes it.
     pub admit_and_finish_queued: for<'a> fn(
         &'a IntakeDeps<'a>,
         QueuedAdmission<'a>,
         PortFuture<'a, ()>,
     ) -> PortFuture<'a, QueuedRun>,
     pub watch_queued_parent: QueuedParentWatch,
-    /// The intervention an intake request becomes when the input owner admits it.
     pub owned_original: fn(&IntakeRequest, bool, PendingUploads, bool) -> Intervention,
-    /// Proves the logged source before reconnecting an existing Herdr execution.
     #[cfg(unix)]
     pub attach_restarted_herdr_source: AttachRestartedHerdrSource,
     #[cfg(unix)]
@@ -111,7 +97,6 @@ pub struct RouterPorts {
     pub resolve_rehydrated_claude_channel: fn(&str) -> Option<u64>,
     #[cfg(unix)]
     pub claude_tui_launch_context: fn(&str) -> Option<(PathBuf, std::time::SystemTime)>,
-    /// The session key a kept start's headless turn runs under.
     #[cfg(unix)]
     pub owner_start_session_key: for<'a> fn(
         &'a Arc<SharedData>,

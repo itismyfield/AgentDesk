@@ -1,4 +1,3 @@
-//! Scope of read-only Unbound observations.
 use super::*;
 
 pub(super) fn checked_child_parent(

@@ -1,6 +1,3 @@
-//! Sweep-level settled-frontier barrier tests over a fetch fixture that honours
-//! the Discord cursor contract, so a retry cursor is proven by what it rereads.
-
 use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 
@@ -22,11 +19,8 @@ mod scanner_progress_tests;
 
 #[derive(Clone, Copy)]
 enum Hook {
-    /// Another producer queues the id between the scan snapshot and the enqueue.
     PreQueue,
     Defer,
-    /// #6035: the given primary's merged head absorbs the id and claims its
-    /// turn between the scan snapshot and the enqueue.
     AbsorbInto(MessageId),
     AbsorbAndEnd(MessageId),
 }
@@ -50,7 +44,6 @@ struct StrictApi {
     before_fetch: Mutex<Option<(ChannelId, futures::future::BoxFuture<'static, ()>)>>,
     bindings: Mutex<Vec<ChannelId>>,
     shared: Arc<SharedData>,
-    /// Channel history as `(message, first fetch call index that can see it)`.
     channels: HashMap<ChannelId, Vec<(serenity::Message, usize)>>,
     hooks: Mutex<HashMap<u64, VecDeque<Hook>>>,
     fetches: Mutex<Vec<FetchRecord>>,
@@ -287,8 +280,6 @@ impl Fixture {
         self.shared = Self::fresh_shared(self.provider.clone()).await;
     }
 
-    /// Seeds the same checkpoint on disk and in memory, so both surfaces are
-    /// asserted by exact value rather than by absence.
     fn seed_checkpoint(&self, channel_id: ChannelId, checkpoint: MessageId) {
         write_checkpoint(
             self.root.path(),
@@ -354,7 +345,6 @@ fn own_reply(channel_id: ChannelId, message_id: MessageId) -> serenity::Message 
     discord_message(channel_id, message_id, CURRENT_BOT_ID, true, "bot reply")
 }
 
-/// A bot outside `allowed_bot_ids`: a terminal `NotAllowed` classification.
 fn foreign_bot(channel_id: ChannelId, message_id: MessageId) -> serenity::Message {
     discord_message(channel_id, message_id, INFO_BOT_ID, true, "status noise")
 }
@@ -375,8 +365,6 @@ fn assert_phase1_read(api: &StrictApi, request: CatchUpFetchRequest, ids: &[Mess
     }
 }
 
-/// T1 + T8: a queue-only message moves neither checkpoint surface, and the
-/// retry left behind keeps the consumed state's origin and budgets.
 #[tokio::test(flavor = "current_thread")]
 async fn t1_t8_queue_only_message_holds_both_surfaces_and_keeps_retry_origin() {
     let fx = Fixture::new().await;
@@ -416,8 +404,6 @@ async fn t1_t8_queue_only_message_holds_both_surfaces_and_keeps_retry_origin() {
     );
 }
 
-/// T2 + T12: later terminal and recoverable messages are still classified and
-/// recovered, but neither carries the checkpoint past M.
 #[tokio::test(flavor = "current_thread")]
 async fn t2_later_terminal_and_accepted_messages_do_not_leap_m() {
     let fx = Fixture::new().await;
@@ -455,8 +441,6 @@ fn accepted(api: &StrictApi) -> Vec<u64> {
     log.filter(|(_, ok, _)| *ok).map(|(id, ..)| id).collect()
 }
 
-/// T9: `/clear` discards queued M, so the next sweep neither recovers M nor
-/// keeps the barrier retry.
 #[tokio::test(flavor = "current_thread")]
 async fn t9_m_discarded_by_clear_is_not_recovered() {
     let channel_id = ChannelId::new(4_603_522);
@@ -482,8 +466,6 @@ async fn t9_m_discarded_by_clear_is_not_recovered() {
     assert_eq!(fx.pending(channel_id), None, "no residual barrier");
 }
 
-/// A `/clear` whose writes fail twice still discarded queued M with the released
-/// turn, so it drops the retry and lifts the checkpoint past both: no sweep reruns them.
 #[tokio::test(flavor = "current_thread")]
 async fn t9c_clear_that_fails_to_persist_drops_the_retry_and_advances_the_checkpoint() {
     let fx = Fixture::new().await;
@@ -496,7 +478,6 @@ async fn t9c_clear_that_fails_to_persist_drops_the_retry_and_advances_the_checkp
     assert!(discord::mailbox_try_start_turn(&fx.shared, channel_id, token, owner, active).await);
     let retry = new_retry_state(checkpoint.get());
     fx.shared.catch_up_retry_pending.insert(channel_id, retry);
-    // A directory in the queue file's place fails both the removal and the publish, twice.
     let queue_file = crate::services::discord::runtime_store::discord_pending_queue_root()
         .expect("queue root")
         .join(fx.provider.as_str())
@@ -1137,7 +1118,6 @@ pub(super) mod exhausted_recovery_tests {
         let hold = fx.pending(channel_id).unwrap();
         clock.advance(24 * 60 * 60 - 480);
         let c = clock.message_id(3, 30);
-        // The next page exposes only fresh C, so the expired arm must not authorize it.
         let fresh = unresolved_dispatch_api(&fx.shared, channel_id, a, c, phase2);
         periodic_sweep(&fresh, &fx.shared, &fx.provider, &clock).await;
         assert!(
@@ -1166,7 +1146,6 @@ pub(super) mod exhausted_recovery_tests {
         db.drop().await;
     }
 
-    // A failed held-gap read cannot let a later recent page prove progress over B.
     async fn assert_failed_phase1_keeps_hold_without_phase2(binding_unknown: bool) {
         let fx = Fixture::new().await;
         let clock = RecoveryClock::new();

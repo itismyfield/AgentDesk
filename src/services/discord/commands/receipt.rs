@@ -2,19 +2,15 @@ use super::super::formatting::send_long_message_reply_ctx;
 use super::super::{Context, Error, check_auth};
 use crate::receipt;
 
-/// `/usage` window; Discord only accepts the listed choices.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, poise::ChoiceParameter)]
 enum UsagePeriod {
-    /// Current provider rate-limit window (falls back to the last 7 days).
     #[default]
     #[name = "ratelimit"]
     Ratelimit,
-    /// Last 30 days.
     #[name = "month"]
     Month,
 }
 
-/// /usage — Show a text summary of token/rate-limit usage
 #[poise::command(slash_command, rename = "usage")]
 pub(in crate::services::discord) async fn cmd_usage(
     ctx: Context<'_>,

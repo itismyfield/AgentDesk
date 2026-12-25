@@ -1,6 +1,3 @@
-//! The registry's side of the KE health ports: each call runs the health function KE called
-//! before, with the same arguments.
-
 use std::sync::Arc;
 
 use futures::future::BoxFuture;

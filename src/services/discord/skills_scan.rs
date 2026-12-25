@@ -4,7 +4,6 @@ use crate::services::provider::ProviderKind;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Scan for provider-specific skills available to this bot.
 pub fn scan_skills(provider: &ProviderKind, project_path: Option<&str>) -> Vec<(String, String)> {
     scan_project_skills(provider, project_path)
 }

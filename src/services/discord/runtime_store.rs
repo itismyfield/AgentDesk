@@ -23,7 +23,6 @@ pub use durable_publish::{
 #[cfg(any(test, feature = "test-support"))]
 pub use durable_publish::{critical_atomic_write, flush_probe as durable_probe};
 
-/// Enumerate channel-named files with each store's existing channel loader.
 pub fn collect_pending_channels<T>(
     dir: &Path,
     mut load_channel: impl FnMut(u64) -> Vec<T>,
@@ -111,9 +110,6 @@ pub fn discord_restart_reports_root() -> Option<PathBuf> {
     runtime_root().map(|root| root.join("discord_restart_reports"))
 }
 
-/// #4049 S4-a1: durable turn-view reaction state. The reconciler stores the
-/// bot token hash that added a lifecycle reaction so cold terminal/clear
-/// notifications after restart remove with the same Discord @me identity.
 pub fn discord_turn_view_reconciler_root() -> Option<PathBuf> {
     runtime_root().map(|root| root.join("discord_turn_view_reconciler"))
 }
@@ -126,13 +122,10 @@ pub fn discord_status_panel_orphans_root() -> Option<PathBuf> {
     runtime_root().map(|root| root.join("discord_status_panel_orphans"))
 }
 
-/// #4888: durable per-input busy-notice binding and aggregate retry budget.
 pub fn discord_busy_followup_retries_root() -> Option<PathBuf> {
     runtime_root().map(|root| root.join("discord_busy_followup_retries"))
 }
 
-/// Retired durable handoff directory. Kept only so startup can remove
-/// legacy JSON records from builds that had a reader but no live writer.
 pub fn legacy_discord_handoff_root() -> Option<PathBuf> {
     runtime_root().map(|root| root.join("discord_handoff"))
 }
@@ -141,52 +134,32 @@ pub fn shared_agent_knowledge_path() -> Option<PathBuf> {
     agentdesk_root().map(|root| crate::runtime_layout::shared_agent_knowledge_path(&root))
 }
 
-/// Path to the generation counter file.
 pub fn generation_path() -> Option<PathBuf> {
     agentdesk_root().map(|root| root.join("runtime").join("generation"))
 }
 
-// <epoch-provenance-surface>
-
 enum_labels!(
-    /// How this process's generation was selected; variants describe observed calls.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum GenerationAllocationRoute {
-        /// `read_generation_counter` returned `Parsed` or `Absent`, `atomic_write`
-        /// returned `Ok`, `next != current`, and `fsync_parent_dir` returned `Ok`
-        /// after flushing the parent directory.
         AdvancedWithSyncedRename => "advanced_with_synced_rename",
-        /// As `AdvancedWithSyncedRename`, but `fsync_parent_dir` returned `Ok`
-        /// without flushing (`PARENT_DIR_FSYNC_FLUSHES` is false).
         AdvancedWithUnflushedRename => "advanced_with_unflushed_rename",
-        /// `atomic_write` returned `Ok`, but `fsync_parent_dir` returned `Err`.
         ParentSyncFailed => "parent_sync_failed",
-        /// `atomic_write` and `fsync_parent_dir` returned `Ok`, but
-        /// `read_generation_counter` returned `Failed`.
         CounterReadFailed => "counter_read_failed",
-        /// `atomic_write` returned `Ok`, but `next == current`; parent sync skipped.
         Saturated => "saturated",
-        /// `atomic_write` returned `Err`.
         WriteFailed => "write_failed",
-        /// `lock_generation_path` returned `Err`; an unsynchronized
-        /// `read_generation_counter` followed and no write was attempted.
         LockFailed => "lock_failed",
-        /// No generation path was available; no filesystem call was attempted.
         PathUnavailable => "path_unavailable",
-        /// No transaction is bound, or a test pin supplied no provenance.
         Unwitnessed => "unwitnessed",
     }
     fn as_str(self) -> &'static str
 );
 
-/// Generation and allocation route are published as one value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProcessGenerationAllocation {
     pub generation: u64,
     route: GenerationAllocationRoute,
 }
 
-/// Counter reads retain establishment and bounded failure detail.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CounterReadFailure {
     Io(std::io::ErrorKind),
@@ -261,7 +234,6 @@ mod test_generation_publication {
         BINDING.get()
     }
 
-    /// The route a successful advance takes on this platform.
     pub const ADVANCED: GenerationAllocationRoute = if PARENT_DIR_FSYNC_FLUSHES {
         GenerationAllocationRoute::AdvancedWithSyncedRename
     } else {
@@ -297,14 +269,10 @@ pub use test_generation_publication::{
     allocate_and_publish as allocate_and_publish_process_generation_for_tests,
 };
 
-// </epoch-provenance-surface>
-
-/// Load the current generation counter (returns 0 if missing or unreadable).
 pub fn load_generation() -> u64 {
     generation_path().map_or(0, |path| read_generation_counter(&path).value())
 }
 
-/// Production publishes generation and route in one lock-free read cell.
 #[cfg(not(any(test, feature = "test-support")))]
 static PROCESS_GENERATION: std::sync::OnceLock<ProcessGenerationAllocation> =
     std::sync::OnceLock::new();
@@ -419,12 +387,9 @@ struct GenerationIo<L, R, W, F> {
     read: R,
     write: W,
     fsync: F,
-    /// Whether an `Ok` from `fsync` flushed the parent; injected so both
-    /// advanced routes run on every host.
     flushes: bool,
 }
 
-/// Allocate once, publishing generation and route together.
 pub fn allocate_process_generation() -> u64 {
     allocate_process_generation_binding().generation
 }
@@ -632,8 +597,6 @@ where
     }
 }
 
-/// Return the process generation; before boot allocation, use the on-disk
-/// counter for constructor-only compatibility.
 pub fn process_generation() -> u64 {
     #[cfg(not(any(test, feature = "test-support")))]
     {
@@ -671,8 +634,6 @@ fn unwitnessed_generation(generation: u64) -> ProcessGenerationAllocation {
     }
 }
 
-/// Preview the epoch that the replacement process will allocate without
-/// mutating the on-disk counter while the old process is still quiescing.
 pub fn next_process_generation() -> u64 {
     load_generation().saturating_add(1)
 }
@@ -697,7 +658,6 @@ fn read_last_message_id(path: &Path) -> Option<u64> {
         .and_then(|contents| contents.trim().parse::<u64>().ok())
 }
 
-/// Save the last processed message ID for a channel.
 pub fn save_last_message_id(provider: &str, channel_id: u64, message_id: u64) {
     let Some(root) = last_message_root() else {
         return;
@@ -733,7 +693,6 @@ pub fn save_last_message_id(provider: &str, channel_id: u64, message_id: u64) {
 #[path = "runtime_store_checkpoint_lock_tests.rs"]
 mod checkpoint_lock_tests;
 
-/// Save all last_message_ids from a map (used during SIGTERM).
 pub fn save_all_last_message_ids(provider: &str, ids: &std::collections::HashMap<u64, u64>) {
     if ids.is_empty() {
         return;
@@ -746,7 +705,6 @@ pub fn save_all_last_message_ids(provider: &str, ids: &std::collections::HashMap
     }
 }
 
-/// `errno` value for ENOSPC on both Linux and macOS.
 const ENOSPC: i32 = 28;
 
 fn classify_io_error(prefix: &str, error: std::io::Error) -> String {
@@ -772,14 +730,12 @@ pub fn atomic_write(path: &Path, data: &str) -> Result<(), String> {
 #[cfg(any(test, feature = "test-support"))]
 pub use crate::domain::atomic_write::rename_fault;
 
-/// (device, inode) of a directory, so a replaced directory is told from the one it replaced.
 #[cfg(unix)]
 fn dir_identity(meta: &fs::Metadata) -> (u64, u64) {
     use std::os::unix::fs::MetadataExt;
     (meta.dev(), meta.ino())
 }
 
-/// Never consulted without a directory flush, which this platform lacks.
 #[cfg(not(unix))]
 fn dir_identity(_meta: &fs::Metadata) -> (u64, u64) {
     (0, 0)
@@ -793,7 +749,6 @@ pub struct AtomicWriteContext<'a> {
     pub(crate) channel_id: Option<u64>,
     pub(crate) session_key: Option<&'a str>,
     pub(crate) turn_id: Option<&'a str>,
-    /// Trusted root of a durable publication; `None` means the runtime root.
     pub(crate) durable_root: Option<&'a Path>,
 }
 
@@ -1007,8 +962,6 @@ mod generation_allocation_tests {
         );
     }
 
-    /// Both advanced routes run on every host: only the injected flush
-    /// capability decides between them, and it never outranks a sync or read failure.
     #[test]
     fn injected_flush_capability_selects_the_advanced_route() {
         let root = tempfile::tempdir().unwrap();
@@ -1309,10 +1262,6 @@ mod runtime_root_tests {
 mod parent_dir_fsync_tests {
     use super::*;
 
-    /// #5254 D10 [measured P8/P10]: the directory fsync succeeds on a real
-    /// published file. The open mode is contract, not accident — opening a
-    /// directory for writing fails with `EISDIR`, so a "make it writable"
-    /// refactor of this helper turns a durability call into a permanent error.
     #[test]
     fn published_file_parent_dir_is_fsyncable() {
         let root = tempfile::tempdir().expect("runtime root");
@@ -1322,9 +1271,6 @@ mod parent_dir_fsync_tests {
         fsync_parent_dir(&published).expect("directory entry fsync");
     }
 
-    /// The caller gates the derived index on this result, which is only safe if
-    /// failure is reported rather than raised: this must be an `Err`, never a
-    /// panic.
     #[cfg(not(windows))]
     #[test]
     fn missing_parent_dir_is_reported_not_panicked() {
@@ -1337,15 +1283,12 @@ mod parent_dir_fsync_tests {
     }
 }
 
-/// Its own `tests` family so the Windows PR lane can run exactly this set.
 #[cfg(test)]
 mod windows_contract {
     #[cfg(windows)]
     mod tests {
         use super::super::*;
 
-        /// Windows `File::open` cannot open a directory, so a directory open
-        /// here would fail every caller; the helper must return `Ok` unflushed.
         #[test]
         fn windows_parent_dir_sync_succeeds_without_flushing() {
             let root = tempfile::tempdir().expect("runtime root");

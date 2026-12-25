@@ -119,7 +119,6 @@ pub(super) async fn collect(
     {
         return Err("canonical row identity changed".into());
     }
-    // Only SQL NULL has Legacy meaning; JSON null and every hosted record stay unresolved.
     if row.hosted_execution.is_some() {
         return Err("canonical row is not legacy local evidence".into());
     }

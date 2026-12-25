@@ -11,7 +11,6 @@ use poise::serenity_prelude::ChannelId;
 use poise::serenity_prelude::{MessageId, UserId};
 use serde_json::json;
 
-/// A booted process has a settled queue generation; a fresh test root has none.
 fn seed_generation() {
     let path = crate::services::discord::runtime_store::generation_path().unwrap();
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -137,7 +136,6 @@ async fn real_enqueue_keeps_pending_raw_and_reuses_the_source_after_restart() {
     assert!(enter().await.enqueued);
     let mut after = snapshot(&handle).await["items"].clone();
     let mut before = state["items"].clone();
-    // Notice claims may advance while every custody field stays unchanged.
     for items in [&mut after, &mut before] {
         items[0]
             .as_object_mut()

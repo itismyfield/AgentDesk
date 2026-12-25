@@ -89,7 +89,6 @@ impl HerdrTurnPorts for ClaimedPorts<'_> {
     }
 }
 
-/// Keeps the registered policy cache on this thread while the provider emits its real hook.
 fn claimed_turn(
     case: &Case,
     text: &str,
@@ -262,7 +261,6 @@ impl Drop for WakeCapture {
     }
 }
 
-/// The live ingress stores Q; its first owner handoff reaches the real idle claim body.
 fn owner_input<T: 'static>(
     fixture: T,
     expired_input: bool,

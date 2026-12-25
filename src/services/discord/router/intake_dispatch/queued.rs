@@ -21,9 +21,7 @@ pub(crate) enum QueuedAdmissionDisposition {
     RejectedNonPortableAttachment,
     RejectedWriterStartup,
     RejectedRestore,
-    /// Every source already started under a held request; that request keeps the original.
     ConsumedToHold,
-    /// A Decision original whose event is closed or never approved it: dropped unrun.
     ClosedDecision,
 }
 
@@ -32,7 +30,6 @@ pub(crate) struct AdmittedQueuedIntake {
     local_permit: Option<LocalAdmissionPermit>,
     restore_owner: Option<QueuedRestoreOwner>,
     agy_input: Option<ClaimedInput>,
-    /// The Decision event this start is journaled under, when the original is one.
     decision: Option<DecisionProvenance>,
 }
 struct QueuedRestoreOwner {
@@ -96,8 +93,6 @@ pub(crate) async fn admit_queued_intake(
     let owner = (request_owner, request_owner_name);
     let flags = (defer_watcher_resume, wait_for_completion);
     super::boot_custody::watch_queued_notices(deps, &provider, channel_id, intervention);
-    // A Decision original runs once, as PG approved it and while its event is open; the journal
-    // is taken here, before any node can start it, and every return to the queue gives it back.
     let pool = deps.shared.pg_pool.as_ref();
     let release = QueueReleaseWatch::observe(deps.shared, &provider, channel_id);
     let retire = |lease: &Option<_>, provider: &ProviderKind| {
@@ -388,8 +383,6 @@ pub(in crate::services::discord) async fn fail_unstartable_front(
     )
 }
 
-/// An owner front's start: the owner keeps its original, so no V1 lease or restore applies and
-/// only a local admission runs it, presenting the owner's claim.
 pub(crate) async fn start_owner_front(
     deps: &super::super::message_handler::IntakeDeps<'_>,
     (provider, channel_id): (ProviderKind, serenity::ChannelId),
@@ -399,7 +392,6 @@ pub(crate) async fn start_owner_front(
 ) -> Result<super::super::IntakeExecution, Failure> {
     let held = |cause, detail| Failure::veto(NoKey::new(cause, detail));
     super::boot_custody::watch_queued_notices(deps, &provider, channel_id, intervention);
-    // start_idle joins each claimed follower's text into this input, so equal text means none.
     if intervention.text == owner.front().1.text
         && turn_completed(deps, channel_id, intervention.message_id).await
     {
@@ -436,8 +428,6 @@ pub(crate) async fn start_owner_front(
     }
 }
 
-/// Whether any node's recorded turn already completed this Discord message; the shared `turns`
-/// receipt is the only cross-node evidence, and a read failure starts the front as before.
 async fn turn_completed(
     deps: &super::super::message_handler::IntakeDeps<'_>,
     channel_id: serenity::ChannelId,
@@ -536,8 +526,6 @@ fn queued_submission(
     }
 }
 
-/// Finishes an admitted queue start. A Decision start then records what it proved: a return to
-/// the queue waits again, a clear fails it, and an error after its journal closes it unknown.
 pub(crate) async fn finish_admitted_queued_intake(
     deps: &super::super::message_handler::IntakeDeps<'_>,
     admitted: AdmittedQueuedIntake,
@@ -585,7 +573,6 @@ async fn finish_admitted(
     match super::QUEUED_START_ORIGINS.scope(origins, start).await {
         Err(error) => match error.downcast::<super::QueuedTransitionBusyHandoff>() {
             Ok(handoff) => {
-                // The handoff already includes the original queue uploads once.
                 owner.original.pending_uploads = handoff.owned_uploads;
                 Ok(owner.restore(handoff.held_channel, deps, release).await)
             }
@@ -611,7 +598,6 @@ fn local_admission_config_after_shared_test_env_lock(
     root: &std::path::Path,
 ) -> crate::config::TestEnvVarGuard {
     crate::config::test_env_lock::assert_shared_test_env_lock_held();
-    // Keep Postgres-less local admission independent of a host's cluster configuration.
     let config = crate::runtime_layout::config_file_path(root);
     std::fs::create_dir_all(config.parent().expect("config dir")).expect("create config dir");
     std::fs::write(&config, "server: {}\ndata: {dir: data}\n").expect("write config");

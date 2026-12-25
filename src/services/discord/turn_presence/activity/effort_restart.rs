@@ -1,5 +1,3 @@
-//! A worker validates physical ends before replay; effect points only watch their version.
-
 use super::{InputFacts, Key, LivePorts, Outcome, Ports, Watch};
 use crate::services::tui_o::store::restart_end::{self, RestartEnd};
 

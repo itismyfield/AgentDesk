@@ -1,4 +1,3 @@
-//! Compatibility fixture for the common owned Claude operation.
 use super::{BusyClaude, Completion, Leaf};
 use crate::services::claude_tui::{
     busy_inject,

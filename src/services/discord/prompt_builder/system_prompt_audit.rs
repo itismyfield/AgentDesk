@@ -1,4 +1,3 @@
-//! Pure rendering for the explicit system-prompt inspection command.
 use regex::{Captures, Regex};
 use std::sync::LazyLock;
 

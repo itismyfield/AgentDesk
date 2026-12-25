@@ -268,7 +268,6 @@ fn node_summary(
     )
 }
 
-/// /node — Pick the cluster node that should run this channel's session
 #[poise::command(slash_command, rename = "node")]
 pub(in crate::services::discord) async fn cmd_node(ctx: Context<'_>) -> Result<(), Error> {
     let user_id = ctx.author().id;

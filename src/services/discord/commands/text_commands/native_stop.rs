@@ -1,4 +1,3 @@
-//! Text stop execution shares native delivery results with slash and mailbox stops.
 use super::*;
 use crate::services::discord::turn_stop::CommandStop;
 use crate::services::session_forwarding::{ForwardCallerContext, forward_remote_cancel_if_needed};

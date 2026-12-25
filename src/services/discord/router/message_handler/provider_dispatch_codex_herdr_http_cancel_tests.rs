@@ -1,18 +1,14 @@
-//! A non-forced cancel through the production router on a live Codex Herdr turn this process
-//! started takes its `/stop`: it completes nothing, and the turn settles on its own abort.
 use super::super::super::*;
 use super::*;
 
 const AUTH: &str = "activation-http-cancel";
 
-/// What the router's non-forced cancel answered, and the session row's status after it.
 struct Cancelled {
     status: axum::http::StatusCode,
     answer: Value,
     row: String,
 }
 
-/// The router's non-forced cancel of the fixture's channel on a runtime serving `shared`.
 fn http_cancel(fx: &Fixture, shared: &Arc<crate::services::discord::SharedData>) -> Cancelled {
     let channel = CHANNEL.to_string();
     fx.rt.block_on(async {
@@ -40,7 +36,6 @@ fn http_cancel(fx: &Fixture, shared: &Arc<crate::services::discord::SharedData>)
     })
 }
 
-/// A cold Codex turn cancelled over HTTP before its own start; its provider then aborts.
 fn cancelled_turn() -> (
     Fixture,
     Cancelled,
@@ -96,8 +91,6 @@ fn cancelled_turn() -> (
     (fx, cancelled, live, result, frames, path)
 }
 
-// The cancel answers a pending stop with no completion; the turn keeps its token and row, takes one
-// Escape and ends on its own Aborted. Only the executor runs: the queued input is the relay e2e's.
 #[test]
 fn a_non_forced_http_cancel_settles_a_live_turn_on_its_own_abort_pg() {
     let (fx, cancelled, live, result, frames, path) = cancelled_turn();

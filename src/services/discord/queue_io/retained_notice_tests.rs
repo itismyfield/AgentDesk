@@ -1,5 +1,3 @@
-//! A batch held because some of its sources were already submitted asks only for its new part; a
-//! proven-unsent original still asks for a plain resend.
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::queue_io::input_owner::notice::drain;
 use crate::services::discord::test_fixtures::discord_http::{MockDiscord, message_json};
@@ -112,7 +110,6 @@ async fn a_batch_over_a_submitted_source_asks_only_for_its_new_part_pg() {
     )));
     assert!(!posted[0].contains("감춰진끝") && !posted[0].contains("quoted"));
 
-    // The same owed entry proven unsent keeps the resend wording.
     let mut known = retained[0].clone();
     known["disposition"] = json!("known_not_sent");
     let until = tokio::time::Instant::now() + std::time::Duration::from_secs(2);

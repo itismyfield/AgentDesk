@@ -1,5 +1,3 @@
-//! Footer-owned persistence for source-identified terminal events (#4295).
-
 use sqlx::PgPool;
 
 use super::{TaskCardScope, cleanup_old_rows_pg, db_id, find_terminal_delivery_pg, stable_nonce};

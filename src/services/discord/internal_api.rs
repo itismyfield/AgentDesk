@@ -52,7 +52,6 @@ pub fn init(api_port: u16, pg_pool: Option<sqlx::PgPool>) {
     }
 }
 
-/// Runs `fut` against a task-local API port without mutating process-global state.
 #[cfg(any(test, feature = "test-support"))]
 pub async fn with_scoped_for_tests<F: std::future::Future>(
     api_port: u16,
@@ -92,7 +91,6 @@ async fn read_response(response: reqwest::Response) -> Result<Value, String> {
     into_result(status, body)
 }
 
-/// Names the caller's intake trace so the loopback handler's DB work counts toward it.
 fn timing_header() -> reqwest::header::HeaderMap {
     let mut headers = reqwest::header::HeaderMap::new();
     if let Some((name, value)) = crate::logging::intake_timing::loopback_header()
@@ -132,7 +130,6 @@ where
     read_response(send(method, path, |request| request.json(body)).await?).await
 }
 
-/// `GET /api/agents/{id}/input-result`; the id is a checked delegation worker id.
 pub async fn get_input_result(agent_id: &str, origin_id: &str) -> Result<Value, String> {
     let path = format!("/api/agents/{agent_id}/input-result");
     request_query(Method::GET, &path, &[("origin_id", origin_id)]).await

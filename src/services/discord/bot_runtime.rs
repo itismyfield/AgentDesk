@@ -1,5 +1,3 @@
-//! Discord runtime intervals, counters, inflight probes and poise user data shared by the bot.
-
 #[cfg(any(test, feature = "test-support"))]
 use super::fs;
 use super::{
@@ -40,12 +38,6 @@ pub fn persist_last_message_checkpoints(shared: &SharedData, provider: &Provider
     runtime_store::save_all_last_message_ids(provider.as_str(), &ids);
 }
 
-/// Consume a legacy deferred-restart signal.
-///
-/// #2713 changed restart semantics to quick-exit + rehydrate: provider TUI/tmux
-/// sessions survive process restart, so this helper no longer waits for
-/// `global_active` / `global_finalizing` to drain. Callers must persist cheap
-/// queue/checkpoint state before invoking it.
 #[cfg(any(test, feature = "test-support"))]
 pub fn check_deferred_restart(shared: &SharedData) {
     if !shared
@@ -55,7 +47,6 @@ pub fn check_deferred_restart(shared: &SharedData) {
     {
         return;
     }
-    // CAS: ensure this provider only decrements once
     if shared
         .restart
         .shutdown_counted
@@ -99,28 +90,10 @@ pub fn saturating_decrement_counter(counter: &AtomicUsize) -> bool {
         .is_ok()
 }
 
-/// Decrement `global_active` without allowing a stale/restored cleanup path
-/// to wrap the counter from 0 to `usize::MAX`.
 pub fn saturating_decrement_global_active(shared: &SharedData) -> bool {
     super::saturating_decrement_counter(shared.restart.global_active.as_ref())
 }
 
-/// Single authoritative writer for the INCREMENT side of `global_active`,
-/// mirroring [`saturating_decrement_global_active`] on the decrement side
-/// (#3019, sub-issue of #3016).
-///
-/// INVARIANT: `global_active` == number of mailbox slots currently in the
-/// started-not-yet-finished state. This helper MUST be called +1 IFF a mailbox
-/// `try_start_turn` / `recovery_kickoff` actually activated a slot
-/// (`started` / `activated_turn()`); the matching -1 happens IFF a
-/// mailbox finish/clear actually removed it (`removed_token.is_some()`). Keeping
-/// increment/decrement 1:1 with the real mailbox state transition — NEVER caller
-/// intent — is what prevents the drift/underflow seen in #2934.
-///
-/// Callers are responsible for the mailbox-activation gate; this helper does NOT
-/// change WHEN the counter moves, only funnels HOW it moves so increment is
-/// single-authority/single-helper exactly like decrement. `reason` is recorded
-/// for observability so every increment is attributable to its activation site.
 pub fn increment_global_active(shared: &SharedData, reason: &str) -> usize {
     increment_counter(shared.restart.global_active.as_ref(), reason)
 }
@@ -136,7 +109,6 @@ pub fn increment_counter(counter: &AtomicUsize, reason: &str) -> usize {
     next
 }
 
-/// Poise user data type
 pub struct Data {
     pub shared: Arc<SharedData>,
     pub token: String,
@@ -158,7 +130,6 @@ pub fn mark_reconcile_complete(shared: &SharedData) {
         .store(true, std::sync::atomic::Ordering::Release);
 }
 
-/// `mark_reconcile_complete`, for tests outside `services`.
 #[cfg(all(target_os = "linux", any(test, feature = "test-support")))]
 pub fn mark_reconcile_complete_for_test(shared: &SharedData) {
     mark_reconcile_complete(shared);

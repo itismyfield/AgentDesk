@@ -95,7 +95,6 @@ async fn run_model_command(ctx: Context<'_>) -> Result<(), Error> {
     Ok(())
 }
 
-/// /model — Open the interactive model picker for this channel
 #[poise::command(slash_command, rename = "model")]
 pub(in crate::services::discord) async fn cmd_model(ctx: Context<'_>) -> Result<(), Error> {
     run_model_command(ctx).await

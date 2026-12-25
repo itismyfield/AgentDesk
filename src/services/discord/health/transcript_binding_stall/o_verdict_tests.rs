@@ -31,8 +31,6 @@ fn seen(debt: usize, unsealed: bool, still_secs: u64) -> OWitness {
     }
 }
 
-/// 10-23 01:56Z: Codex ended the turn with an empty answer, O posted its footer and moved no
-/// further, and the mailbox kept the turn open for 30 minutes.
 #[test]
 fn the_drained_turn_left_open_alerts_as_an_open_mailbox() {
     let stall = classify_transcript_binding_stall(o_view(seen(0, false, 300), true, 306, 306));
@@ -61,7 +59,6 @@ fn old_transcript() -> tempfile::NamedTempFile {
     file
 }
 
-/// Every snapshot consumer of a tick and every later tick reads the same stall.
 #[test]
 fn a_continuing_stall_warns_once_across_consumers_and_ticks() {
     let transcript = old_transcript();

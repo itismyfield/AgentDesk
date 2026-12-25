@@ -216,7 +216,6 @@ fn fresh_turn(case: &Case, prompt: &str) -> (Arc<Launcher>, Started) {
     fresh_turn_first_read(case, prompt, &[PROVIDER])
 }
 
-/// `fresh_turn` whose first pane read, the attach's, lists `first` in the foreground.
 fn fresh_turn_first_read(case: &Case, prompt: &str, first: &[u32]) -> (Arc<Launcher>, Started) {
     let fx = &case.fx;
     fx.rig.exists(SHELL, true);

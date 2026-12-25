@@ -1,4 +1,3 @@
-//! Append as a child of boot_input_tests; all cases enter real live dispatch.
 use super::*;
 use crate::services::tui_o::ownership::OwnershipGate;
 use std::pin::Pin;
@@ -60,7 +59,6 @@ impl Fixture {
             shared: &self.shared,
             token: "test-token",
         };
-        // Required cfg(test) adapter described in impl3-more-hooks.md; no fake admission.
         boot_probe::dispatch_boot_with_provider_for_tests(
             &deps,
             provider,

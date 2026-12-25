@@ -1,4 +1,3 @@
-//! Session restore keeps the original policy and side-effect order.
 use super::*;
 use crate::services::discord::{adk_session, session_locator};
 #[cfg(test)]

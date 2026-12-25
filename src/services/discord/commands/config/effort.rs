@@ -4,7 +4,6 @@ use super::*;
 use crate::services::discord::model_catalog::effort::LEVELS as EFFORT_LEVELS;
 use std::io;
 
-/// The channel's session name and the folder its next launch starts in.
 pub(super) async fn session_facts(
     shared: &Arc<SharedData>,
     channel: serenity::ChannelId,
@@ -126,8 +125,6 @@ async fn check_entry(
     )))
 }
 
-/// Reads what `/effort` takes on this channel, the one answer behind its suggestions and its
-/// command. The read may run the provider CLI, so it stays off the async workers.
 async fn read_entry_capability<T: Send + 'static>(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -149,7 +146,6 @@ async fn read_entry_capability<T: Send + 'static>(
     .map_err(|error| format!("effort 지원 확인이 중단됐습니다: {error}"))
 }
 
-/// The levels `/effort` suggests for what has been typed so far.
 pub(in crate::services::discord) async fn effort_entry_choices(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -164,7 +160,6 @@ pub(in crate::services::discord) async fn effort_entry_choices(
         .unwrap_or_default()
 }
 
-/// The canonical level for what `/effort` was given, if this channel takes it now.
 pub(in crate::services::discord) async fn validate_effort_entry(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,

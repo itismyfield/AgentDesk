@@ -1,4 +1,3 @@
-//! Restore execution authority before any local watcher or actor can resume.
 use super::*;
 use crate::logging::pg_census;
 use crate::services::agent_protocol::RuntimeHandoffKind;
@@ -16,7 +15,6 @@ struct RefreshDiagnostic {
     retirement: Option<&'static str>,
 }
 
-// Diagnostic history never authorizes admission or changes a refresh decision.
 static REFRESH_DIAGNOSTICS: std::sync::LazyLock<
     std::sync::Mutex<std::collections::BTreeMap<(String, u64), RefreshDiagnostic>>,
 > = std::sync::LazyLock::new(Default::default);
@@ -188,7 +186,6 @@ mod child_view_tests;
 #[cfg(test)]
 mod tests;
 
-/// Transport restart fences Legacy; PG execution owners and their native sessions stay intact.
 pub(super) fn gateway_transport_lost(shared: &SharedData) {
     shared.restart.legacy_lease_lost();
 }
@@ -210,7 +207,6 @@ fn legacy_present(
     }
 }
 
-/// Every PG input of one channel's observation, read for all channels in one statement.
 #[derive(PartialEq)]
 struct Authority {
     managed: bool,
@@ -294,7 +290,6 @@ type Installed = (
     std::sync::Weak<execution::OwnerPermit>,
     Option<serde_json::Value>,
 );
-// The permit a full read left installed, with the binding it was read against.
 static INSTALLED: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<(String, u64), Installed>>,
 > = std::sync::LazyLock::new(Default::default);
@@ -336,7 +331,6 @@ async fn proven_external(channels: &[u64]) -> std::collections::HashSet<u64> {
     proven
 }
 
-/// true when a full read would reproduce the installed view, so idle ticks skip its tx.
 fn settled(
     snapshot: &crate::services::tui_o::channel_policy::BootChannels,
     provider: &ProviderKind,
@@ -360,7 +354,6 @@ fn settled(
         return false;
     };
     if executor != local {
-        // Only the remote-owner read yields this reason (never temporary, owner recorded).
         let remote = format!("channel execution owner is {executor}");
         return !executor.trim().is_empty() && view.permit.as_ref().err() == Some(&remote);
     }
@@ -571,7 +564,6 @@ pub(super) async fn refresh(
             }
             snapshot.suspend_execution(channel, CHANGED.into(), false);
             let readiness = crate::services::tui_o::writer::host::process_readiness();
-            // A writer hosted under the gateway lease never retires on an execution gate close.
             let lease = crate::services::tui_o::ownership::gate(provider.as_str());
             if readiness.hosted_under(channel, &lease) {
                 record_retirement(provider.as_str(), channel, "lease_host_install");

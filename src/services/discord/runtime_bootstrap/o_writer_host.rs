@@ -1,6 +1,3 @@
-//! Gateway side of the O writer host: the gateway's own HTTP client and bot id, the shared
-//! delivery lease cells, the process alarm router and the facts a first activation checks.
-
 use super::*;
 use crate::services::tui_o::ownership::execution::OwnerPermit;
 use std::collections::BTreeMap;
@@ -24,7 +21,6 @@ use crate::services::tui_o::writer::actor::POLL_INTERVAL;
 use crate::services::tui_o::writer::binding::ChannelBindingLog;
 use crate::services::tui_o::writer::host::{self, Custody, FencedFacts, HostIo};
 
-/// How long a first activation waits for the cluster bootstrap to publish this node's id.
 const SELF_ID_WAIT: Duration = Duration::from_secs(10);
 
 struct GatewayHost {
@@ -32,20 +28,16 @@ struct GatewayHost {
     execution: ExecutionPermits,
     alarms: Arc<AlarmRouter>,
     self_id_wait: Duration,
-    /// `cluster.instance_id` as the home judgement read it; `None` without clustering.
     configured_id: Option<String>,
-    /// The boot turn selection a newly adopted channel is confirmed against.
     turn: TurnConfig,
     #[cfg(test)]
     rest: Option<Arc<serenity::Http>>,
-    /// The boot `tui_o` section; the live config overrides its re-post switch once installed.
     boot: Option<TuiOConfig>,
 }
 
 pub(super) use super::instance::local_id;
 
 #[cfg(test)]
-/// A port over the REST client once it names its bot; a failed lookup is retried.
 async fn rest_port(http: Arc<serenity::Http>) -> u64 {
     loop {
         match http.get_current_user().await {
@@ -71,7 +63,6 @@ fn scoped_port(
 }
 
 impl GatewayHost {
-    /// Reads other pool-backed policy before reserving the intake fence's connection.
     async fn fence(&self, channel: u64, prelaunch: bool) -> Result<FencedFacts, String> {
         if let Some(execution) = self.execution_permit(channel) {
             let permit = execution?;
@@ -80,7 +71,6 @@ impl GatewayHost {
         let pool = self.shared.pg_pool.as_ref().ok_or("no PG pool")?;
         let id = channel.to_string();
         let local = local_id(self.configured_id.as_deref(), self.self_id_wait).await?;
-        // Finish pool lookups before the fence takes its connection, including a one-slot pool.
         let agent_node = crate::services::cluster::agent_execution_node::for_channel(pool, &id)
             .await
             .map_err(|error| format!("agent node: {error}"))?;
@@ -142,7 +132,6 @@ impl HostIo for GatewayHost {
         }
     }
 
-    /// Waits for the context the gateway caches on ready.
     fn port(&self) -> impl Future<Output = Arc<GatewayPort>> + Send {
         let shared = Arc::clone(&self.shared);
         let scope = self.shared.pg_pool.clone().map(|pool| {
@@ -295,7 +284,6 @@ impl HostIo for GatewayHost {
             .unwrap_or_else(|| self.boot.as_ref().is_some_and(|o| o.writer.late_adopt()))
     }
 
-    /// Open intake, sessions of other nodes and node overrides.
     fn activation_facts(
         &self,
         channel: u64,
@@ -352,8 +340,6 @@ impl HostIo for GatewayHost {
         local_custody(channel)
     }
 
-    /// An active turn, input either queue holds (a V2 front an attempt carries included) or a
-    /// dispatch not yet started.
     fn intake_busy(&self, channel: u64) -> impl Future<Output = bool> + Send {
         let shared = Arc::clone(&self.shared);
         async move {
@@ -364,7 +350,6 @@ impl HostIo for GatewayHost {
         }
     }
 
-    /// The re-post transport is built only on its first enabled turn.
     fn repost(&self, channel: u64, port: &Arc<GatewayPort>) -> Option<host::RepostTurn<Self>> {
         use crate::services::tui_o::repost::{io::probe::evidence::RunScope, runner};
         let pool = self.shared.pg_pool.clone()?;
@@ -470,7 +455,6 @@ fn parts(
             alarms,
             self_id_wait: SELF_ID_WAIT,
             configured_id,
-            // Turn edits apply at restart, so a host made later keeps the boot selection.
             turn: boot.as_ref().map_or_else(
                 || config.map_or_else(TurnConfig::off, |c| c.turn.clone()),
                 |boot| boot.turn().clone(),
@@ -497,7 +481,6 @@ fn parts_with_rest(
     prepared
 }
 
-/// O reads a reserved thread's parent the way automatic checks do: a failed read stays an error.
 fn install_thread_lookup(shared: &Arc<SharedData>, provider: &ProviderKind) {
     let shared = Arc::clone(shared);
     crate::services::tui_o::cutover::install_channel_lookup(
@@ -521,7 +504,6 @@ fn install_thread_lookup(shared: &Arc<SharedData>, provider: &ProviderKind) {
     );
 }
 
-/// Starts the ordinary gateway writer under its PG gateway lease.
 pub(super) fn spawn(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -529,7 +511,6 @@ pub(super) fn spawn(
     pg_gateway: bool,
 ) {
     if *provider == ProviderKind::Antigravity {
-        // Only a boot-selected agy parent reads its threads; without one nothing is installed.
         let selected = crate::services::tui_o::cutover::boot_snapshot()
             .is_some_and(|boot| !boot.agy_channels().is_empty());
         if selected {
@@ -548,8 +529,6 @@ pub(super) fn spawn(
 pub(super) mod test_host {
     use super::*;
 
-    /// The gateway host over `shared`, waiting `self_id_wait` for the published self id unless
-    /// clustering configured `configured_id`.
     pub(in crate::services::discord::runtime_bootstrap) fn over(
         shared: Arc<SharedData>,
         self_id_wait: Duration,
@@ -568,8 +547,6 @@ pub(super) mod test_host {
         }
     }
 
-    /// The Claude gateway host's parts as the boot builds them, posting through `rest` as the
-    /// node clustering configured as `configured_id`.
     pub(in crate::services::discord::runtime_bootstrap) fn claude_parts(
         shared: &Arc<SharedData>,
         rest: Arc<serenity::Http>,
@@ -641,7 +618,6 @@ mod fence_tests {
     use crate::db::test_postgres_db::TestPostgresDb;
     use crate::services::tui_o::shadow::ShadowProvider::Claude;
 
-    /// Delegates host facts while retaining HostIo's fail-closed intake fence default.
     struct Unfenced<I: HostIo>(Arc<I>);
 
     impl<I: HostIo> HostIo for Unfenced<I> {
@@ -768,7 +744,6 @@ mod owner_execution_tests;
 mod legacy_busy_tests {
     use super::*;
 
-    // Input a V2 owner holds keeps Legacy busy: a waiting input, and a front an attempt carries.
     #[tokio::test]
     async fn legacy_busy_counts_input_the_v2_owner_holds() {
         let _root = crate::config::TestRuntimeRootGuard::new();
@@ -801,7 +776,6 @@ mod legacy_busy_tests {
     }
 }
 
-/// Non-gateway boots start only channels with a PG execution view.
 pub(super) fn spawn_execution(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -829,7 +803,6 @@ pub(super) fn execution_candidates() -> host::OwnedChannels {
         .collect()
 }
 
-/// Retries missing unmanaged hosts only for this runtime's current gateway authority.
 pub(super) async fn resume_gateway(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -877,7 +850,6 @@ pub(super) async fn gateway_candidates(
         entry.role == health::ProviderRuntimeRole::Gateway
             && entry.name.eq_ignore_ascii_case(provider.as_str())
     });
-    // The provider gate cannot identify a lease among multiple gateway runtimes.
     if !gateways
         .next()
         .is_some_and(|entry| Arc::ptr_eq(&entry.shared, shared))
@@ -889,13 +861,11 @@ pub(super) async fn gateway_candidates(
     let owned = crate::services::tui_o::cutover::boot_ownership()
         .into_iter()
         .filter(|(channel, _, _)| {
-            // A child is served wherever its parent channel is allowed.
             snapshot.execution(*channel).is_none()
                 && (allowed.is_empty()
                     || allowed.contains(&snapshot.writer_policy_channel(*channel)))
         })
         .collect();
-    // Reject changes during sampling; the host follows this gate after the sample.
     if !serving() || gate.current() != observed {
         return None;
     }

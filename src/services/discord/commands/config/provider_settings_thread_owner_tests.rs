@@ -1,5 +1,3 @@
-//! A thread's settings owner is its own execution's node, never its parent's policy alone.
-
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support::record};
 use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
@@ -74,5 +72,3 @@ async fn a_threads_settings_owner_follows_its_own_execution_pg() {
     pool.close().await;
     db.drop().await;
 }
-
-// A Herdr pane's fast setting is kept in a thread's settings channel, else in the channel itself.

@@ -16,7 +16,6 @@ async fn c2_sigterm_handler_dispatch_persists_and_consumes_shutdown_slot() {
     let provider = ProviderKind::Codex;
     let channel = ChannelId::new(6_325_607);
     shared.last_message_ids.insert(channel, 99);
-    // One remaining slot keeps this real handler path away from process::exit.
     shared
         .restart
         .shutdown_remaining
@@ -79,8 +78,6 @@ async fn c2_sigterm_handler_dispatch_persists_and_consumes_shutdown_slot() {
 const SIGTERM_ISOLATION_CHILD_ENV: &str = "AGENTDESK_TEST_SIGTERM_ISOLATION_CHILD";
 const SIGTERM_ISOLATION_PROOF: &str = "c2b-sigterm-isolation.proof";
 
-/// An injected signal leaves the process-wide SIGTERM disposition and mark alone. Only a delivered
-/// signal persists state and takes its slot. A child process isolates the global state.
 #[cfg(unix)]
 #[test]
 fn c2b_injected_sigterm_never_installs_the_os_handler() {
@@ -131,7 +128,6 @@ fn c2b_sigterm_isolation_child() {
             .join("codex")
             .join(format!("{}.txt", channel.get()))
     };
-    // A cancelled source and a delivered one, in that order, through the actual handler.
     for delivered in [false, true] {
         let shared = crate::services::discord::make_shared_data_for_tests();
         let channel = ChannelId::new(6_325_948 + u64::from(delivered));
@@ -184,7 +180,6 @@ fn c2b_sigterm_isolation_child() {
             delivered,
             "delivered={delivered}: persisted state mismatch"
         );
-        // A case is recorded for the parent only once all of its assertions held.
         let root = std::path::PathBuf::from(std::env::var_os("AGENTDESK_ROOT_DIR").unwrap());
         let mut proof = std::fs::OpenOptions::new()
             .create(true)

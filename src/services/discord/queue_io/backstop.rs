@@ -4,7 +4,6 @@ pub mod hook_tests;
 
 use super::*;
 
-/// One task owns this slot until all arm requests have been evaluated.
 #[derive(Default)]
 pub struct BackstopSlot {
     pub wake: tokio::sync::Notify,
@@ -62,7 +61,6 @@ impl BackstopSlot {
         }
     }
 }
-/// Count each live task once, including panic cleanup, while preserving arm requests.
 struct DeferredHookBacklogGuard {
     shared: Arc<SharedData>,
     channel_id: ChannelId,
@@ -152,9 +150,6 @@ pub fn schedule_deferred_idle_queue_kickoff(
     schedule_deferred_idle_queue_kickoff_inner(shared, provider, channel_id, reason, false);
 }
 
-/// #3005/#4048: variant for already-confirmed non-finalizer paths. Turn
-/// completion now bypasses this helper through the completion-event listener;
-/// this remains for internal paths that have an independent idle signal.
 pub fn schedule_deferred_idle_queue_kickoff_immediate(
     shared: Arc<SharedData>,
     provider: ProviderKind,
@@ -285,10 +280,6 @@ pub(in crate::services::discord) async fn reconcile_all_ready_idle_queues(
 }
 
 pub fn spawn_turn_completion_idle_queue_listener(shared: Arc<SharedData>, provider: ProviderKind) {
-    // #4048 S3 lost-wakeup ordering: subscribe/register the broadcast receiver
-    // synchronously first, then the task's first action is a mailbox snapshot
-    // reconcile through `kickoff_idle_queues`. A completion racing this
-    // registration is either delivered to `rx` or observed by that snapshot.
     let mut rx = super::turn_completion_events::subscribe_turn_completion_events(shared.as_ref());
     super::task_supervisor::spawn_observed("turn_completion_idle_queue_listener", async move {
         let sweep = async {

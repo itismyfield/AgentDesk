@@ -100,8 +100,6 @@ impl<'a> ClearAudit<'a> {
         }
     }
 
-    /// Cleanup can be interrupted after this commit. Preserve the request and target with
-    /// a partial outcome until the clear confirms its result.
     pub(super) async fn checkpoint(&mut self, session_key: Option<&str>) {
         self.session_key = session_key.map(str::to_owned);
         self.target_upgraded = false;

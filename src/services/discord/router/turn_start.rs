@@ -17,7 +17,6 @@ pub(crate) use crate::services::turn_orchestrator::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct HeadlessTurnReservation {
     pub(super) user_msg_id: MessageId,
-    /// How the start claims the mailbox: at once, or behind input queued or reserved before it.
     admission: TurnAdmissionOrder,
     pub(super) http_input: bool,
     pub(super) agy_compact: bool,
@@ -69,7 +68,6 @@ impl HeadlessTurnReservation {
         }
     }
 
-    /// The start waits behind queued input, a dequeued head and an injection reservation.
     pub(in crate::services::discord) fn behind_queue(self) -> Self {
         let admission = TurnAdmissionOrder::BehindQueue;
         Self { admission, ..self }
@@ -129,7 +127,6 @@ fn headless_turn_message_id_seed(now_millis: u64, process_id: u32) -> u64 {
         + (u64::from(process_id) % HEADLESS_TURN_MESSAGE_IDS_PER_MILLI)
 }
 
-/// The reservation of an owner front's start: its turn is the one its original was admitted as.
 pub(in crate::services::discord) fn owner_headless_turn(
     message: MessageId,
 ) -> HeadlessTurnReservation {
@@ -172,9 +169,6 @@ impl From<ClaimBusy> for HeadlessTurnStartError {
     }
 }
 
-/// Waits out the channel's session transition, then claims the mailbox slot for a reserved
-/// headless turn in the reservation's admission order, or as the owner's granted `front`; the
-/// guard is held until the start ends.
 pub(in crate::services::discord) async fn claim_reserved_headless_turn(
     shared: &SharedData,
     channel_id: ChannelId,
@@ -206,8 +200,6 @@ pub(in crate::services::discord) async fn claim_reserved_headless_turn(
     }
     Ok((transition, cancel_token))
 }
-
-// idle/턴수와 무관하게 resume id를 보존한다. 명시적 초기화는 !clear 또는 /clear로 한다.
 
 type PlannedSessionSelection = (Option<String>, &'static str, Option<usize>);
 
@@ -403,7 +395,6 @@ pub(crate) struct IntakeRuntimeTransition {
 }
 
 impl IntakeRuntimeTransition {
-    /// The held channel lock, lent to a recovery that must not block its own intake.
     pub(in crate::services::discord) fn guard(&self) -> &tokio::sync::OwnedMutexGuard<()> {
         &self._guard
     }

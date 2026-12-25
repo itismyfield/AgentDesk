@@ -3,8 +3,6 @@ use super::*;
 use crate::services::cluster::intake_turn::IntakeRequest;
 use crate::services::discord::queue_io::input_owner::ingress::{self, IntakeSource};
 
-/// Claimed workers check canonical admission without routing another delivery row.
-/// Only their execution outcome may settle the original delivery.
 pub(crate) async fn execute_intake_turn_core(
     http: &Arc<serenity::http::Http>,
     shared: &Arc<SharedData>,
@@ -65,7 +63,6 @@ pub(crate) async fn execute_intake_turn_core(
     .await
 }
 
-/// A claimed delivery keeps its existing durable payload when canonical admission cannot start it.
 async fn worker_replay_admission(
     shared: &Arc<SharedData>,
     request: &IntakeRequest,

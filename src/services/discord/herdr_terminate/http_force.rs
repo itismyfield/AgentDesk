@@ -1,7 +1,3 @@
-//! An HTTP force cancel's way into the P11 terminate service: the scoped run and its postlude
-//! share one detached task, and the postlude runs only while the [`RetiredExclusion`] is held;
-//! the owner is woken after its released step.
-
 use futures::FutureExt;
 use futures::future::BoxFuture;
 use sqlx::PgPool;
@@ -14,8 +10,6 @@ use crate::db::dispatched_sessions::hosted_execution::http_force::active_dispatc
 use crate::services::session_host::operation_policy::terminate_enabled;
 pub use crate::services::turn_orchestrator::{Expected, Released};
 
-/// Runs the scoped terminate bound to `expected`, on a retire `postlude` under the held exclusion
-/// and then its released step before the result is logged.
 pub async fn terminate_for_http<T, P>(
     registry: &(impl ChannelRuntimeLookup + ?Sized),
     pool: PgPool,
@@ -117,7 +111,6 @@ where
     run.await.unwrap_or((cancelled, None))
 }
 
-/// Whether the row still names the expected dispatch as its active one; no expectation holds.
 pub(super) async fn dispatch_holds(
     pool: &PgPool,
     row: &HostedObservation,

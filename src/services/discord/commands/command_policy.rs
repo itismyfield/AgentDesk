@@ -1,23 +1,10 @@
-//! Discord command risk tiers and the agent text commands.
-//!
-//! `match_text_command` reads `!clear`, `!restart`, `!stop` and the removed text names.
-
-/// Coarse risk tier for a Discord command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::services::discord) enum CommandRisk {
-    /// Inspection-only commands. Safe for any authorized chat user.
     ReadOnly,
-    /// Changes per-channel session state but cannot escape the sandbox.
-    /// Includes session resets (`clear`), in-flight turn cancellation
-    /// (`stop`), and channel-scoped tmux respawn (`restart`).
     Mutating,
-    /// Modifies who can access the bot or rotates secrets/credentials.
-    /// Owner only; always allowed for owner, never for anyone else.
     CredentialSystem,
 }
 
-/// Session controls kept as text because agents cannot run slash commands; each
-/// runs the same handler as its slash twin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::services::discord) enum TextCommand {
     Clear,
@@ -25,7 +12,6 @@ pub(in crate::services::discord) enum TextCommand {
     Stop,
 }
 
-/// Agent text commands with their `/help` line.
 pub(super) const TEXT_COMMANDS: [(&str, TextCommand, &str); 3] = [
     (
         "!clear",
@@ -44,7 +30,6 @@ pub(super) const TEXT_COMMANDS: [(&str, TextCommand, &str); 3] = [
     ),
 ];
 
-/// Removed text command names, each with the registered slash command that replaces it.
 const RETIRED_TEXT_COMMANDS: &[(&str, Option<&str>)] = &[
     ("!help", Some("/help")),
     ("!pwd", None),
@@ -79,7 +64,6 @@ const RETIRED_TEXT_COMMANDS: &[(&str, Option<&str>)] = &[
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::services::discord) enum TextCommandMatch {
     Kept(TextCommand),
-    /// A removed name and its replacement slash command, if any.
     Retired(&'static str, Option<&'static str>),
 }
 
@@ -101,7 +85,6 @@ pub(in crate::services::discord) fn match_text_command(text: &str) -> Option<Tex
     None
 }
 
-/// Risk tier of every registered slash command.
 pub(super) const SLASH_COMMAND_RISKS: &[(&str, CommandRisk)] = {
     use CommandRisk::*;
     &[
@@ -131,8 +114,6 @@ pub(super) const SLASH_COMMAND_RISKS: &[(&str, CommandRisk)] = {
     ]
 };
 
-/// Short multi-line block for `/help`, listing the slash commands of
-/// each tier in [`SLASH_COMMAND_RISKS`]; tiers without one are left out.
 pub(in crate::services::discord) fn risk_tier_summary_for_help() -> String {
     let tiers = [
         (CommandRisk::ReadOnly, "read-only", "any authorized user"),

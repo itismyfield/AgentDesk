@@ -1,11 +1,8 @@
-//! Test seams for the injected-input table and ring.
-
 use super::*;
 
 std::thread_local! {
     static READS: std::cell::RefCell<HashMap<PathBuf, usize>> = Default::default();
 }
-/// A parked writer's path, the sender that reports it reached, and the receiver that frees it.
 type Pause = (
     PathBuf,
     std::sync::mpsc::Sender<()>,
@@ -13,14 +10,12 @@ type Pause = (
 );
 static PAUSES: Mutex<Vec<Pause>> = Mutex::new(Vec::new());
 static LOCK_WATCH: Mutex<Vec<(PathBuf, std::sync::mpsc::Sender<()>)>> = Mutex::new(Vec::new());
-/// `(call, message)` for every gate-only table call, so a test reads its own message's calls.
 static CALLS: Mutex<Vec<(&'static str, u64)>> = Mutex::new(Vec::new());
 
 pub(super) fn note_read(path: &Path) {
     READS.with(|reads| *reads.borrow_mut().entry(path.to_path_buf()).or_default() += 1);
 }
 
-/// Ring reads on this thread for `provider`'s file under the current runtime root.
 pub fn reads(provider: &ProviderKind) -> usize {
     let path = ring_path(provider).expect("runtime root");
     READS.with(|reads| reads.borrow().get(&path).copied().unwrap_or(0))
@@ -30,12 +25,10 @@ pub fn ring_file(provider: &ProviderKind) -> PathBuf {
     ring_path(provider).expect("runtime root")
 }
 
-/// Whether any terminal was ever noted in this process.
 pub fn table_built() -> bool {
     TABLE.get().is_some()
 }
 
-/// Ages `message`'s memory terminal of `provider` by `by`, as if that much time had passed.
 pub fn age(provider: &ProviderKind, message: u64, by: Duration) {
     let Some(table) = TABLE.get() else {
         return;
@@ -52,8 +45,6 @@ pub fn age(provider: &ProviderKind, message: u64, by: Duration) {
     }
 }
 
-/// Parks the next write to `path` after its read, under the flock, until the returned sender
-/// fires; the receiver says the writer reached that point.
 #[cfg(unix)]
 pub fn park_before_write(
     path: &Path,
@@ -79,7 +70,6 @@ pub(super) fn pause_before_write(path: &Path) {
     }
 }
 
-/// Signals the next writer to `path` as it is about to take the flock.
 #[cfg(unix)]
 pub fn watch_lock(path: &Path) -> std::sync::mpsc::Receiver<()> {
     let (tx, rx) = std::sync::mpsc::channel();
@@ -102,14 +92,12 @@ pub(super) fn note_call(call: &'static str, message: u64) {
     CALLS.lock().unwrap().push((call, message));
 }
 
-/// The gate-only table calls made for `message`, in order.
 pub fn calls(message: u64) -> Vec<&'static str> {
     let calls = CALLS.lock().unwrap();
     let mine = calls.iter().filter(|(_, id)| *id == message);
     mine.map(|(call, _)| *call).collect()
 }
 
-/// Order slots held for `message`.
 pub fn order_slots(provider: &ProviderKind, message: u64) -> usize {
     let Some(table) = TABLE.get() else {
         return 0;

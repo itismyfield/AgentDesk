@@ -98,10 +98,6 @@ pub async fn load_channel_recent_context(
     session_id: Option<&str>,
     force_fresh_provider_session: bool,
     session_was_cleared: bool,
-    // #4658: a scheduled-snapshot turn carries its own frozen context, so live
-    // channel pairs must never be injected on top of it. This is a dedicated,
-    // non-disruptive gate (it does NOT sever the channel's session or record a
-    // clear boundary the way `force_fresh_provider_session` does).
     scheduled_snapshot: bool,
     dispatch_profile: DispatchProfile,
     defer_restart: bool,
@@ -180,13 +176,8 @@ fn configured_recent_pairs() -> u64 {
         .min(MAX_RECENT_PAIRS)
 }
 
-/// Inputs to the channel-recent-context injection gate. Bundling them keeps
-/// `injection_disabled_reason` at a single parameter (no `too_many_arguments`
-/// allow) while every gate signal stays explicit at the call sites.
 struct InjectionGateInputs<'a> {
     session_id: Option<&'a str>,
-    /// #4658: a scheduled-snapshot turn carries its own frozen context, so live
-    /// channel pairs must never be injected on top of it.
     scheduled_snapshot: bool,
     recent_pairs: u64,
     dispatch_profile: DispatchProfile,
@@ -553,16 +544,8 @@ mod tests {
         assert!(context.rendered_context.contains("today's briefing"));
     }
 
-    // #4658 F1 fix: a scheduled-snapshot turn disables live channel-context
-    // injection via its OWN dedicated gate — NOT `force_fresh_provider_session`
-    // (which severs the channel session + records a durable clear boundary). This
-    // asserts the gate reports the distinct `scheduled_snapshot_context` reason
-    // while leaving `force_fresh` unset. Mutation proof: drop the
-    // `scheduled_snapshot` branch in `injection_disabled_reason` and the disable
-    // assertion below fails (live pairs would inject over the frozen snapshot).
     #[test]
     fn scheduled_snapshot_disables_injection_without_forcing_channel_severance() {
-        // Snapshot gate on, force_fresh OFF, session_was_cleared OFF, fresh session.
         assert_eq!(
             injection_disabled_reason(&InjectionGateInputs {
                 session_id: None,
@@ -573,7 +556,6 @@ mod tests {
             Some("scheduled_snapshot_context"),
             "a snapshot turn must disable live-context injection via its own reason"
         );
-        // Without the snapshot gate, the same fresh non-severed turn WOULD inject.
         assert_eq!(
             injection_disabled_reason(&InjectionGateInputs {
                 session_id: None,

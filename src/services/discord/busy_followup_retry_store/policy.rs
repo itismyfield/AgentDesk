@@ -1,6 +1,3 @@
-//! Retry-budget latch codec and the Ready/Parked/Unavailable classifier shared by every queue
-//! consumer.
-
 use std::fs;
 use std::path::Path;
 
@@ -12,54 +9,43 @@ use crate::services::provider::ProviderKind;
 
 use super::{MAX_BUSY_RETRY_COUNT, MAX_BUSY_RETRY_ELAPSED, STORE_WRITE_LOCK};
 
-/// Fields the latch format adds; a stored record carries all of them or none.
 const LATCH_FIELDS: [&str; 3] = ["active_retry_ms", "capped", "notice_bound"];
 
 fn notice_bound_by_default() -> bool {
     true
 }
 
-/// One input's retry budget: the legacy fields plus the summed cost of real attempts and a cap
-/// latch. Legacy files carry none of the new fields; partial or unknown fields are refused.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RetryBudget {
     pub notice_message_id: u64,
     pub busy_retry_count: u32,
-    /// Diagnostic only; never an input to the cap.
     pub first_busy_retry_at_ms: u64,
-    /// Summed duration of failed submission attempts; time spent queued is never added.
     #[serde(default)]
     pub active_retry_ms: u64,
     #[serde(default)]
     pub capped: bool,
-    /// Whether the notice card still belongs to this input. Legacy files restore as bound.
     #[serde(default = "notice_bound_by_default")]
     pub notice_bound: bool,
 }
 
 impl RetryBudget {
-    /// Spent by count, by real attempt cost, or by an earlier latch. Reads no clock.
     pub fn exhausted(&self) -> bool {
         self.capped
             || self.busy_retry_count >= MAX_BUSY_RETRY_COUNT
             || self.active_retry_ms >= MAX_BUSY_RETRY_ELAPSED.as_millis() as u64
     }
 
-    /// Any retry spent so far; a bare notice binding has none.
     pub fn has_budget(&self) -> bool {
         self.busy_retry_count > 0 || self.active_retry_ms > 0 || self.capped
     }
 
-    /// Carries another id's spending of the same logical input: the larger count and cost, and
-    /// either latch.
     pub fn absorb(&mut self, other: &Self) {
         self.busy_retry_count = self.busy_retry_count.max(other.busy_retry_count);
         self.active_retry_ms = self.active_retry_ms.max(other.active_retry_ms);
         self.capped |= other.capped;
     }
 
-    /// Charges one real pre-submit failure that took `attempt_ms`; the latch never clears here.
     pub fn charge(
         prior: Option<Self>,
         notice_message_id: u64,
@@ -84,20 +70,16 @@ impl RetryBudget {
     }
 }
 
-/// Why an input cannot run or be skipped. Consumers branch on this, never on the detail.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UnavailableReason {
     RootUnavailable,
     ReadFailed,
     MalformedRecord,
-    /// Some latch fields present, or one written as null.
     IncompleteRecord,
     InvalidNotice,
-    /// The reads do not cover exactly the input's identity.
     IncompleteView,
 }
 
-/// A refused read: the coded reason and a detail kept for diagnostics only.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReadRefusal {
     pub reason: UnavailableReason,
@@ -113,8 +95,6 @@ impl ReadRefusal {
     }
 }
 
-/// Restores a budget from stored bytes without guessing: truncated, partial, unknown or
-/// incomplete records are refused, never read as an empty budget.
 pub fn decode_checked(bytes: &[u8]) -> Result<RetryBudget, ReadRefusal> {
     use UnavailableReason::{IncompleteRecord, InvalidNotice, MalformedRecord};
     let malformed = |error: serde_json::Error| ReadRefusal::new(MalformedRecord, error);
@@ -138,7 +118,6 @@ pub fn decode_checked(bytes: &[u8]) -> Result<RetryBudget, ReadRefusal> {
     Ok(budget)
 }
 
-/// What one source id's retry file says, with a missing file kept apart from an unreadable one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SourceRead {
     Absent,
@@ -162,19 +141,13 @@ pub(super) fn read_source_in_root(
     }
 }
 
-/// How the automatic paths may treat one queued input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RetryClass {
-    /// Runnable; it also holds back inputs that arrived later.
     Ready,
-    /// Budget spent: kept, never auto-submitted, and never holds back later inputs.
     Parked,
-    /// State unknown: neither run nor skipped, and it holds back later inputs.
     Unavailable(UnavailableReason),
 }
 
-/// Unavailable over Parked over Ready, decided only after every read; the first refusal names
-/// the reason.
 pub fn classify_reads<'a>(reads: impl IntoIterator<Item = &'a SourceRead>) -> RetryClass {
     let mut class = RetryClass::Ready;
     for read in reads {
@@ -187,7 +160,6 @@ pub fn classify_reads<'a>(reads: impl IntoIterator<Item = &'a SourceRead>) -> Re
     class
 }
 
-/// The primary first, then each distinct source id.
 fn identity_ids(primary: u64, sources: &[MessageId]) -> Vec<u64> {
     let mut ids = vec![primary];
     for id in sources.iter().map(|id| id.get()) {
@@ -198,8 +170,6 @@ fn identity_ids(primary: u64, sources: &[MessageId]) -> Vec<u64> {
     ids
 }
 
-/// One logical input's identity together with a checked read of every id it names; the only
-/// way outside this module to classify an input.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CheckedInputView {
     provider: ProviderKind,
@@ -210,7 +180,6 @@ pub struct CheckedInputView {
 }
 
 impl CheckedInputView {
-    /// Reads the primary and every distinct source id under one store lock.
     pub fn read(
         provider: &ProviderKind,
         channel_id: u64,
@@ -221,7 +190,6 @@ impl CheckedInputView {
         Self::read_in(root.as_deref(), provider, channel_id, primary, sources)
     }
 
-    /// `read_in` for policy tests declared outside this module.
     #[cfg(any(test, feature = "test-support"))]
     pub fn read_in_for_tests(
         root: Option<&Path>,
@@ -263,8 +231,6 @@ impl CheckedInputView {
         Self::from_reads(provider, channel_id, primary, sources, reads)
     }
 
-    /// Wraps reads a consumer already holds; `classify` refuses them unless they cover the
-    /// input's identity exactly once each.
     pub fn from_reads(
         provider: &ProviderKind,
         channel_id: u64,
@@ -281,13 +247,11 @@ impl CheckedInputView {
         }
     }
 
-    /// A fresh read of the same identity, for re-checking at claim time.
     #[cfg(any(test, feature = "test-support"))]
     pub fn reread(&self) -> Self {
         Self::read(&self.provider, self.channel_id, self.primary, &self.sources)
     }
 
-    /// Each identity id with its read, naming which id holds a budget.
     pub fn reads(&self) -> &[(u64, SourceRead)] {
         &self.reads
     }
@@ -313,8 +277,6 @@ impl CheckedInputView {
     }
 }
 
-/// Automatic selection: parked inputs are passed over, the first ready one is taken, and an
-/// unavailable one stops the walk so nothing behind it overtakes it.
 pub fn auto_pick(classes: &[RetryClass]) -> Option<usize> {
     for (index, class) in classes.iter().enumerate() {
         match class {

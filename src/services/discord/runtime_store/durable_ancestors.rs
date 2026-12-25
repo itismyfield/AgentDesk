@@ -1,6 +1,3 @@
-//! Flushes the directories between a published file's parent and a trusted root, skipping only
-//! entries `P/name -> D` this process proved by syncing `P` after reading both identities.
-
 use std::collections::HashMap;
 use std::fs;
 use std::io;
@@ -11,20 +8,15 @@ use std::time::SystemTime;
 use super::PARENT_DIR_FSYNC_FLUSHES;
 use super::durable_publish::{SyncStage, flush_dir};
 
-/// Bound on remembered links: a few hundred store chains of two to four links each.
 const WITNESS_CAP: usize = 2048;
 
-/// Device, inode and birth time: a directory recreated at the same path differs in one of them.
 type DirIdentity = (u64, u64, SystemTime);
 
-/// What reading a directory proved: `None` when the link through it cannot be remembered.
 struct Seen {
     identity: Option<DirIdentity>,
     symlink: bool,
 }
 
-/// Flushes every directory above `path`'s parent up to and including `root`, never above it;
-/// a parent outside `root` (or reached through `..`) is refused.
 pub(crate) fn fsync_created_ancestors(root: &Path, path: &Path) -> io::Result<()> {
     fsync_ancestors_with(&WITNESS, root, path)
 }
@@ -38,8 +30,6 @@ fn fsync_ancestors_with(witness: &Mutex<Witness>, root: &Path, path: &Path) -> i
     if depth == 0 {
         return Ok(());
     }
-    // Link i is the entry of dirs[i] in dirs[i + 1]; identities are read before any flush, so a
-    // directory replaced after this read never matches what is remembered for it.
     let dirs: Vec<&Path> = parent.ancestors().take(depth + 1).collect();
     let seen = dirs
         .iter()
@@ -75,7 +65,6 @@ fn fsync_ancestors_with(witness: &Mutex<Witness>, root: &Path, path: &Path) -> i
     if let Some(error) = failure {
         return Err(error);
     }
-    // The entry naming a symlink's target lives outside the flushed chain.
     match dirs[..depth]
         .iter()
         .zip(&seen)
@@ -89,8 +78,6 @@ fn fsync_ancestors_with(witness: &Mutex<Witness>, root: &Path, path: &Path) -> i
     }
 }
 
-/// The root is followed, since only what it names matters; below it a symlink is reported
-/// rather than followed into an identity, and a missing birth time leaves nothing to prove.
 fn read_identity(dir: &Path, is_root: bool) -> io::Result<Seen> {
     let meta = if is_root {
         fs::metadata(dir)?
@@ -108,7 +95,6 @@ fn read_identity(dir: &Path, is_root: bool) -> io::Result<Seen> {
     Ok(Seen { identity, symlink })
 }
 
-/// Number of directories between `root` and `parent`, refusing anything outside `root`.
 fn chain_depth(root: &Path, parent: &Path) -> io::Result<usize> {
     let outside = || {
         io::Error::new(
@@ -134,11 +120,8 @@ fn chain_depth(root: &Path, parent: &Path) -> io::Result<usize> {
     Ok(depth)
 }
 
-/// Identities of a link's containing directory and of the directory it names.
 type Link = (Option<DirIdentity>, Option<DirIdentity>);
 
-/// Links this process flushed, keyed by the directory they name, with the identities seen
-/// before flushing and a use stamp for least-recently-used eviction.
 #[derive(Default)]
 pub(super) struct Witness {
     links: HashMap<PathBuf, (DirIdentity, DirIdentity, u64)>,
@@ -146,7 +129,6 @@ pub(super) struct Witness {
 }
 
 impl Witness {
-    /// A stale entry is dropped, so identities returning to an older pair never match it.
     fn matches(&mut self, dir: &Path, (parent, child): Link) -> bool {
         let (Some(parent), Some(child)) = (parent, child) else {
             return false;
@@ -187,12 +169,10 @@ impl Witness {
 
 static WITNESS: LazyLock<Mutex<Witness>> = LazyLock::new(Mutex::default);
 
-/// Held only for a lookup or update; no filesystem call runs under it.
 fn lock(witness: &Mutex<Witness>) -> std::sync::MutexGuard<'_, Witness> {
     witness.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Directories read as if their filesystem reported no birth time, until the guard drops.
 #[cfg(test)]
 pub(super) mod no_birth_time {
     use std::path::{Path, PathBuf};

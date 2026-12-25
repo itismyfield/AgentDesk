@@ -7,10 +7,8 @@ use tokio::time::Instant;
 use crate::services::discord::shared_state::gateway_lease_diagnostics::Diagnostics;
 use crate::services::provider::ProviderKind;
 
-/// Repeat interval of the preferred node's long-wait warning.
 const PREFERRED_WAIT_WARN_INTERVAL: Duration = Duration::from_secs(600);
 
-/// Server-side idle expiry for gateway lease sessions; `None` (configured 0) never expires.
 pub(super) fn gateway_lease_idle_expiry(
     cluster: &crate::config::ClusterConfig,
 ) -> Option<Duration> {
@@ -18,8 +16,6 @@ pub(super) fn gateway_lease_idle_expiry(
         .then(|| Duration::from_secs(cluster.gateway_lease_idle_expiry_secs))
 }
 
-/// Warns with the last shared holder observation once the preferred node has waited longer than
-/// the configured lease idle expiry (and grace); it records the wait, not its cause.
 pub(super) struct PreferredWaitWarning {
     started: tokio::time::Instant,
     next: tokio::time::Instant,

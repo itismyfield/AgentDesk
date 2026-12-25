@@ -1,9 +1,6 @@
 use super::*;
 use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
 
-/// Refuses a turn on a Herdr-configured channel before it resets, reconciles or clears anything;
-/// `Err` when its input has no session to go back to, so the caller fails the request instead.
-/// A queued drain's refusal hands its uploads back so the queue owner restores the whole input.
 pub(super) async fn admitted_owner_uploads(
     http: &Arc<serenity::http::Http>,
     shared: &Arc<SharedData>,

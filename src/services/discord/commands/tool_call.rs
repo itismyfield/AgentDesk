@@ -219,7 +219,6 @@ impl CommandContext for DiscordContext<'_> {
     }
 }
 
-/// /tool-call on|off|status — 이 채널의 도구 호출 카드를 켜거나 끄거나 상태를 봅니다
 #[poise::command(slash_command, rename = "tool-call")]
 pub(in crate::services::discord) async fn cmd_tool_call(
     ctx: Context<'_>,

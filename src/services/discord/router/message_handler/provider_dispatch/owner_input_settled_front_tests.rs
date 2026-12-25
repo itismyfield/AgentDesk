@@ -1,5 +1,3 @@
-//! A kept front whose Discord message a recorded turn already completed, on any node, leaves the
-//! queue without a turn; without that `completed` receipt, or with merged followers, it starts.
 use crate::db::turns::{TerminalOutcome, TurnReceipt, record_turn_receipt};
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests;
@@ -13,15 +11,12 @@ use serde_json::{Value, json};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 
-/// The channel and message a standby kept in its queue file when it fenced during a handback.
 const CHANNEL: u64 = 42_101;
 const MESSAGE: u64 = 42_201;
-/// That file's admission receipt begins with this ticket, derived from provider, channel, sources.
 const KEPT_TICKET: &str = "tk:discord-718066637a98568e2b19a5851d2c4ed4";
 const ANNOUNCE_BOT: u64 = 42_301;
 const RETIRED_LOG: &str = "owner front retired";
 
-/// Restores the config before the root guard releases the shared environment lock.
 struct Env {
     _config: crate::config::TestEnvVarGuard,
     _root: crate::config::TestRuntimeRootGuard,
@@ -47,7 +42,6 @@ fn env() -> Env {
 
 type Posts = Arc<Mutex<Vec<Value>>>;
 
-/// Discord REST on this thread; keeps every request body the code sends.
 async fn rest() -> (Posts, test_rest::Guard) {
     rest_with_revocation(None).await
 }
@@ -103,7 +97,6 @@ fn queue_notices(posts: &Posts) -> usize {
         .count()
 }
 
-/// A process of one node on this root: its owner adopts the channel's queue file as recovery does.
 async fn node(pool: &sqlx::PgPool) -> Arc<SharedData> {
     let shared =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
@@ -214,7 +207,6 @@ async fn start_front(shared: &Arc<SharedData>) -> (Result<(), String>, Vec<Strin
     start_front_logging(shared, RETIRED_LOG).await
 }
 
-/// The idle start the owner's drive runs for the granted front, with its log lines naming `kind`.
 async fn start_front_logging(
     shared: &Arc<SharedData>,
     kind: &str,
@@ -244,7 +236,6 @@ async fn start_front_logging(
     (result.map_err(String::from), retired)
 }
 
-/// This node is not the channel's O home, as the standby was, so a start it may not run is held.
 fn standby_site() -> crate::services::tui_o::cutover::test_override::ChannelsGuard {
     crate::services::tui_o::cutover::test_override::force_foreign(
         &[(CHANNEL, RuntimeHandoffKind::ClaudeTui)],
@@ -258,8 +249,6 @@ fn assert_started_and_held(result: &Result<(), String>, retired: &[String]) {
     assert!(retired.is_empty(), "{retired:?}");
 }
 
-/// The standby holds the arrival and keeps it in its queue file through the fence; the preferred
-/// node then completes the same message; the standby's next lease retires the kept front.
 #[tokio::test(flavor = "current_thread")]
 async fn a_kept_front_another_node_completed_leaves_without_a_turn_pg() {
     let _env = env();
@@ -351,7 +340,6 @@ async fn a_kept_front_another_node_completed_leaves_without_a_turn_pg() {
     db.drop().await;
 }
 
-/// A front carrying merged followers is one input; its primary's receipt does not prove them.
 #[tokio::test(flavor = "current_thread")]
 async fn a_front_with_merged_followers_starts_as_before_pg() {
     let _env = env();

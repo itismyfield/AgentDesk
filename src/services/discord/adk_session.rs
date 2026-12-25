@@ -18,15 +18,9 @@ pub async fn build_adk_session_key(
     shared: &Arc<SharedData>,
     channel_id: serenity::ChannelId,
     provider: &ProviderKind,
-    // #4658: when set (scheduled-snapshot turns), the key is derived from this
-    // label instead of the channel name, so the reserved turn gets a distinct
-    // `sessions.session_key` and never overwrites the channel's live session row
-    // (AC-2; independent of the #4634 session_key collision class).
     session_basis_override: Option<&str>,
 ) -> Option<String> {
     let channel_name = if session_basis_override.is_some() {
-        // Override short-circuits the channel-name lookup entirely, so a
-        // snapshot turn never needs (and never touches) the channel's session.
         None
     } else {
         let from_memory = {
@@ -58,10 +52,6 @@ pub async fn turn_session_key(
     build_adk_session_key(shared, channel_id, provider, None).await
 }
 
-/// #4658 session-isolation guard: choose the session-key basis. When a
-/// scheduled-snapshot override is present it always wins over the channel name,
-/// so the derived `sessions.session_key` can never collide with the channel's
-/// live session (AC-2). Returns `None` only when neither source is available.
 pub(in crate::services::discord) fn resolve_session_key_basis(
     session_basis_override: Option<&str>,
     channel_name: Option<&str>,
@@ -149,9 +139,6 @@ pub fn derive_adk_session_info(
     "AgentDesk 작업 진행 중".to_string()
 }
 
-/// Persist the origin classification at turn start. Every started turn overwrites
-/// the previous marker, so an ordinary interactive turn can never inherit a
-/// dispatched-origin marker from an older turn.
 pub async fn record_turn_start_origin(
     shared: &SharedData,
     session_key: Option<&str>,
@@ -204,10 +191,6 @@ pub use super::session_status_hook::{
 mod selector;
 pub use selector::{clear_provider_session_id, finish_provider_reset};
 
-/// Fetch the stored executable provider session selector from DB for a given session_key.
-/// Prefer the server-resolved `session_id` field: it may distrust a stale
-/// legacy `claude_session_id` when the raw provider selector points at the
-/// growing transcript. Legacy fields remain fallbacks for older endpoints.
 pub async fn fetch_provider_session_id(
     session_key: &str,
     provider: &ProviderKind,
@@ -257,13 +240,6 @@ async fn fetch_provider_session_id_once(
             return None;
         }
     };
-    // #107: Filter empty strings — a stale clear path may have stored ""
-    // instead of NULL; treat it as no session ID.
-    // Also try session_id field as fallback for provider-agnostic lookup.
-    // #4091: GET /claude-session-id resolves `session_id` after freshness
-    // checking `claude_session_id` against `raw_provider_session_id`. Trust that
-    // selected field first so a frozen transient Claude transcript cannot shadow
-    // the still-growing raw provider session.
     let field = |key: &str| json.get(key).and_then(serde_json::Value::as_str);
     let selector = field("session_id")
         .or_else(|| field("claude_session_id"))
@@ -523,14 +499,10 @@ mod session_key_basis_tests {
         );
     }
 
-    // #4658 session-isolation guard. Mutation proof: make
-    // `resolve_session_key_basis` ignore the override (always return the channel
-    // name) and both the override-wins and non-collision assertions below fail.
     #[test]
     fn snapshot_override_wins_over_channel_name() {
         let basis = resolve_session_key_basis(Some("scheduled:smsg_abc"), Some("general"));
         assert_eq!(basis.as_deref(), Some("scheduled:smsg_abc"));
-        // Falls back to the channel name only when no override is present.
         assert_eq!(
             resolve_session_key_basis(None, Some("general")).as_deref(),
             Some("general")
@@ -569,8 +541,6 @@ mod session_key_basis_tests {
 
 #[cfg(test)]
 mod compact_threshold_tests {
-    /// Rows come straight from `kv_meta`; an unreadable kv layer still resolves from YAML
-    /// and the defaults, and each outage is reported once rather than on every turn.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn codex_compact_percent_reads_kv_rows_and_reports_each_outage_once() {
         use std::sync::atomic::AtomicBool;
@@ -615,7 +585,6 @@ mod compact_threshold_tests {
 
 const CONTEXT_KV_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// Whether the last context-threshold kv read failed, so the warning fires once per outage.
 static CONTEXT_KV_READ_FAILING: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 

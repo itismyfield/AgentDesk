@@ -1,5 +1,3 @@
-//! The Hold leaf behind an Unbound `session_identity_unresolved` answer, logged once per channel
-//! until another answer settles; only labels, counts, booleans and tmux session names.
 use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
@@ -7,7 +5,6 @@ use std::sync::{LazyLock, Mutex};
 const IDENTITY_UNRESOLVED: &str = "session_identity_unresolved";
 const LISTED_OWNERS: usize = 16;
 
-/// Last leaf logged per channel; absent once the channel settles on any other answer.
 static LOGGED: LazyLock<Mutex<BTreeMap<u64, &'static str>>> = LazyLock::new(Default::default);
 
 static SUPERSEDED: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
@@ -38,7 +35,6 @@ pub(super) fn superseded(reason: &'static str) {
     }
 }
 
-/// The Hold leaf and the judgment inputs it was decided from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct HoldLeaf {
     leaf: &'static str,
@@ -90,8 +86,6 @@ fn lookup_label(lookup: &HostedLookup) -> &'static str {
     }
 }
 
-/// Logs `hold` when `answer` is `session_identity_unresolved` under a leaf not yet logged for
-/// `channel`; a superseded answer keeps the last leaf, any other answer re-arms the channel.
 pub(super) fn settle(channel: u64, answer: &'static str, hold: Option<&HoldLeaf>) {
     if answer == "superseded" {
         return;
@@ -121,7 +115,6 @@ pub(super) fn settle(channel: u64, answer: &'static str, hold: Option<&HoldLeaf>
     );
 }
 
-/// Re-arms `channel` when a read finds it Bound, so the next Unbound Hold logs again.
 pub(in crate::services::discord::turn_presence::activity) fn rearm(channel: u64) {
     LOGGED
         .lock()

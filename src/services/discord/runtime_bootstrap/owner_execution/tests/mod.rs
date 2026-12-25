@@ -131,8 +131,6 @@ async fn owner_bootstrap_pg_snapshot_precedes_restore_for_all_runtime_roles() {
     );
 }
 
-/// idle refresh ticks share one authority read instead of a transaction per channel,
-/// and a channel admitted while idle is still observed on the very next tick.
 #[tokio::test]
 async fn i8468_idle_owner_refresh_reads_once_per_tick_and_sees_new_admission_pg() {
     if !cutover::test_override::isolated_binding_case(concat!(
@@ -166,7 +164,6 @@ async fn i8468_idle_owner_refresh_reads_once_per_tick_and_sees_new_admission_pg(
     let channels = cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
     let provider = ProviderKind::Claude;
     let view = |channel| cutover::boot_snapshot().unwrap().execution(channel);
-    // Every per-channel owner read (one REPEATABLE READ tx) counts one refresh attempt.
     let reads = || pg_census::health_json(Some(&pool))["owner_refresh"]["attempts"].as_u64();
     let tick = || refresh(&provider, Some(&pool));
     await_within(tick(), WAIT_CAP).await;

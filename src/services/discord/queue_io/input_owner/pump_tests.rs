@@ -13,7 +13,6 @@ fn original(channel: u64, text: &str) -> PendingQueueItem {
     .unwrap()
 }
 
-/// An adopted owner on `channel` holding one admitted original under a fresh ticket.
 async fn admitted(
     registry: &ChannelMailboxRegistry,
     channel: u64,
@@ -35,7 +34,6 @@ async fn admitted(
     (handle, ticket, item)
 }
 
-/// A Herdr target, so the scope reads no tmux pane; `pane` names the physical writer.
 fn prepared(nonce: &str, pane: &str, frame: &str, sources: &[&str]) -> PreparedPayload {
     PreparedPayload {
         frame: frame.into(),
@@ -51,7 +49,6 @@ fn clock() -> Clock {
     Arc::new(|| 10_000)
 }
 
-/// Two owners writing one pane take turns and both deliver; on another pane they overlap.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn same_target_attempts_run_one_at_a_time_and_other_targets_overlap() {
     use std::time::Duration;

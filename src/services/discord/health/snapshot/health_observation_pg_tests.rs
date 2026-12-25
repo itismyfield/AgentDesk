@@ -1,6 +1,3 @@
-//! `/api/health` over real HTTP and a real database with stalled mailbox actors: the actor reads
-//! and the database reads end by one deadline, and the existing gates still refuse the result.
-
 use std::net::SocketAddr;
 use std::path::Path;
 use std::process::Command;
@@ -19,7 +16,6 @@ use crate::services::discord::host_teardown_gate::test_support::nameless_turn;
 const RTT: Duration = Duration::from_millis(300);
 const BUDGET: Duration = Duration::from_secs(2);
 
-/// A migrated database and a pool that reaches it through a latency and stall proxy.
 pub(in crate::services::discord::health) struct Db {
     db: TestPostgresDb,
     seed: sqlx::PgPool,
@@ -28,7 +24,6 @@ pub(in crate::services::discord::health) struct Db {
 }
 
 impl Db {
-    /// Opens `warm` connections before the proxy adds `delay`, so requests find them idle.
     pub(in crate::services::discord::health) async fn start(delay: Duration, warm: usize) -> Self {
         let db = TestPostgresDb::create().await;
         let seed = db.connect_and_migrate().await;
@@ -54,7 +49,6 @@ impl Db {
     }
 }
 
-/// Serves the API router under `/api`, the path the self-watchdog probes.
 pub(in crate::services::discord::health) async fn serve(
     pool: &sqlx::PgPool,
     registry: Arc<HealthRegistry>,
@@ -76,7 +70,6 @@ pub(in crate::services::discord::health) async fn serve(
     addr
 }
 
-/// One GET over loopback; the elapsed time runs to the body's last byte.
 pub(in crate::services::discord::health) async fn http_get(
     addr: SocketAddr,
     path: &str,
@@ -107,7 +100,6 @@ pub(in crate::services::discord::health) fn runtime() -> tokio::runtime::Runtime
         .unwrap()
 }
 
-/// A connected gateway provider, the shape deploy readiness accepts when nothing else is wrong.
 pub(in crate::services::discord::health) async fn gateway(
     registry: &HealthRegistry,
 ) -> Arc<crate::services::discord::SharedData> {
@@ -154,7 +146,6 @@ fn health_handler_actor_and_db_share_one_deadline() {
             "{failures:?}"
         );
         assert_eq!(failures.len(), 1, "{failures:?}");
-        // The actor reads ran to the deadline, so the bulk session read had nothing left.
         assert!(mailbox(&body, "claude", thread).is_none());
         for channel in [slow, normal] {
             let row = mailbox(&body, "claude", channel).unwrap();
@@ -171,7 +162,6 @@ fn health_handler_actor_and_db_share_one_deadline() {
     });
 }
 
-/// Every executable on PATH except jq, so the readiness predicate takes its jq-less path.
 fn path_without_jq(farm: &Path) -> std::ffi::OsString {
     for dir in std::env::split_paths(&std::env::var_os("PATH").unwrap()) {
         for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -184,7 +174,6 @@ fn path_without_jq(farm: &Path) -> std::ffi::OsString {
     farm.as_os_str().to_owned()
 }
 
-/// Whether the deploy readiness predicate accepts `body`, with or without jq.
 fn deploy_ready(body: &Value, jq: bool) -> bool {
     let farm = tempfile::tempdir().unwrap();
     let mut command = Command::new("bash");
@@ -212,8 +201,6 @@ fn deploy_ready(body: &Value, jq: bool) -> bool {
     }
 }
 
-/// With and without jq, readiness refuses a stalled actor's public body, which names no channel,
-/// and accepts the same node without that actor or with one answering 1.2s after its read arrived.
 #[test]
 fn health_timeout_consumers_keep_existing_gates() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -234,7 +221,6 @@ fn health_timeout_consumers_keep_existing_gates() {
     parked_turn(&parked, &shared, stalled);
     parked_turn(&slow_parked, &slow_shared, slow);
     let mut slow_parked = Some(slow_parked);
-    // Dropped after `block_on`: the driver hands back a runtime, which cannot drop in async code.
     let mut driver = None;
     main.block_on(async {
         let db = Db::start(Duration::ZERO, 4).await;
@@ -243,8 +229,6 @@ fn health_timeout_consumers_keep_existing_gates() {
             let addr = serve(&db.pool, registry.clone()).await;
             let slow_actor = Arc::ptr_eq(registry, &slow_registry);
             let (_, mut body, elapsed) = if slow_actor {
-                // Nothing else reads this channel, so the barrier's first Snapshot is the request's
-                // own and the 1.2s runs from its arrival, not from before the connection.
                 let mut barrier = slow_shared.mailboxes.install_health_barrier_for_test(slow);
                 barrier.release();
                 let answer_late = async {
@@ -261,7 +245,6 @@ fn health_timeout_consumers_keep_existing_gates() {
                 !slow_actor || elapsed >= Duration::from_millis(1_150),
                 "the actor was not slow: {elapsed:?}"
             );
-            // No dashboard is built in tests; the axis is not what this test exercises.
             body["dashboard"] = true.into();
             bodies.push(body);
         }

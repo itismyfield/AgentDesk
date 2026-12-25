@@ -1,11 +1,3 @@
-//! Census and production replay over `tests/e2e/tui_relay/scenarios`.
-//!
-//! Each scenario file is the only source of truth for its own class and for
-//! why an excluded one is excluded; nothing here carries a per-scenario list.
-//! The pinned census is the independent half of the comparison, so adding,
-//! deleting or reclassifying a file fails here instead of quietly moving the
-//! executed count.
-
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -18,8 +10,6 @@ use crate::services::session_backend::{StreamLineState, process_claude_transcrip
 const SCENARIO_SUBDIR: &str = "tests/e2e/tui_relay/scenarios";
 const RUNNABLE_CLASS: &str = "fixture";
 
-// Pinned on purpose. Derive these from the scan instead and the census becomes
-// an identity that stays green when a scenario file is deleted or added.
 const CENSUS_FIXTURE: usize = 1;
 const CENSUS_LIVE: usize = 25;
 const CENSUS_UNSUPPORTED: usize = 2;
@@ -95,7 +85,6 @@ fn is_runnable(scenario: &Scenario) -> bool {
     scenario.coverage_class == RUNNABLE_CLASS
 }
 
-/// The reason an excluded scenario is excluded, read back out of its own file.
 fn exclusion_reason(scenario: &Scenario) -> String {
     match scenario.coverage_class.as_str() {
         "live" => format!(

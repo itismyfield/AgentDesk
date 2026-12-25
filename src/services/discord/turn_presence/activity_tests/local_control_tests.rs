@@ -4,7 +4,6 @@ fn user(id: String, content: String, meta: bool) -> serde_json::Value {
     json!({"type":"user","isMeta":meta,"uuid":id,"message":{"role":"user","content":content}})
 }
 
-/// The rows Claude Code writes once an `/effort` selector closes, whether applied or cancelled.
 fn effort(id: &str, args: &str, stdout: &str) -> [serde_json::Value; 3] {
     let caveat = "<local-command-caveat>The command below was run directly in Claude Code, not sent \
         to you as a request, and its output goes straight to the user.</local-command-caveat>";
@@ -22,8 +21,6 @@ fn effort(id: &str, args: &str, stdout: &str) -> [serde_json::Value; 3] {
     ]
 }
 
-/// An `/effort` echo after a closed turn stays idle and never ages into `open_without_progress`;
-/// a real prompt still opens, and inside a real turn the echo changes neither busy nor stale.
 #[test]
 fn an_effort_echo_reads_idle_while_real_prompts_keep_their_turn() {
     let root = tempfile::tempdir().unwrap();

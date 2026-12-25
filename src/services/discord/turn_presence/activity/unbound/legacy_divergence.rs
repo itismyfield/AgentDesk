@@ -1,4 +1,3 @@
-//! Read-only local row witnesses let historical Legacy locators reach inventory absence checks.
 use super::*;
 use crate::services::discord::session_identity::SessionIdentity;
 use sqlx::{PgPool, Row};

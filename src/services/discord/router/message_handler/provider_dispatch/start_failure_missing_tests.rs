@@ -1,4 +1,3 @@
-//! A normalized start failure settles its exact members once, never retaining them for retry.
 use super::*;
 use crate::services::discord::queue_io::input_owner::drive::claim_turn;
 use poise::serenity_prelude::ChannelId;

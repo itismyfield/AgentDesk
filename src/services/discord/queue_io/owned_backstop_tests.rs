@@ -17,7 +17,6 @@ use poise::serenity_prelude::ChannelId;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Counts every kick a backstop fires at `channel`; no kick runs past the count.
 fn kicks(channel: ChannelId) -> (Arc<AtomicUsize>, impl Drop) {
     let count = Arc::new(AtomicUsize::new(0));
     let seen = count.clone();
@@ -35,7 +34,6 @@ fn kicks(channel: ChannelId) -> (Arc<AtomicUsize>, impl Drop) {
     (count, hook)
 }
 
-/// Whether the drive granted a front, even if its handoff has already settled.
 async fn granted(mailbox: &ChannelMailboxHandle) -> bool {
     let read = mailbox.v2_request(|slot| {
         Ok(slot
@@ -233,7 +231,6 @@ async fn a_schedule_coalesced_while_the_owner_check_answers_wakes_the_owner_once
     );
 }
 
-/// Finishing the first kick cannot acknowledge a request that arrived during that kick.
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn a_coalesced_request_is_acknowledged_only_after_its_own_evaluation() {
     let channel = ChannelId::new(7_676_206);

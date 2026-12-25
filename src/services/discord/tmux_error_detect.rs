@@ -7,9 +7,6 @@ pub fn is_prompt_too_long_message(text: &str) -> bool {
         || lower.contains("context window")
 }
 
-/// A bounded diagnosis category for untyped provider prose.
-///
-/// This type intentionally carries no source text and no terminal authority.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderProseDiagnostic {
     Authentication,

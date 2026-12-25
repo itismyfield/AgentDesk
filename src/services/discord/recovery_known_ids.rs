@@ -1,57 +1,17 @@
-//! #5191 — the identity set the Discord catch-up recovery scan treats as
-//! "already known", i.e. messages it must NOT re-enqueue.
-//!
-//! Three sources make up that set, and they must be read together or the
-//! union develops a hole:
-//!
-//! 1. `intervention_queue` — entries still waiting their turn.
-//! 2. `active_user_message_id` — the message whose turn currently holds the slot.
-//! 3. `pending_user_dispatch` — the #3167 dequeue→claim reservation, covering
-//!    the window where a head has left the queue but has not yet claimed the
-//!    slot. Source 1 and 2 are both blind there.
-//!
-//! Extracted from `discord/mod.rs` so the recovery-dedup contract and its tests
-//! live in a non-giant module (`giant_file_ratchet`).
-
 use poise::serenity_prelude as serenity;
 use serenity::MessageId;
 
 use crate::services::turn_orchestrator::ChannelMailboxSnapshot;
 
-/// Which of the three sources answered for a known id.
-///
-/// #5996: the union below erases the provenance, and a consumer that only
-/// SKIPS on membership does not miss it. One that also RETIRES state does:
-/// `docs/relay-state-contract.md` I20 lets `catch_up`'s phase-2 checkpoint
-/// advance past a message "only on evidence of dispatch or answer", and the
-/// three arms do not agree on whether they carry that evidence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecoveryKnownIdArm {
-    /// `intervention_queue`. Presence says the message was ACCEPTED for a
-    /// turn, never that a turn took it — a queued entry that is dropped before
-    /// it drains was never dispatched at all.
     Queued,
-    /// The #3167 dequeue→claim reservation. The head left the queue and has
-    /// not yet claimed the slot, so no turn has taken it either. An orphaned
-    /// marker deliberately reads as NOT live (see
-    /// [`live_pending_dispatch_message_ids`]) so recovery stays reachable;
-    /// a checkpoint advanced during the live window forecloses the very rescan
-    /// that fallback exists to reach.
     PendingDispatch,
-    /// #6035 — the active turn's merged head absorbed this id. The content runs
-    /// in that turn, but the turn may still end undelivered: not evidence.
     AbsorbedActiveTurn,
-    /// `active_user_message_id` — `try_start_turn` stamped THIS message onto
-    /// the slot the current turn holds.
     ActiveTurn,
-    /// A durable successful claim, retained after the turn ends; not delivery proof.
     Dispatched,
-    /// A V2 queue file's settled history: its owner confirmed this input delivered.
     V2Delivered,
-    /// A busy-turn injection put this message into a pane that recorded it.
     InjectedObserved,
-    /// A busy-turn injection may have put this message into a pane; it is never resent on its
-    /// own, so it passes like delivery evidence without being any.
     InjectedUnconfirmed,
 }
 
@@ -68,9 +28,6 @@ pub fn queued_message_ids(snapshot: &ChannelMailboxSnapshot) -> std::collections
     ids
 }
 
-/// True when the mailbox still holds a LIVE dequeue→claim reservation, i.e. a
-/// message that has already left `intervention_queue` but has not yet been
-/// stamped onto `active_user_message_id` by `try_start_turn`.
 fn live_pending_dispatch_message_ids(snapshot: &ChannelMailboxSnapshot) -> Vec<MessageId> {
     let Some(reserved_id) = snapshot.pending_user_dispatch else {
         return Vec::new();
@@ -89,25 +46,13 @@ fn live_pending_dispatch_message_ids(snapshot: &ChannelMailboxSnapshot) -> Vec<M
     ids
 }
 
-/// The known-id union, each id carrying the arm that answered for it.
-///
-/// [`recovery_known_arms_and_ids`] returns this map with its key set from one
-/// walk, so the scan's membership and provenance views cannot drift apart.
 fn recovery_known_id_arms(
     snapshot: &ChannelMailboxSnapshot,
 ) -> std::collections::HashMap<u64, RecoveryKnownIdArm> {
-    // Weakest evidence first: a later insert overwrites an earlier one, so an
-    // id claimed by two arms keeps the strongest claim.
     let mut arms: std::collections::HashMap<u64, RecoveryKnownIdArm> = queued_message_ids(snapshot)
         .into_iter()
         .map(|id| (id, RecoveryKnownIdArm::Queued))
         .collect();
-    // #5191: the dequeue→claim window. Between the drain popping an
-    // intervention and `try_start_turn` setting `active_user_message_id`, the
-    // message id lives in NEITHER of the two other sets, so a catch-up scan
-    // landing inside that window classified it `Recover` and enqueued a second
-    // copy — one user message, two turns. The reservation marker is the only
-    // in-mailbox evidence covering that gap, so recovery must consult it too.
     for reserved_id in live_pending_dispatch_message_ids(snapshot) {
         arms.insert(reserved_id.get(), RecoveryKnownIdArm::PendingDispatch);
     }
@@ -127,8 +72,6 @@ pub fn recovery_known_message_ids(
     recovery_known_id_arms(snapshot).into_keys().collect()
 }
 
-/// #5996: the provenance map and its key set from one walk, for scans that need
-/// both membership and the arm behind it.
 pub fn recovery_known_arms_and_ids(
     snapshot: &ChannelMailboxSnapshot,
 ) -> (
@@ -148,7 +91,6 @@ mod recovery_known_message_ids_tests {
     use super::*;
 
     const RESERVED: u64 = 1_567_184_533_400_000_014;
-    /// An id the reserved head absorbed by merging — it is NOT the primary.
     const MERGED_SOURCE: u64 = 1_567_184_533_400_000_000;
 
     fn queued_intervention(message_id: u64) -> crate::services::turn_orchestrator::Intervention {
@@ -195,9 +137,6 @@ mod recovery_known_message_ids_tests {
         }
     }
 
-    /// #5191 regression: a message popped from the queue but not yet stamped
-    /// onto `active_user_message_id` must still read as known, or the catch-up
-    /// scan recovers it a second time and one user message runs two turns.
     #[test]
     fn live_dequeue_to_claim_reservation_is_known() {
         let snapshot = snapshot_with_reservation(Some(live_until()), false);
@@ -210,8 +149,6 @@ mod recovery_known_message_ids_tests {
         assert!(recovery_known_message_ids(&snapshot).contains(&RESERVED));
     }
 
-    /// The suppression must not outlive the reservation: an orphaned marker
-    /// falls back to `Recover` so a genuinely unanswered message is never lost.
     #[test]
     fn orphaned_reservation_does_not_suppress_recovery() {
         let snapshot = snapshot_with_reservation(Some(Instant::now()), false);
@@ -224,10 +161,6 @@ mod recovery_known_message_ids_tests {
         assert!(!recovery_known_message_ids(&snapshot).contains(&RESERVED));
     }
 
-    /// #5191 codex review P1: a merged head keeps the NEWEST message as the
-    /// primary while still answering for the ids it absorbed. Reserving only
-    /// the primary left those absorbed ids visible to the catch-up scan for
-    /// the whole dequeue→claim window, so their content ran a second time.
     #[test]
     fn live_reservation_covers_merged_source_ids_not_just_the_primary() {
         let snapshot = snapshot_with_reservation_sources(
@@ -243,9 +176,6 @@ mod recovery_known_message_ids_tests {
         );
     }
 
-    /// #5996: the union erased which source answered. Each arm must be
-    /// recoverable, or `catch_up` cannot tell a dispatched message from a
-    /// merely queued one.
     #[test]
     fn each_source_reports_its_own_arm() {
         const QUEUED: u64 = 1_564_166_000_000_000_000;
@@ -266,7 +196,6 @@ mod recovery_known_message_ids_tests {
         );
     }
 
-    /// The two views are one walk: whatever the map keys, the set contains.
     #[test]
     fn known_ids_are_exactly_the_arm_map_keys() {
         const QUEUED: u64 = 1_564_166_000_000_000_002;
@@ -286,8 +215,6 @@ mod recovery_known_message_ids_tests {
         );
     }
 
-    /// An id both queued and stamped active keeps the arm that can move a
-    /// checkpoint; resolving it the other way would re-open #5996 for it.
     #[test]
     fn active_turn_outranks_a_stale_queue_entry_for_the_same_id() {
         const BOTH: u64 = 1_564_166_000_000_000_003;
@@ -302,8 +229,6 @@ mod recovery_known_message_ids_tests {
         );
     }
 
-    /// The merged ids inherit the reservation's liveness — an orphaned marker
-    /// must not suppress them either.
     #[test]
     fn orphaned_reservation_does_not_suppress_merged_source_ids() {
         let snapshot = snapshot_with_reservation_sources(

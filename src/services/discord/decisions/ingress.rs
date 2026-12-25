@@ -1,6 +1,3 @@
-//! Messages under a Decision forum belong to the Decision service and never reach the agent's
-//! ordinary intake. The forums are the ones recorded as ready plus the configured overrides.
-
 use std::collections::HashSet;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -10,7 +7,6 @@ use sqlx::PgPool;
 
 use crate::config::decisions::DecisionsConfig;
 
-/// How long one read of the forum set is reused; a forum recorded since shows up within it.
 const REFRESH: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
@@ -25,8 +21,6 @@ pub(super) fn remember(parent: u64) {
     }
 }
 
-/// Every Decision forum a guard may know: the ready rows and the configured overrides. A forum
-/// whose create is still unknown has no id yet, so nothing is matched for it.
 pub(crate) async fn load_forums(
     pool: Option<&PgPool>,
     config: &DecisionsConfig,
@@ -47,8 +41,6 @@ pub(crate) async fn load_forums(
 }
 
 impl Forums {
-    /// Whether `parent` is a Decision forum. A configured forum is one whatever was read before;
-    /// a read that fails keeps the last known set, so a forum already seen stays closed.
     pub(crate) async fn contains(
         &self,
         pool: Option<&PgPool>,
@@ -83,7 +75,6 @@ impl Forums {
     }
 }
 
-/// The thread's parent as the gateway cache holds it, for when the caller's own read failed.
 fn cached_parent(
     ctx: &serenity::Context,
     message: &serenity::Message,

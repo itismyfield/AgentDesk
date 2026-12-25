@@ -11,7 +11,6 @@ use crate::services::provider::CancelToken;
 use crate::services::turn_orchestrator::{ChannelMailboxRegistry, PendingQueueItem};
 use crate::test_support::wait::{WAIT_CAP, await_within};
 
-/// Whether the channel's queue has an owner, and whether the legacy queue also holds a backlog.
 #[derive(Clone, Copy, Debug)]
 struct Case {
     owned: bool,
@@ -95,7 +94,6 @@ fn a_stop_fallback_resumes_the_waiting_input_once_after_its_cleanup() {
                 "{case:?}: the judged turn was stopped"
             );
 
-            // Only an emptied bus ends the count; a lagged or closed one could hide an event.
             let mut eligible = 0;
             loop {
                 match events.try_recv() {

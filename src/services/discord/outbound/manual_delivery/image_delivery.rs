@@ -1,5 +1,3 @@
-//! A binary create-message reuses the manual reservation and durable row nonce.
-
 use super::*;
 use crate::services::message_outbox::OutboxAttachment;
 
@@ -59,7 +57,6 @@ impl SerenityManualOutboundClient {
         attachment: OutboxAttachment<'_>,
         nonce: &str,
     ) -> Result<String, DispatchMessagePostError> {
-        // Serenity owns the upload buffer; this copy occurs after the claim transaction.
         let file = serenity::CreateAttachment::bytes(attachment.data.to_vec(), attachment.filename);
         self.post(
             channel,

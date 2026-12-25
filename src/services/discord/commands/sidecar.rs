@@ -6,7 +6,6 @@ use super::super::sidecar_interaction::{
 };
 use super::super::{Context, Error, check_auth};
 
-/// /sidecar — iPad Sidecar 연결/해제 (호스트 Mac·기기를 드롭다운으로 선택)
 #[poise::command(slash_command, rename = "sidecar")]
 pub(in crate::services::discord) async fn cmd_sidecar(ctx: Context<'_>) -> Result<(), Error> {
     let user_id = ctx.author().id;

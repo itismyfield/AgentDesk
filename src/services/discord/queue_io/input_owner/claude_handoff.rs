@@ -20,7 +20,6 @@ pub fn bound_pane(plan: &HerdrTurnPlan) -> Option<(Arc<dyn CodexPane>, String, s
     Some((pane, format!("{}#{}", at.socket_addr, at.pane_id), target))
 }
 
-/// Observes the supplied host without resolving a replacement execution.
 pub fn observe_busy(
     channel: u64,
     logical: &str,
@@ -29,7 +28,6 @@ pub fn observe_busy(
 ) -> BusyObservation {
     let plan = match host {
         TurnHost::Hosted(plan) => plan,
-        // Lifecycle refusals and returns keep the existing driver's recovery policy.
         TurnHost::NonTerminal | TurnHost::Refused(_) => {
             return BusyObservation::only(BusyState::Idle);
         }

@@ -189,7 +189,6 @@ fn settle_refused(submission: &IntakeSubmission) {
     }
 }
 
-/// A queued original is released only after Discord acknowledges its terminal notice.
 pub(super) async fn notify_failed_writer_custody(
     http: &poise::serenity_prelude::Http,
     provider: &str,

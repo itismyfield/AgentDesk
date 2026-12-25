@@ -118,11 +118,6 @@ pub(super) async fn handle_race_loss_enqueue(
     )
     .await;
 
-    // #4078: a blind post-enqueue kick here would self-feed a
-    // KICKOFF -> race-loss -> requeue loop while the race winner still holds
-    // the token; the helper above suppresses it and kicks only if the
-    // channel is already idle by the time the enqueue lands.
-
     let ids = (channel_id, user_msg_id);
     crate::services::discord::router::enqueue_loss::notify_if_lost(
         http,
@@ -150,8 +145,6 @@ pub(super) async fn handle_race_loss_enqueue(
 
     if !enqueue_outcome.enqueued {
         let ts = chrono::Local::now().format("%H:%M:%S");
-        // #2728: log which refusal branch fired so race-loss dedup
-        // incidents can be classified without re-reading code.
         tracing::info!(
             "  [{ts}] 🔁 RACE: race-lost intervention refused by mailbox (channel {}, refusal_reason={}); no duplicate queue entry retained",
             channel_id,
@@ -163,9 +156,6 @@ pub(super) async fn handle_race_loss_enqueue(
         return Ok(());
     }
 
-    // #1116/#2036: enqueue already happened above, then the marker path
-    // rechecks ownership after the Discord await so a fast dequeue cannot
-    // leave a stale 📬 behind.
     let emoji = crate::services::discord::queue_reactions::QUEUE_STANDALONE_PENDING_REACTION;
     mailbox_reaction::note_queue_pending(
         shared,
@@ -199,9 +189,6 @@ pub(super) async fn handle_race_loss_enqueue(
         );
     }
     let ts = chrono::Local::now().format("%H:%M:%S");
-    // #5170: only the mailbox start-turn claim can be lost to "another turn".
-    // A transition-busy requeue has no winning opponent to name, and saying so
-    // sent operators looking for a competing turn that was never there.
     match cause {
         QueuedIntakeCause::RaceLoss => tracing::info!(
             "  [{ts}] 🔀 RACE: message queued (another turn won), channel {}",

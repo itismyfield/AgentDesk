@@ -1,5 +1,3 @@
-//! Discord runtime test fixtures shared by the crate's tests.
-
 use super::{Arc, ChannelId, SharedData};
 #[cfg(unix)]
 use super::{ProviderKind, queue_dispatch, serenity, shared_state};
@@ -61,7 +59,6 @@ pub async fn serenity_context(proxy: String, gateway_url: String) -> serenity::C
     gateway_context_for_test(http, gateway_url).await
 }
 
-/// A real context whose REST calls go through `http` and whose shard dials `gateway_url`.
 #[cfg(unix)]
 pub async fn gateway_context_for_test(
     http: Arc<serenity::Http>,
@@ -166,14 +163,11 @@ pub fn input_queue_path_for_test(shared: &SharedData, channel: u64) -> std::path
         .0
 }
 
-/// Bytes and mtime of a durable record; `None` when it does not exist.
 pub fn fingerprint(path: &std::path::Path) -> Option<(Vec<u8>, std::time::SystemTime)> {
     let bytes = std::fs::read(path).ok()?;
     Some((bytes, std::fs::metadata(path).ok()?.modified().ok()?))
 }
 
-/// Hands `channel`'s input to its V2 owner: one front an attempt carries and, when `waiting`, one
-/// input behind it. The V1 queue stays empty.
 pub async fn v2_attempted_front(
     shared: &SharedData,
     provider: &crate::services::provider::ProviderKind,
@@ -192,7 +186,6 @@ pub async fn v2_attempted_front(
             "queued_generation": 1, "text": format!("queued {id}")}))
         .unwrap()
     };
-    // Clear of `channel + 1`, which fixtures use as the active turn's message.
     let (front, behind) = (item(channel.get() + 101), item(channel.get() + 102));
     let attempt = serde_json::json!({"nonce": "front", "provider": provider.as_str(),
         "target": {"host": "tmux", "owner": format!("front-{channel}"), "root": "/test", "execution_nonce": "e"},

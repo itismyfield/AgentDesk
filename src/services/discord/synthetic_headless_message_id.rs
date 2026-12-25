@@ -1,15 +1,10 @@
-/// Lower bound of the synthetic-headless message-id range. Real Discord
-/// snowflake ids never reach this value, so any id at or above it is a
-/// synthetic id (headless placeholders or internal turns).
 pub const SYNTHETIC_HEADLESS_MESSAGE_ID_FLOOR: u64 =
     crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE;
 
 pub use crate::services::tui_input::input_key::is_synthetic_headless_message_id_raw;
 
-/// First id of the internal headless turn range; such ids name no Discord message.
 pub const INTERNAL_MESSAGE_ID_START: u64 = 9_000_000_000_000_000_000;
 
-/// Intake skips reactions, placeholder replies and message references for these ids.
 pub fn is_internal_message_id(msg_id: poise::serenity_prelude::MessageId) -> bool {
     msg_id.get() >= INTERNAL_MESSAGE_ID_START
 }

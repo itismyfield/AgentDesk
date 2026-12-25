@@ -11,7 +11,6 @@ pub(in crate::services::discord) enum UsageFooterAction {
     Off,
 }
 
-/// /usage-footer [on|off] — 이 채널의 턴 푸터 쿼터 표시를 바꿉니다
 #[poise::command(slash_command, rename = "usage-footer")]
 pub(in crate::services::discord) async fn cmd_usage_footer(
     ctx: Context<'_>,

@@ -512,7 +512,6 @@ async fn regression_4109_pre_migration_untracked_queue_markers_still_remove_reac
     let _root = scoped_runtime_root();
     let shared = crate::services::discord::make_shared_data_for_tests();
 
-    // A plus without a legacy queue record is an absorption receipt and stays intact.
     for (index, emoji) in ['📬', '📥', '🔄', '➕'].into_iter().enumerate() {
         let reconciler = TurnViewReconciler::default();
         let target = target_with(

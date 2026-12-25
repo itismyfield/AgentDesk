@@ -1,4 +1,3 @@
-//! Busy source decisions through the owner's real intake, with only a Herdr socket behind it.
 use super::*;
 use crate::services::discord::queue_io::input_owner::admission::{
     Admission as OwnerAdmission, AdmissionTicket, admit,
@@ -265,7 +264,6 @@ impl Intake {
         let generation = discord::runtime_store::generation_path().unwrap();
         std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
         std::fs::write(generation, "1").unwrap();
-        // The bootstrap transcript has the identities native Claude rows carry before O reopens it.
         let records = std::fs::read_to_string(&started.path).unwrap();
         let records: Vec<_> = records
             .lines()
@@ -394,7 +392,6 @@ impl Intake {
                 let poise::serenity_prelude::Channel::Guild(child) = channel else {
                     panic!("expected a Discord thread");
                 };
-                // The fixture has just created the Discord thread with no Legacy body offers.
                 assert!(cutover::record_thread_child(&child, true));
             }
             let mut shared =
@@ -1111,7 +1108,6 @@ fn an_input_before_source_promotion_wakes_once_on_its_authentic_hook_pg() {
         CHANNEL,
         Some(Arc::new(move || finished.notify_one())),
     ));
-    // The authentic ingress owns its own runtime; send outside Intake's block_on.
     assert_eq!(
         started.hook(
             &fx,

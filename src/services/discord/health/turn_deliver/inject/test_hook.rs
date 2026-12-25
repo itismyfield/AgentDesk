@@ -7,8 +7,6 @@ use super::super::{HumanInputRequest, StartAttempt};
 
 static GATEWAYLESS: Mutex<Option<HashMap<u64, Arc<Notify>>>> = Mutex::new(None);
 
-/// Lets the channel's deliver start run without a gateway context: the headless start's own
-/// transition wait and mailbox claim, nothing after. The signal fires as each start begins.
 pub(crate) fn start_without_gateway(channel_id: u64) -> Arc<Notify> {
     let mut starts = GATEWAYLESS.lock().unwrap_or_else(|e| e.into_inner());
     let starts = starts.get_or_insert_with(HashMap::new);
@@ -36,7 +34,6 @@ pub(in crate::services::discord::health::turn_deliver) fn start<'a>(
     })
 }
 
-/// What one gatewayless start saw as it began: its GUID's episode and its prompt's contract.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct StartSeen {
     pub episode: Option<String>,

@@ -1,4 +1,3 @@
-//! Exact owner evidence fills empty slots and prevents conflicting claims from proving absence.
 use std::collections::BTreeMap;
 use std::sync::Arc;
 

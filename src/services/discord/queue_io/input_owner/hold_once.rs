@@ -1,5 +1,3 @@
-//! A hold (same original, typed reason, mailbox actor, writer claim) logs, notices and arms once;
-//! A→B→A or a new original is a new hold, and this in-memory record resets on restart.
 #![cfg(unix)]
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -13,7 +11,6 @@ use crate::services::turn_orchestrator::{
     ChannelMailboxHandle, ChannelMailboxSnapshot, RecoveryDoneSignal,
 };
 
-/// Why a front is held, without the paths, nonces, times or wording an error string carries.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Reason(Refusal);
 
@@ -27,7 +24,6 @@ impl Reason {
     }
 }
 
-/// One hold: the original's routing identity, its typed reason and the generations judging it.
 pub struct Episode {
     ticket: Option<String>,
     message: u64,
@@ -99,7 +95,6 @@ tokio::task_local! {
     static JUDGED: RefCell<Option<Episode>>;
 }
 
-/// Returns the hold identity evaluated by this handoff, including its writer generation.
 pub(super) async fn judge<T>(handoff: impl Future<Output = T>) -> (T, Option<Episode>) {
     JUDGED
         .scope(RefCell::new(None), async {
@@ -109,14 +104,12 @@ pub(super) async fn judge<T>(handoff: impl Future<Output = T>) -> (T, Option<Epi
         .await
 }
 
-/// Checks the effect decision and carries its original identity back to the drive.
 pub fn effects_repeated(channel: u64, episode: Episode) -> bool {
     let repeated = recent().get(&channel) == Some(&episode);
     let _ = JUDGED.try_with(|judged| judged.replace(Some(episode)));
     repeated
 }
 
-/// Records how the channel's pass ended: a hold, or `None` for anything else, which ends it.
 pub(super) fn record(channel: u64, episode: Option<Episode>) -> Change {
     let mut recent = recent();
     let Some(episode) = episode else {

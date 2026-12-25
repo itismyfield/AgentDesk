@@ -3,7 +3,6 @@ use super::*;
 
 pub(super) const RECENT_LIMIT: u8 = 20;
 
-// Run unanswered-message recovery after phase one has retained its barriers.
 pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
     context: &SweepContext<'_, A>,
     candidate: &CatchUpChannelCandidate,
@@ -51,7 +50,6 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
         RuntimeChannelBindingStatus::Unknown => return 0,
     }
 
-    // Fetch last 20 messages (newest first — default Discord order)
     let recent = match reusable_recent {
         Some(messages) => messages,
         None => match api

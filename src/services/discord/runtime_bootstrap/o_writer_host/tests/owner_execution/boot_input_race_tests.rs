@@ -1,5 +1,3 @@
-//! Actual live dispatch, the existing catch-up enqueue boundary, and persisted queue restore.
-//! Native provider execution remains the parent fixture's counted boundary.
 use super::*;
 use crate::services::discord::queue_io::cancel_backstop_test_support::KickoffCompletion;
 use crate::services::discord::{mailbox_snapshot, queue_io};
@@ -81,7 +79,6 @@ async fn writer_boot_commit_after_ready_callback_rechecks_current_level_pg() {
             }
             assert!(f.disk().is_empty());
             f.release.add_permits(1);
-            // This ACK is after the ready callback's empty snapshot task finished.
             done.post_enqueue_snapshots(0, 1, CAP).await;
             assert!(host::process_readiness().accepts(f.channel));
             assert_eq!(f.effects.load(Ordering::SeqCst), 0);
@@ -414,7 +411,6 @@ async fn writer_boot_v2_active_front_is_held_before_busy_branch_and_resumes_once
                 );
                 assert_eq!(f.effects.load(Ordering::SeqCst), 0);
                 assert_eq!(f.checkpoints.load(Ordering::SeqCst), 2);
-                // End the unrelated active turn through the existing actor before the ready event.
                 mailbox
                     .finish_turn(
                         crate::services::turn_orchestrator::QueuePersistenceContext::new(

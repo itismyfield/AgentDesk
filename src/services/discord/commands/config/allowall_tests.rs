@@ -8,8 +8,6 @@ use poise::serenity_prelude as serenity;
 
 const MANAGED_CONFIG: &[u8] = b"server: {}\ndiscord:\n  bots:\n    main:\n      token: test-token\n      provider: claude\n      auth: {allow_all_users: true}\n";
 
-/// The registered `/allowall` takes a required on/off/status choice, and an
-/// owner's `status` answers without changing public access while `off` does.
 #[test]
 fn allowall_status_reports_without_changing_public_access() {
     let allowall = || {
@@ -46,7 +44,6 @@ fn allowall_status_reports_without_changing_public_access() {
         };
         let channel = serenity::ChannelId::new(discord_mock::CHANNEL_ID);
         let transport = ActionTransport::new(discord_mock::DiscordMockState::new()).await;
-        // Choice indexes follow the registered order: on=0, off=1, status=2.
         for (before, choice, after) in [(true, 2, true), (false, 2, false), (true, 1, false)] {
             data.shared.settings.write().await.allow_all_users = before;
             let options = serde_json::json!([{"name": "action", "type": 4, "value": choice}]);

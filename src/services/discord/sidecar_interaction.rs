@@ -1,14 +1,3 @@
-//! Native `/sidecar` slash-command interaction handling.
-//!
-//! Deterministic (no AI turn): `/sidecar` posts an ephemeral card with two
-//! string-select dropdowns (host Mac + target device) plus 연결/해제 buttons.
-//! Selecting the host Mac re-queries that Mac's connectable devices and
-//! re-renders the device dropdown, so the list reflects whichever Mac is
-//! chosen and refreshes on each (re)selection. Selections are stored in an
-//! in-memory pending map keyed by the card's message id; on button click the
-//! chosen `SidecarLauncher` action runs locally on the Mac that hosts this
-//! dcserver and over SSH on the other one.
-
 use crate::services::discord::text_reply;
 
 use std::future::Future;
@@ -27,12 +16,8 @@ use super::{Data, Error, check_auth};
 static SIDECAR_MACS: LazyLock<Vec<(String, String)>> =
     LazyLock::new(|| sidecar_hosts(&std::env::var("AGENTDESK_SIDECAR_HOSTS").unwrap_or_default()));
 
-/// How long a posted picker stays interactive before it is considered stale.
 const SIDECAR_PENDING_TTL: Duration = Duration::from_secs(30 * 60);
-/// How long to wait for connect/disconnect output (including SSH).
 const SIDECAR_ACTION_TIMEOUT: Duration = Duration::from_secs(20);
-/// Cap on the device-listing probe. Generous enough for the SSH probe; the
-/// local probe returns near-instantly so it never approaches this.
 const SIDECAR_DEVICES_TIMEOUT: Duration = Duration::from_secs(8);
 
 struct SidecarPending {
@@ -46,8 +31,6 @@ struct SidecarPending {
 static SIDECAR_PENDING: LazyLock<dashmap::DashMap<serenity::MessageId, SidecarPending>> =
     LazyLock::new(dashmap::DashMap::new);
 
-/// Record a freshly-posted picker so its dropdown selections can be tracked.
-/// `mac` is the host pre-selected at post time (the device list was queried for it).
 pub(in crate::services::discord) fn remember_sidecar_pending(
     message_id: serenity::MessageId,
     owner: serenity::UserId,
@@ -123,8 +106,6 @@ pub(in crate::services::discord) fn sidecar_local_mac() -> Option<&'static str> 
     )
 }
 
-/// `SidecarLauncher` on `mac`: the local binary for this host, otherwise over
-/// SSH (key/agent auth). `None` for a name outside the picker.
 fn sidecar_launcher(
     mac: &str,
     local_args: &[&str],
@@ -238,7 +219,6 @@ async fn sidecar_output(mut command: Command, timeout: Duration) -> io::Result<O
     match output {
         Ok(output) => output,
         Err(_) => {
-            // Tokio's kill waits for the local child to be reaped.
             child.kill().await?;
             Err(io::Error::new(
                 io::ErrorKind::TimedOut,
@@ -248,7 +228,6 @@ async fn sidecar_output(mut command: Command, timeout: Duration) -> io::Result<O
     }
 }
 
-/// List Sidecar-connectable devices as seen by the given host Mac.
 pub(in crate::services::discord) async fn list_sidecar_devices_on(mac: &str) -> Vec<String> {
     let Some((mut cmd, transport)) =
         sidecar_launcher(mac, &["devices"], "~/bin/SidecarLauncher devices")
@@ -291,9 +270,6 @@ fn select_option(
     }
 }
 
-/// Build the picker components: host-Mac dropdown, device dropdown, 연결/해제
-/// buttons. `selected_mac`/`selected_device` mark the matching option as the
-/// default so a re-rendered card keeps the user's visible choice.
 pub(in crate::services::discord) fn build_sidecar_components(
     devices: &[String],
     selected_mac: Option<&str>,
@@ -375,7 +351,6 @@ enum SidecarActionStatus {
     Unconfirmed,
 }
 
-/// Run `SidecarLauncher <action> "<device>"` on the chosen Mac.
 async fn run_sidecar_action(
     mac: &str,
     action: &str,
@@ -493,17 +468,12 @@ pub(super) async fn handle_sidecar_interaction(
                 return ephemeral_reply(ctx, component, "등록되지 않은 Sidecar 호스트입니다.")
                     .await;
             }
-            // Switching host invalidates the previously-picked device, since the
-            // device list is re-queried per Mac.
             if let Some(mut state) = SIDECAR_PENDING.get_mut(&message_id) {
                 state.mac = Some(mac.clone());
                 state.device = None;
                 state.allowed_devices.clear();
                 state.updated_at = Instant::now();
             }
-            // Defer the update (15-min window) so the per-Mac device probe (SSH
-            // for the other Mac) can run without risking the 3-second ack timeout,
-            // then re-render the device dropdown with that Mac's devices.
             component
                 .create_response(ctx, serenity::CreateInteractionResponse::Acknowledge)
                 .await?;
@@ -534,8 +504,6 @@ pub(super) async fn handle_sidecar_interaction(
                 state.device = Some(value);
                 state.updated_at = Instant::now();
             }
-            // Acknowledge without changing the card; the client keeps the
-            // visible selection and the value is now stored server-side.
             component
                 .create_response(ctx, serenity::CreateInteractionResponse::Acknowledge)
                 .await?;
@@ -555,8 +523,6 @@ pub(super) async fn handle_sidecar_interaction(
                 .await;
             };
 
-            // Defer the message update (15-min window) so the SSH/local action
-            // can run without risking the 3-second interaction timeout.
             component
                 .create_response(ctx, serenity::CreateInteractionResponse::Acknowledge)
                 .await?;
@@ -631,7 +597,6 @@ else:
                 .args([&launcher, &pid_file, &sentinel])
                 .stdout(Stdio::piped());
             if timeout {
-                // Exercise explicit timeout cleanup independently of cancellation cleanup.
                 command.kill_on_drop(false);
             }
             let budget = if timeout {
@@ -648,7 +613,6 @@ else:
                 result = &mut running => panic!("launcher exited before writing its pid: {result:?}"),
             };
             let reaped = || {
-                // Signal 0 observes the process without changing it.
                 let result = unsafe { libc::kill(pid, 0) };
                 result == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
             };

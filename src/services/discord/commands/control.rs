@@ -45,7 +45,6 @@ async fn resolve_session_key_for_clear(
         return Some(key);
     }
 
-    // Retry once across transient Discord lookup failures so selector cleanup still lands.
     for attempt in 0..2 {
         if let Some(channel_name) =
             super::super::session_runtime::fallback_channel_name(http, channel_id).await
@@ -162,7 +161,6 @@ pub(in crate::services::discord) async fn reset_provider_session_if_pending(
     Some(reset)
 }
 
-/// Consume tmux reset markers together with their stored copies before posting the notice.
 async fn defer_session_settings(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -208,8 +206,6 @@ async fn relaunch_pending_for(shared: &SharedData, channel_id: serenity::Channel
         .contains(&channel_id.get().to_string())
 }
 
-/// Drops the pendings an ended TUI's next launch reflects: relaunch, fast reset of the settings it
-/// reads and model reset, under one settings lock, so a save after this keeps its own pending.
 #[cfg(unix)]
 pub(super) async fn consume_reflected(
     shared: &Arc<SharedData>,
@@ -219,7 +215,6 @@ pub(super) async fn consume_reflected(
     let mut settings = shared.settings.write().await;
     let key = channel_id.get().to_string();
     let mut removed = settings.channel_relaunch_pending.remove(&key);
-    // The launch reads fast mode from the channel's own setting, else from its thread parent's.
     let own = settings.channel_fast_modes.contains_key(&key);
     let parent = feature_settings_parent(channel_id).filter(|_| !own);
     let fast_channel = parent.unwrap_or(channel_id);
@@ -243,7 +238,6 @@ pub(super) async fn consume_reflected(
     }
 }
 
-/// Drops the channel's pending relaunch, in memory and on disk.
 pub(super) async fn release_relaunch_pending(
     shared: &Arc<SharedData>,
     channel_id: serenity::ChannelId,
@@ -318,9 +312,7 @@ async fn clear_channel_session_state_with_audit(
         channel_id: channel_id.get(),
         ..ClearReport::default()
     };
-    // A pane effect holding the transition is waited out for the usual window, then overtaken.
     let _completion = super::super::router::SessionTransitionCompletion::new(shared, channel_id);
-    // Clear registration must reopen before completion wakes the next owner input.
     let clear_epoch = crate::services::herdr_launch::clear_epoch::begin_clear(
         provider.as_str(),
         &shared.token_hash,
@@ -360,10 +352,8 @@ async fn clear_channel_session_state_with_audit(
         return clear_teardown::finish(http, shared, provider, channel_id, report).await;
     }
     if let Some(audit) = audit.as_deref_mut() {
-        // Stage only in-memory target info before queue discard so a sessions lock cannot block clear.
         audit.checkpoint(None).await;
     }
-    // The clear commits here, in memory: no write below can restore what it discarded.
     let cleared = clear_channel_discarding_catch_up_backlog(shared, provider, channel_id).await;
     if cleared.removed_token.is_some() {
         saturating_decrement_global_active(shared);
@@ -412,10 +402,6 @@ async fn clear_channel_session_state_with_audit(
     clear_teardown::finish(http, shared, provider, channel_id, report).await
 }
 
-/// /stop — Cancel in-progress AI request
-///
-/// Interrupts the current turn while preserving its session. Native TUI turns
-/// remain observed until termination before mailbox cancellation is published.
 #[poise::command(slash_command, rename = "stop")]
 pub(in crate::services::discord) async fn cmd_stop(ctx: Context<'_>) -> Result<(), Error> {
     let user_id = ctx.author().id;
@@ -490,7 +476,6 @@ pub(in crate::services::discord) async fn cmd_stop(ctx: Context<'_>) -> Result<(
     Ok(())
 }
 
-// Dispatch aliases through the real slash action so owner checks and replies stay shared.
 pub(super) async fn run_stop(ctx: Context<'_>) -> Result<(), Error> {
     let poise::Context::Application(app) = ctx else {
         return Err("Stop aliases require a slash interaction.".into());
@@ -513,9 +498,6 @@ pub(super) fn parse_queued_message_id(raw: &str) -> Option<MessageId> {
         .map(MessageId::new)
 }
 
-/// /cancel-queued [message_id] — Pick one waiting input, or omit the ID to clear waiting inputs.
-///
-/// Running turns and inputs already being delivered continue normally.
 #[poise::command(slash_command, rename = "cancel-queued")]
 pub(in crate::services::discord) async fn cmd_cancel_queued(
     ctx: Context<'_>,
@@ -584,7 +566,6 @@ pub(in crate::services::discord) async fn cmd_cancel_queued(
     Ok(())
 }
 
-/// /clear — Clear AI conversation history
 #[poise::command(slash_command, rename = "clear")]
 pub(in crate::services::discord) async fn cmd_clear(ctx: Context<'_>) -> Result<(), Error> {
     ctx.defer().await?;
@@ -594,7 +575,6 @@ pub(in crate::services::discord) async fn cmd_clear(ctx: Context<'_>) -> Result<
         text_reply::say(ctx, "권한이 없어 세션을 초기화하지 않았어요.").await?;
         return Ok(());
     }
-    // Mutating tier like /stop and /resume: any authorized user passes this gate.
 
     {
         log_command_received!(ctx.channel_id().get(), user_name, "/clear");

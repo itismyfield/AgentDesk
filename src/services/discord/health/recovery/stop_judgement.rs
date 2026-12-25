@@ -1,5 +1,3 @@
-//! A provider channel's turn stop, judged before its first write and carried out on that verdict.
-
 use crate::db::dispatched_sessions::termination::KillExecution;
 use std::sync::Arc;
 
@@ -17,7 +15,6 @@ use poise::serenity_prelude as serenity;
 pub(super) mod judged_finish_tests;
 mod turn_stop_port;
 
-/// The runtime a stop resolved for a provider channel and its turn's verdict; nothing written.
 pub struct ProviderChannelStop(Option<JudgedChannel>);
 
 struct JudgedChannel {
@@ -28,8 +25,6 @@ struct JudgedChannel {
 }
 
 impl ProviderChannelStop {
-    /// The channel's active turn runs on a host that is not a confirmed legacy tmux, or its
-    /// turn could not be read.
     pub(crate) fn host_refused(&self) -> bool {
         match &self.0 {
             Some(judged) => keeps_turn(&judged.stop),
@@ -52,7 +47,6 @@ impl ProviderChannelStop {
             .map(|error| error.reason())
     }
 
-    /// The session the verdict judged.
     pub(crate) fn session(&self) -> Option<String> {
         self.judged_stop()?.session().map(str::to_string)
     }
@@ -83,7 +77,6 @@ pub(crate) async fn judge_provider_channel_stop(
     ProviderChannelStop(judged.await)
 }
 
-/// Stops the judged turn on the runtime the verdict resolved; `None` with no runtime.
 pub(crate) async fn stop_judged_provider_channel(
     judged: ProviderChannelStop,
     reason: &str,
@@ -106,8 +99,6 @@ pub(crate) async fn stop_judged_provider_channel(
     Some(stop.await)
 }
 
-/// A turn stop on `shared`'s channel; a force-kill passes the session its verdict approved
-/// (`Some(None)`: a process turn) so the stop never judges the host again.
 pub(crate) async fn stop_channel_runtime(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -133,7 +124,6 @@ pub(crate) async fn stop_channel_runtime(
         .await
 }
 
-/// The result of a stop the host guard kept before its first write.
 pub(super) async fn host_guard_preserved(
     shared: &SharedData,
     channel: ChannelId,
@@ -146,7 +136,6 @@ pub(super) async fn host_guard_preserved(
     .await
 }
 
-/// The result of a stop that leaves the channel's turn in place, by `kept`, at the queue's depth.
 pub(super) async fn preserved(
     shared: &SharedData,
     channel: ChannelId,
@@ -156,8 +145,6 @@ pub(super) async fn preserved(
     kept(snapshot.queue_depth())
 }
 
-/// Finishes the channel's turn only while `judged` still keys it, waking no queue (the stop does
-/// after its cleanup); `Err`, nothing cleared, when another turn holds it or the finish is unseen.
 pub(super) async fn finish_judged_turn(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -174,7 +161,6 @@ pub(super) async fn finish_judged_turn(
                 |depth| RuntimeTurnStopResult::token_superseded(depth, judged_termination);
             Err(preserved(shared, channel, superseded).await)
         }
-        // An actor that cannot answer holds no turn this stop judged: it finishes offline, as main.
         TokenFinish::Unavailable if key.is_none() => Ok(discord::unavailable_finish_turn_result()),
         TokenFinish::Unavailable | TokenFinish::NoMailbox => {
             Err(preserved(shared, channel, RuntimeTurnStopResult::finish_unobserved).await)
@@ -182,8 +168,6 @@ pub(super) async fn finish_judged_turn(
     }
 }
 
-/// The name-lookup stop's finish of the turn it judged on the runtime it found; with no actor
-/// registered there it finishes as offline. `Err` keeps the turn, as for [`finish_judged_turn`].
 pub(super) async fn finish_found_turn(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,

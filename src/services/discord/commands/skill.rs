@@ -6,9 +6,6 @@ use super::super::router::{IntakeDeps, SourceDisposition, dispatch_skill_intake}
 use super::super::{Context, Error, auto_restore_session, channel_runs_turn, check_auth};
 use crate::services::provider::ProviderKind;
 
-// Keep provider-specific skill wording in one helper so /skill, !skill and
-// !cc stay aligned.
-
 fn slash_input(skill: &str, args: &str) -> String {
     if args.is_empty() {
         format!("/{skill}")
@@ -61,7 +58,6 @@ pub(in crate::services::discord) fn build_provider_skill_prompt(
     }
 }
 
-/// Autocomplete handler for /skill skill names
 async fn autocomplete_skill<'a>(
     ctx: Context<'a>,
     partial: &'a str,
@@ -107,7 +103,6 @@ async fn run_skill_slash_command(
         args = %args_str
     );
 
-    // Handle built-in commands directly instead of sending to AI
     match skill.as_str() {
         "clear" => {
             text_reply::say(ctx, "`/clear` 슬래시 명령을 사용해 주세요.").await?;
@@ -119,17 +114,14 @@ async fn run_skill_slash_command(
         "health" => return super::diagnostics::run_health(ctx).await,
         "status" => return super::diagnostics::run_status(ctx).await,
         "help" => {
-            // Redirect to help — just tell user to use /help
             text_reply::say(ctx, "Use `/help` to see all commands.").await?;
             return Ok(());
         }
         _ => {}
     }
 
-    // Auto-restore session (must run before skill check to refresh skills_cache with project path)
     auto_restore_session(&ctx.data().shared, ctx.channel_id(), ctx.serenity_context()).await;
 
-    // Verify skill exists
     let skill_exists = {
         let skills = ctx.data().shared.skills_cache.read().await;
         skills.iter().any(|(name, _)| name == &skill)
@@ -161,7 +153,6 @@ async fn run_skill_slash_command(
         return dispatch_confirmed_skill(ctx, confirm_id, skill_prompt).await;
     }
 
-    // Check session exists
     let has_session = {
         let data = ctx.data().shared.core.lock().await;
         data.sessions
@@ -175,13 +166,11 @@ async fn run_skill_slash_command(
         return Ok(());
     }
 
-    // Block if AI is in progress
     if channel_runs_turn(&ctx.data().shared, ctx.channel_id()).await {
         text_reply::say(ctx, "AI request in progress. Use `/stop` to cancel.").await?;
         return Ok(());
     }
 
-    // Send a confirmation message that we can use as the "user message" for reactions
     ctx.defer_ephemeral().await?;
     let data = ctx.data();
     let confirm_id = send_command_confirmation_message(
@@ -230,7 +219,6 @@ async fn dispatch_confirmed_skill(
     Ok(())
 }
 
-/// /skill <skill> [args] — Run a provider skill
 #[poise::command(slash_command, rename = "skill")]
 pub(in crate::services::discord) async fn cmd_skill(
     ctx: Context<'_>,

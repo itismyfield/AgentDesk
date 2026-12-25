@@ -1,5 +1,3 @@
-//! A retired Codex row's old tmux runtime marker must not hold its next queued input forever.
-
 use super::super::*;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLocation, HostedOwner, HostedRecord, HostedState, test_support::record,

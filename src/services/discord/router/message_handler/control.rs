@@ -1,7 +1,5 @@
 use super::*;
 
-/// `!clear`, `!restart` and `!stop`, and the answer to a removed `!` name; `false`
-/// means the text is not a command and goes on as chat.
 pub(in crate::services::discord::router) async fn handle_text_command(
     ctx: &serenity::Context,
     msg: &serenity::Message,

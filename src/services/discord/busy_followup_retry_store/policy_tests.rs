@@ -46,7 +46,6 @@ fn unreadable() -> SourceRead {
     SourceRead::Unreadable(ReadRefusal::new(ReadFailed, "test"))
 }
 
-/// Classifies reads through a complete view: ids 1..=n, the first one primary.
 fn class_of(reads: &[&SourceRead]) -> RetryClass {
     let reads: Vec<(u64, SourceRead)> = (1..)
         .zip(reads.iter().map(|read| (*read).clone()))
@@ -223,7 +222,6 @@ fn latch_fields_restore_only_when_all_or_none_are_written() {
         ..budget(2, 0, true)
     });
     let partial = Err(IncompleteRecord);
-    // Presence of (active_retry_ms, capped, notice_bound), written by hand.
     let rows: [(&str, Result<RetryBudget, UnavailableReason>); 10] = [
         (
             r#"{"notice_message_id":700,"busy_retry_count":2,"first_busy_retry_at_ms":1000}"#,
@@ -287,7 +285,6 @@ fn latch_fields_restore_only_when_all_or_none_are_written() {
     );
 }
 
-/// The latched record of the restore fixtures with only its `capped` field dropped.
 fn rows_partial_capped() -> &'static str {
     r#"{"notice_message_id":700,"busy_retry_count":2,"first_busy_retry_at_ms":1000,"active_retry_ms":0,"notice_bound":false}"#
 }
@@ -376,8 +373,6 @@ fn an_unreadable_source_holds_the_queue_until_it_reads_as_parked() {
     });
 }
 
-/// The writer keeps every latch field, waiting adds no cost, and a rolled-back binary that knows
-/// only the legacy fields still reads what the writer stored.
 #[test]
 fn writer_stores_the_latch_and_a_rolled_back_reader_still_reads_it() {
     #[derive(Debug, PartialEq, serde::Deserialize)]

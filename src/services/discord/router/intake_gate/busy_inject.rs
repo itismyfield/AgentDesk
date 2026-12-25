@@ -10,8 +10,6 @@ use crate::services::discord::turn_view_reconciler::{TurnViewIdentity, TurnViewT
 use crate::services::discord::{Data, SharedData};
 use crate::services::provider::ProviderKind;
 
-/// `ADK_BUSY_INJECT_DISCORD_CHANNELS` opens busy-turn injection of admitted Discord text, read
-/// once per process: `*` or channel ids split by commas or spaces, threads of a listed channel too.
 const DISCORD_INJECT_ENV: &str = "ADK_BUSY_INJECT_DISCORD_CHANNELS";
 
 const UNCONFIRMED_NOTICE: &str =
@@ -29,7 +27,6 @@ enum Gate {
     Channels(HashSet<u64>),
 }
 
-/// An unset, empty or unparsable value keeps the gate off.
 fn parse(value: Option<&str>) -> Gate {
     let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
         return Gate::Off;
@@ -70,14 +67,11 @@ fn listed(channel: u64, platform_has_flock: bool) -> bool {
     allows(channel, platform_has_flock, source)
 }
 
-/// Whether the gate lists `channel`, or the parent of thread `channel`. Never on Windows, whose
-/// provider file has no flock.
 fn listed_target(channel: ChannelId, parent: Option<ChannelId>) -> bool {
     let is_listed = |channel: ChannelId| listed(channel.get(), !cfg!(windows));
     is_listed(channel) || parent.is_some_and(is_listed)
 }
 
-/// Whether the queued head may be offered to the running pane, Herdr-hosted ones included.
 pub(in crate::services::discord) fn queued_head_covers(
     channel: ChannelId,
     parent: Option<ChannelId>,
@@ -85,7 +79,6 @@ pub(in crate::services::discord) fn queued_head_covers(
     listed_target(channel, parent)
 }
 
-/// Re-read the exact waiting front and its merged originals before publishing a handback.
 #[cfg(unix)]
 pub(in crate::services::discord::router) async fn handback_originals(
     shared: &SharedData,
@@ -112,8 +105,6 @@ pub(in crate::services::discord::router) async fn handback_originals(
         .unwrap_or_default()
 }
 
-/// Whether a thread may take a message its gated parent passed on; a parent injection that owns
-/// or ended it blocks the promotion, and an allowed one records the thread's intake.
 pub(super) fn thread_may_take(
     provider: &ProviderKind,
     parent: ChannelId,
@@ -125,8 +116,6 @@ pub(super) fn thread_may_take(
     inject_disposition::promote_thread(provider, message, Instant::now())
 }
 
-/// Whether a live arrival on a gated channel was already taken by an injection, so intake ends
-/// it without a reaction, checkpoint or notice.
 pub(super) fn already_taken(
     provider: &ProviderKind,
     channel: ChannelId,
@@ -140,11 +129,8 @@ pub(super) fn already_taken(
     inject_disposition::taken(provider, message, now_ms, Instant::now())
 }
 
-/// One live message as intake read it.
 pub(super) struct LiveText<'a> {
     pub(super) channel_id: ChannelId,
-    /// The message; a handback's queue entry carries its id and author, and the paste names the
-    /// author as Discord shows them.
     pub(super) message: &'a serenity::Message,
     pub(super) verified_human_origin: bool,
     pub(super) text: &'a str,
@@ -154,7 +140,6 @@ pub(super) struct LiveText<'a> {
     pub(super) merge_consecutive: bool,
 }
 
-/// Admitted text and completed uploads outside recovery and restart drain may be offered.
 fn offerable(live: &LiveText<'_>, shared: &SharedData) -> bool {
     let restart = &shared.restart;
     (!live.text.trim().is_empty() || !live.uploads.is_empty())
@@ -240,7 +225,6 @@ pub(crate) mod test_support;
 mod tests {
     use super::*;
 
-    /// Only `*` or a list of channel ids opens the gate; anything unreadable keeps it shut.
     #[test]
     fn the_gate_opens_only_on_all_or_a_readable_channel_list() {
         let parsed = [

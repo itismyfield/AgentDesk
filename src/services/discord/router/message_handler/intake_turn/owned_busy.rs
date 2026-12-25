@@ -1,4 +1,3 @@
-//! Owned busy admission shared by the early and late entries.
 use super::*;
 use crate::services::claude_tui::host_input::busy::{BusyObservation, BusyState};
 use crate::services::discord::queue_io::input_owner::{claude_handoff, held_watch};
@@ -170,7 +169,6 @@ pub(super) async fn retry_front<F: std::future::Future<Output = Attempt>>(
     (result, latest_grant)
 }
 
-/// A managed running turn keeps its inflight cursor while hooks move the verified native source.
 pub(in crate::services::discord::router::message_handler::provider_dispatch) async fn running(
     shared: Option<&Shared>,
     mailbox: &ChannelMailboxHandle,
@@ -382,7 +380,6 @@ impl OwnerTurn {
             Err(Refused(reason)) => {
                 decided(channel, "discard", &reason, observation);
                 let failure = super::super::start_failure::Failure::owner(&self);
-                // Nothing reached the provider: the refusal settles as a non-send, never a success.
                 let refused = match failure.fail(Some(shared.clone()), channel, reason).await {
                     Ok(_) => Failure::before_key(super::super::start_failure::RECOVERY_REFUSED),
                     Err(error) => Failure::before_key(error),
@@ -408,7 +405,6 @@ impl OwnerTurn {
             ),
         };
         decided(channel, "hold", &reason, observation);
-        // When the exact read cannot be built, re-resolve on the next look.
         let probe = probe.unwrap_or_else(|| Box::new(|| Screen::Ready));
         hold(
             (shared, provider, HoldKind::Identity, &refusal),
@@ -565,8 +561,6 @@ async fn finish_identity_hold(mailbox: &ChannelMailboxHandle, front: &Front) -> 
         .await
 }
 
-/// Holds the front and gives the readiness deadline to the watch that owns it; an identity hold
-/// gets that deadline too, so the hold ends by one delivery or one unsent settlement.
 async fn hold(
     (shared, provider, kind, refusal): (&Shared, &ProviderKind, HoldKind, &Failure),
     mailbox: &ChannelMailboxHandle,
@@ -610,7 +604,6 @@ async fn hold(
     held_watch::watch(drive, front.1.message_id);
 }
 
-/// One line per busy-entry disposition, so a discard or hold can be traced without its notice.
 fn decided(channel: ChannelId, decision: &str, reason: &str, observation: &BusyObservation) {
     tracing::info!(
         channel_id = channel.get(),
@@ -660,7 +653,6 @@ fn recovery_probe(
     let mut read = recoverable_probe(host, observation, Some(&pool), mailbox, Some(front))?;
     Some(Box::new(move || {
         let screen = read();
-        // A replaced row needs a fresh intake decision even if its old pane never looks Idle.
         if screen != Screen::Ready && futures::executor::block_on(current(&pool, &row)).is_err() {
             return Screen::Ready;
         }

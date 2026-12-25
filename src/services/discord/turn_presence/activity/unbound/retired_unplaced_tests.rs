@@ -1,5 +1,3 @@
-//! A Herdr create proven unsent retires an execution that never had a pane: presence reads that
-//! row as no session, while every other unplaced or busy row still holds.
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::test_support::pending;
 use crate::db::dispatched_sessions::hosted_execution::{
@@ -7,7 +5,6 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::services::herdr_launch::{HerdrLaunchError, retire_unsent_for_test as retire_unsent};
 
-/// The host scope of the configured Herdr channel whose exact row reads `found`.
 fn read(owner: &HostedOwner, key: &str, found: &HostedLookup) -> Scope {
     let config = config(CHANNEL, true);
     let evidence = Ok(evidence(found, key, &owner.logical_key));

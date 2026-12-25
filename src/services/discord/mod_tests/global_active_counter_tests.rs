@@ -29,7 +29,6 @@ fn increment_counter_increments_once_and_returns_new_value() {
 fn paired_increment_then_decrement_keeps_counter_balanced() {
     let counter = AtomicUsize::new(0);
 
-    // A single activated mailbox transition: +1 on start, -1 on finish.
     increment_counter(&counter, "mailbox_started");
     assert_eq!(counter.load(Ordering::Relaxed), 1);
     assert!(saturating_decrement_counter(&counter));

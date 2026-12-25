@@ -1,6 +1,4 @@
-//! Retires only a proved-ended recorded execution; never writes or closes a pane.
 pub(in crate::services::discord) mod missing_marker {
-    //! An exact marker-loss refusal is a candidate, never proof that its provider ended.
     use super::*;
     use adk_runtime::services::session_host::HerdrUnknown;
 
@@ -51,7 +49,6 @@ pub enum Recovery {
     RetiredCleanupPending(String),
     Retired,
 }
-/// An exact Bound observation eligible for a replaced-root proof, never an end authority.
 #[derive(Clone, Debug)]
 pub struct RootReplacedCandidate(HostedObservation);
 impl RootReplacedCandidate {
@@ -64,8 +61,6 @@ impl RootReplacedCandidate {
                 HerdrExecutionMatch::Mismatch(HerdrMismatch::RootReplaced)))) if record.state == HostedState::Bound && record.external().is_none()
         ).then(|| Self(row.clone()))
     }
-    /// A Bound row on a server that replaced the one its grant admitted and has startup proof;
-    /// the strict proof still requires its pane gone or left to a lone shell.
     pub(in crate::services::discord) fn from_replaced_server(
         row: &HostedObservation,
         server: &adk_runtime::services::session_host::ReplacedServer,
@@ -83,7 +78,6 @@ struct Cached {
     row: HostedObservation,
     result: Recovery,
     candidates: Vec<RootReplacedCandidate>,
-    // Preserve the existing root-replaced queue wake without granting one to marker loss.
     wake_queue: bool,
 }
 type Cache = std::sync::Mutex<BTreeMap<i64, Cached>>;
@@ -157,7 +151,6 @@ pub(in crate::services::discord) fn candidate_for(
             .cloned()
     })
 }
-/// Whether this process saw unfinished recovery for this same, now retired execution.
 #[cfg(unix)]
 pub(in crate::services::discord) fn incomplete_for(row: &HostedObservation) -> bool {
     cache(|entries| {
@@ -282,7 +275,6 @@ pub async fn recover_retired(
     if record.state != HostedState::Retired {
         return Recovery::Held("execution is not Retired".into());
     }
-    // A completed exact row with no hold has no remaining mutation to authorize.
     if transition.is_none()
         && cache(|entries| {
             entries
@@ -464,7 +456,6 @@ async fn recover_inner(
         fence.reopen();
         return held(e);
     }
-    // Once CAS is attempted, its result may be uncertain: the nonce never reopens.
     #[cfg(any(test, feature = "test-support"))]
     CAS_ATTEMPTS.with(|count| count.set(count.get() + 1));
     if let Err(e) = retire_confirmed(pool, row, record).await {

@@ -1,8 +1,3 @@
-//! #3038 — named sub-structs that group cohesive `SharedData` fields together
-//! with the inherent `impl SharedData` methods that exclusively own those
-//! fields, keeping `SharedData`'s public surface and every call site
-//! unchanged.
-
 pub mod catch_up_retry;
 mod g7_host;
 #[path = "gateway_lease_diagnostics.rs"]
@@ -37,34 +32,18 @@ pub type ChannelOwners = super::native_owners::ChannelOwners<SharedData>;
 #[cfg(unix)]
 pub type NativeClearPorts = super::native_owners::NativeClearPorts<SharedData>;
 
-/// Catch-up, restart and recovery operations installed by the runtime bootstrap.
 pub struct RuntimePorts {
     pub catch_up_retry_sweep: CatchUpRetrySweep,
     #[cfg(unix)]
     pub consent_endpoint: fn(u64) -> Option<crate::services::herdr_launch::HerdrLaunchEndpoint>,
 }
 
-/// #3038 cluster G — runtime Discord HTTP cache: gateway serenity context and
-/// bot-token fallback used by non-gateway Discord REST paths.
 pub struct RuntimeHttpCache {
-    /// Cached serenity context for deferred queue drain (set once during ready event).
     pub cached_serenity_ctx: tokio::sync::OnceCell<serenity::Context>,
-    /// Cached bot token for deferred queue drain.
     pub cached_bot_token: tokio::sync::OnceCell<String>,
 }
 
 impl SharedData {
-    /// Returns an `Arc<Http>` for posting to Discord outside the gateway
-    /// event loop (tmux watcher, placeholder updates, message edits).
-    ///
-    /// Prefers `ctx.http` from the cached gateway context so it shares the
-    /// gateway's application_id and connection pool; on cluster-standby nodes
-    /// (no gateway ever ran) falls back to a fresh `Http` built from the
-    /// cached bot token. Returns `None` only if neither cache is populated —
-    /// i.e. before `bot_settings` finishes loading during `run_bot()`.
-    ///
-    /// Callers must treat `None` as a hard failure: they cannot post to
-    /// Discord without an `Http` instance.
     pub fn serenity_http_or_token_fallback(&self) -> Option<Arc<serenity::http::Http>> {
         #[cfg(any(test, feature = "test-support"))]
         if let Some(http) = test_rest::current() {
@@ -82,7 +61,6 @@ impl SharedData {
     }
 }
 
-/// Lets a test stand a recording Discord REST client in for the runtime caches on its thread.
 #[cfg(any(test, feature = "test-support"))]
 #[path = "shared_state_rest_hook_test_support.rs"]
 mod shared_state_rest_hook_tests;
@@ -93,30 +71,15 @@ pub mod test_rest {
 }
 
 pub struct SessionOverrideState {
-    /// Per-channel model override, independent of session lifecycle.
-    /// Takes priority over role-map model. Cleared via the `/model` picker default option.
     pub model_overrides: dashmap::DashMap<ChannelId, String>,
-    /// Per-channel native fast mode enablement for providers that support it.
     pub fast_mode_channels: dashmap::DashSet<ChannelId>,
-    /// Provider-scoped pending native fast-mode resets, encoded as
-    /// `provider:channel_id` strings for mixed-provider dispatch safety.
     pub fast_mode_session_reset_pending: dashmap::DashSet<String>,
-    /// Channels that must start a fresh provider session on the next turn
-    /// because the effective model override changed.
     pub model_session_reset_pending: dashmap::DashSet<ChannelId>,
-    /// Channels that must start a fresh provider session on the next turn
-    /// because a persisted runtime execution setting changed.
     pub session_reset_pending: dashmap::DashSet<ChannelId>,
-    /// Per-message staged model picker selection.
-    /// Key: picker message id. Value tracks owner, target channel, and staged model until submit.
     pub model_picker_pending: dashmap::DashMap<MessageId, ModelPickerPendingState>,
 }
 
 pub struct DispatchRoutingState {
-    /// Intake-level dedup cache: prevents the same message from starting two turns
-    /// when duplicate bot dispatches arrive nearly simultaneously.
-    /// Key: dedup key (dispatch_id or channel+author+text hash).
-    /// Value: (first-seen Instant, was_thread_context).
     pub intake_dedup: dashmap::DashMap<String, (std::time::Instant, bool)>,
 }
 
@@ -246,15 +209,6 @@ pub fn channel_fast_mode_enabled(
     shared.overrides.fast_mode_channels.contains(&channel_id)
 }
 
-/// #3038 cluster E — restart-lifecycle state: per-channel recovery/reconcile
-/// bookkeeping for the current boot, restart/shutdown drain flags, and the
-/// process-global active/finalizing/shutdown counters.
-///
-/// INVARIANT: `global_active`, `global_finalizing`, and `shutdown_remaining`
-/// are *injected* `Arc` handles shared across every provider's `SharedData`
-/// (see `RunBotContext`). They MUST stay `Arc`-typed — flattening any into a
-/// plain atomic would silently fork the process-global counter per provider
-/// and break the deferred-restart / shutdown barrier arithmetic.
 pub struct RestartLifecycle {
     pub timer_woken: dashmap::DashMap<u64, bool>,
     pub restoring_inputs: std::sync::atomic::AtomicBool,
@@ -264,48 +218,24 @@ pub struct RestartLifecycle {
         std::sync::OnceLock<crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot>,
     #[cfg(unix)]
     pub native_channel_owners: std::sync::OnceLock<ChannelOwners>,
-    /// Per-channel restart-resume marker: Instant when recovery started, for
-    /// stale-recovery timeout.
     pub recovering_channels: dashmap::DashMap<ChannelId, std::time::Instant>,
-    /// Global shutdown flag — when set, watchers exit quietly via cancel path
     pub shutting_down: Arc<std::sync::atomic::AtomicBool>,
     pub input_grants: Arc<GrantGate>,
-    /// Provider-local intake tick activity; the deferred-restart poller uses
-    /// it to fence admissions before consuming this provider's shutdown slot.
     pub intake_worker_lifecycle: crate::services::cluster::intake_worker::IntakeWorkerLifecycle,
-    /// Immutable process epoch allocated once when this dcserver boots.
-    /// Used to distinguish old (pre-restart) sessions from fresh ones.
     pub current_generation: u64,
-    /// Set when a `restart_pending` marker is detected. While true, the router
-    /// queues new messages instead of starting new turns (drain mode).
     pub restart_pending: Arc<std::sync::atomic::AtomicBool>,
-    /// Set to true after startup reconciliation + recovery is complete (#122).
     pub reconcile_done: Arc<std::sync::atomic::AtomicBool>,
-    /// Number of queued deferred idle-queue kickoffs waiting to run.
     pub deferred_hook_backlog: std::sync::atomic::AtomicUsize,
-    /// One deferred drain task per channel, retained until pending arm requests are evaluated.
     pub deferred_hook_channels: dashmap::DashMap<ChannelId, Arc<super::queue_io::BackstopSlot>>,
     pub queue_transition_waiters: dashmap::DashSet<(ChannelId, ChannelId)>,
     pub setting_commands: super::session_transition::SessionTransitionLocks,
     pub queue_release_waits: dashmap::DashMap<ChannelId, tokio::task::AbortHandle>,
-    /// When this provider started reconcile/recovery for the current boot.
     pub recovery_started_at: std::time::Instant,
-    /// Captured reconcile/recovery duration for the current boot in milliseconds.
-    /// Remains 0 until reconcile completes, at which point it is frozen.
     pub recovery_duration_ms: std::sync::atomic::AtomicU64,
-    /// Process-global active turn counter shared across all providers.
-    /// Deferred restart checks this instead of provider-local cancel_tokens.len().
     pub global_active: Arc<std::sync::atomic::AtomicUsize>,
-    /// Process-global finalizing turn counter shared across all providers.
     pub global_finalizing: Arc<std::sync::atomic::AtomicUsize>,
-    /// Number of providers still needing to complete shutdown.
-    /// The last provider to decrement this to 0 calls `exit(0)`.
     pub shutdown_remaining: Arc<std::sync::atomic::AtomicUsize>,
-    /// Per-provider flag: ensures this provider decrements `shutdown_remaining` at most once,
-    /// even if both the deferred restart poll loop and SIGTERM handler run.
     pub shutdown_counted: std::sync::atomic::AtomicBool,
-    /// Whether this provider already consumed its process-wide barrier slot.
-    /// Cancellation restores only consumed slots, not merely acquired permits.
     pub shutdown_slot_consumed: std::sync::atomic::AtomicBool,
     pub gateway_waiter_cancellation: std::sync::Mutex<
         Option<crate::services::cluster::intake_worker_capabilities::GatewayWaiterCancellation>,
@@ -317,21 +247,10 @@ pub struct RestartLifecycle {
 pub const GATEWAY_HANDBACK_REASON_FRESH: std::time::Duration = std::time::Duration::from_secs(120);
 pub type GatewayHandbackHealth = Arc<std::sync::RwLock<Option<(std::time::Instant, String)>>>;
 
-/// #5485 — read-only view of the process-global shutdown flag for workers
-/// that only *observe* shutdown (intake poll loop, voice
-/// sensitivity/progress/rejoin workers), so they cannot flip the flag for the
-/// whole process.
-///
-/// [`ShutdownReader::load`] and `Clone` are the entire surface — no `Deref`,
-/// `AsRef`, `From<Arc<_>>`, `store`, or `swap`. Readers see the same
-/// allocation the writer stores into; cloning yields another reader, not the
-/// wrapped `Arc`.
 #[derive(Clone)]
 pub(in crate::services) struct ShutdownReader(Arc<std::sync::atomic::AtomicBool>);
 
 impl ShutdownReader {
-    /// Read the live shutdown flag. `order` stays the caller's choice so the
-    /// migrated observers keep the orderings they already had.
     pub(in crate::services) fn load(&self, order: Ordering) -> bool {
         self.0.load(order)
     }
@@ -446,7 +365,6 @@ impl RestartLifecycle {
     }
 
     pub fn gateway_handback_reason(&self) -> Option<String> {
-        // Allow two maximum standby retry intervals before hiding an unrefreshed observation.
         self.gateway_handback_health
             .read()
             .unwrap_or_else(|e| e.into_inner())
@@ -455,10 +373,6 @@ impl RestartLifecycle {
             .map(|(_, reason)| reason.clone())
     }
 
-    /// Hand out a read-only view of the shutdown flag. The only constructor
-    /// of [`ShutdownReader`]: its wrapped handle is a private tuple field, so
-    /// nothing outside can forge observer capability or unwrap it into a
-    /// writer.
     pub(in crate::services) fn shutdown_reader(&self) -> ShutdownReader {
         ShutdownReader(self.shutting_down.clone())
     }
@@ -467,20 +381,16 @@ impl RestartLifecycle {
         GrantFence::new(self.shutting_down.clone(), self.input_grants.clone())
     }
 
-    /// Deferred-restart poller admission-fence publish (`begin_deferred_restart`).
     pub fn legacy_deferred_begin(&self) {
         self.input_grants.publish(ShutdownChange::Begin, || {
             self.shutting_down.store(true, Ordering::SeqCst);
         });
     }
 
-    /// Deferred-restart poller health-visible ack (`prepare_deferred_restart`).
     pub fn legacy_deferred_ack(&self) {
         self.restart_pending.store(true, Ordering::SeqCst);
     }
 
-    /// Deferred-restart rollback: clears in the original order, shutdown flag
-    /// first, acknowledgement second.
     pub fn legacy_deferred_rollback(&self) {
         if let Some(waiter) = self
             .gateway_waiter_cancellation
@@ -496,18 +406,14 @@ impl RestartLifecycle {
         });
     }
 
-    /// Standby promotion fence, applied to every provider runtime.
     pub fn legacy_promotion_fence(&self) {
         self.restart_pending.store(true, Ordering::SeqCst);
     }
 
-    /// Standby promotion unfence (`gateway_lease_recovery::unfence_runtimes`).
     pub fn legacy_promotion_unfence(&self) {
         self.restart_pending.store(false, Ordering::SeqCst);
     }
 
-    /// Gateway lease loss self-fence: shuts down and leaves the restart
-    /// request behind so launchd brings the process back.
     pub fn legacy_lease_lost(&self) {
         self.input_grants.publish(ShutdownChange::Terminal, || {
             self.shutting_down.store(true, Ordering::SeqCst);
@@ -515,7 +421,6 @@ impl RestartLifecycle {
         });
     }
 
-    /// SIGTERM handler.
     pub fn legacy_sigterm(&self) {
         self.input_grants.publish(ShutdownChange::Terminal, || {
             self.shutting_down.store(true, Ordering::SeqCst);
@@ -526,19 +431,11 @@ impl RestartLifecycle {
 
 #[cfg(test)]
 pub(in crate::services::discord) mod restart_lifecycle_tests {
-    //! Regression pin for the `check_deferred_restart` fresh-token branch: it
-    //! needs `restart_pending == true` while `shutdown_counted == false`, a
-    //! state only the SIGTERM handler produces without direct field writes,
-    //! so it can't be driven through the public function surface alone (the
-    //! final-provider `exit(0)` arm stays untestable — `shutdown_remaining`
-    //! is kept above 1 here).
 
     use std::sync::atomic::Ordering;
 
     const AGENTDESK_ROOT_DIR_ENV: &str = "AGENTDESK_ROOT_DIR";
 
-    /// #5485 S2a A1: `shutdown_reader()` is a view of the live flag, never a
-    /// snapshot, and every clone shares that one allocation.
     #[tokio::test]
     async fn shutdown_reader_observes_live_writer_and_clone() {
         let shared = super::super::make_shared_data_for_tests();
@@ -554,12 +451,8 @@ pub(in crate::services::discord) mod restart_lifecycle_tests {
         }
     }
 
-    /// #5485 S2a A2: each legacy adapter writes exactly the flags its original
-    /// call site wrote, leaves the other one alone, and is idempotent.
     #[tokio::test]
     async fn legacy_actor_store_matrix_preserves_unwritten_flags() {
-        // `stores` is "<shutting_down><restart_pending>" for the flags the
-        // original call site wrote: '1' true, '0' false, '-' left untouched.
         type Row = (&'static str, fn(&super::RestartLifecycle), &'static str);
         let rows: [Row; 7] = [
             ("begin", |r| r.legacy_deferred_begin(), "1-"),
@@ -605,7 +498,6 @@ pub(in crate::services::discord) mod restart_lifecycle_tests {
 
     #[test]
     fn check_deferred_restart_fresh_token_decrements_once_without_exit() {
-        // #3167 B3: crate-wide env serialization (no local Mutex).
         let _lock = crate::services::turn_orchestrator::test_support::lock_test_env();
         let tmp = tempfile::tempdir().unwrap();
         unsafe {
@@ -619,8 +511,6 @@ pub(in crate::services::discord) mod restart_lifecycle_tests {
             .unwrap();
         rt.block_on(async {
             let shared = super::super::make_shared_data_for_tests();
-            // Two providers outstanding → the fetch_sub observes 2 (!= 1)
-            // and returns without reaching the final-provider exit arm.
             shared.restart.shutdown_remaining.store(2, Ordering::SeqCst);
             shared.restart.restart_pending.store(true, Ordering::SeqCst);
 
@@ -635,8 +525,6 @@ pub(in crate::services::discord) mod restart_lifecycle_tests {
                 "fresh-token branch must decrement shutdown_remaining exactly once"
             );
 
-            // Second poll tick: the consumed token short-circuits before the
-            // barrier — remaining must NOT reach the exit threshold again.
             super::super::check_deferred_restart(&shared);
             assert_eq!(
                 shared.restart.shutdown_remaining.load(Ordering::Acquire),

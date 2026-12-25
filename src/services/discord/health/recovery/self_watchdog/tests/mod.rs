@@ -415,7 +415,6 @@ fn observe_mode_keeps_actual_probes_without_dump_exit_or_post_deadline_spin() {
     listener.set_nonblocking(true).unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     let mut threads = Threads::default();
-    // Release the server loop before joining if any assertion unwinds.
     let server_guard = TcpFixtureGuard::default();
     let stopping = server_guard.0.clone();
     let requests = Arc::new(AtomicUsize::new(0));
@@ -424,7 +423,6 @@ fn observe_mode_keeps_actual_probes_without_dump_exit_or_post_deadline_spin() {
         while !stopping.load(Ordering::Relaxed) {
             match listener.accept() {
                 Ok((mut stream, _)) => {
-                    // Accepted sockets can inherit the listener's nonblocking flag.
                     stream.set_nonblocking(false).unwrap();
                     stream
                         .set_read_timeout(Some(Duration::from_millis(80)))
@@ -464,7 +462,6 @@ fn observe_mode_keeps_actual_probes_without_dump_exit_or_post_deadline_spin() {
     let (done_tx, done_rx) = mpsc::channel();
     threads.0.push(std::thread::spawn(move || {
         let mut samples = Vec::new();
-        // Stop only the test observer; production observe mode has no shutdown side effect.
         let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             driver::run_with_clock(
                 &policy,

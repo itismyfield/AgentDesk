@@ -1,5 +1,3 @@
-//! Only an `Activated` recovery kickoff may clear the channel's `recovery_done` latch.
-
 use super::*;
 use crate::services::turn_orchestrator::RecoveryKickoffResult;
 

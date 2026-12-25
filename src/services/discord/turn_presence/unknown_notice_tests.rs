@@ -256,7 +256,6 @@ async fn unreadable_receipt_retries_after_30_seconds_and_clears_health_error_on_
     first_notice(&original, &actual, &sends).await;
     let scope = original.scope.clone();
     let mut saved = scope.load().unwrap().unwrap();
-    // Persisted UTC age is independent from this test's paused Tokio clock.
     saved.unknown_since = Utc::now() - chrono::Duration::seconds(120);
     saved.cause_since = saved.unknown_since;
     let old = Arc::downgrade(&original);

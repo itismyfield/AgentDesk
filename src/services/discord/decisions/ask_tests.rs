@@ -1,4 +1,3 @@
-//! The rules an ask's options must keep before anything is stored.
 use super::*;
 use serde_json::json;
 
@@ -13,8 +12,6 @@ fn rule_for(multiple: bool, options: serde_json::Value) -> Result<usize, &'stati
     ask.stored_options().map(|options| options.len())
 }
 
-/// Two to five options, names that cannot be confused with each other or with a reply's option
-/// number, and a recommendation for every option or for none.
 #[test]
 fn decision_ask_options_are_distinct_words_with_a_whole_recommendation() {
     let label = |name: &str| json!({"label": name});
@@ -111,7 +108,6 @@ async fn decision_publication_journal_keeps_one_post_authority_and_receipt_pg() 
     let (first, second) = await_within(async { tokio::join!(begin(), begin()) }, WAIT_CAP).await;
     assert_ne!(first.unwrap(), second.unwrap());
 
-    // A later call sees a potentially sent post and cannot retarget or arm another one.
     assert!(
         !requests::begin_publication(&pool, id, 21, 22, 23, &[])
             .await

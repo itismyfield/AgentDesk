@@ -36,10 +36,6 @@ async fn yield_backstop_tasks() {
     }
 }
 
-/// #3005: the finalize-completed immediate path must skip the 2s
-/// INITIAL_DELAY pre-sleep on the first attempt, while every other caller
-/// keeps the full delay (restart-window spin guard). The INITIAL_DELAY
-/// constant itself must remain 2s — only the immediate flag bypasses it.
 #[test]
 fn immediate_once_skips_initial_presleep() {
     assert_eq!(
@@ -52,7 +48,6 @@ fn immediate_once_skips_initial_presleep() {
         DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY,
         "non-immediate callers keep the full INITIAL_DELAY"
     );
-    // Guard against silently lowering the shared constant (issue rule).
     assert_eq!(
         DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY,
         std::time::Duration::from_secs(2)
@@ -403,13 +398,6 @@ async fn race_loss_recheck_fences_on_transition_without_parking_a_waiter_5170() 
         Some(queued_msg),
         "fenced recheck must leave the queued head untouched"
     );
-    // #5170: the recheck must not have parked a blocking waiter. Releasing
-    // a `tokio::sync::Mutex` assigns the permit to the head of the waiter
-    // queue inside `drop` itself, and returns it to the free-permit counter
-    // only when that queue is empty — so this `try_lock_owned()`, taken
-    // before any scheduling point, observes the handoff deterministically.
-    // It is the exact acquisition shape intake and the kickoff dequeue gate
-    // both use.
     drop(transition_guard);
     let reacquired = shared
         .session_transition_locks
@@ -452,10 +440,6 @@ async fn deferred_kick_leaves_a_held_queue_until_release() {
     held_until_release(4_024_290, false).await;
 }
 
-/// #4270 — env-lock + temp runtime root held inside a struct so the guard
-/// is not a local binding across `.await` (keeps the repo-wide
-/// `await_holding_lock` allow ratchet flat; same pattern as
-/// `queue_marker.rs::ScopedRuntimeRoot`).
 struct ScopedRuntimeRoot {
     _lock: std::sync::MutexGuard<'static, ()>,
     _temp: tempfile::TempDir,
@@ -580,10 +564,6 @@ async fn promote_defer_requeue_converges_no_oscillation_across_cycles_4270() {
     );
 }
 
-/// #4270 pin #4 — TUI Idle transition: once the promote gate has re-preserved
-/// the follow-up at the queue front (production defer sequence), the
-/// watcher-idle drain (soft-take → claim) dispatches it EXACTLY once and
-/// empties the queue.
 #[tokio::test(flavor = "current_thread")]
 async fn idle_drain_after_promote_defer_dispatches_exactly_once_4270() {
     let _root = scoped_runtime_root();
@@ -619,8 +599,6 @@ async fn idle_drain_after_promote_defer_dispatches_exactly_once_4270() {
         restored.refusal_reason
     );
 
-    // Watcher-idle drain: the TUI reached Idle, so the drain soft-takes and
-    // claims. It must start exactly once and leave the queue empty.
     let drain = shared
         .mailbox(channel_id)
         .take_next_soft(queue_persistence_context(&shared, &provider, channel_id))

@@ -3,7 +3,6 @@ use super::*;
 use crate::domain::tool_text::redact_sensitive_for_placeholder;
 use crate::utils::redact::{is_secret_key_name, serialize_redacted_json};
 
-/// Claude Code built-in slash commands
 pub const BUILTIN_SKILLS: &[(&str, &str)] = &[
     (
         "branch",
@@ -37,18 +36,13 @@ pub const BUILTIN_SKILLS: &[(&str, &str)] = &[
     ("usage", "Show plan usage limits"),
 ];
 
-/// Extract a description from a skill .md file.
-/// Priority: 1) frontmatter `description:` field  2) first meaningful text line
 pub fn extract_skill_description(content: &str) -> String {
     let lines: Vec<&str> = content.lines().collect();
 
-    // Check for YAML frontmatter (starts with ---)
     if lines.first().map(|l| l.trim()) == Some("---") {
-        // Find closing ---
         for (i, line) in lines.iter().enumerate().skip(1) {
             let trimmed = line.trim();
             if trimmed == "---" {
-                // Look for description: inside frontmatter
                 for fm_line in &lines[1..i] {
                     let fm_trimmed = fm_line.trim();
                     if let Some(desc) = fm_trimmed.strip_prefix("description:") {
@@ -58,7 +52,6 @@ pub fn extract_skill_description(content: &str) -> String {
                         }
                     }
                 }
-                // No description in frontmatter, use first line after frontmatter
                 for after_line in &lines[(i + 1)..] {
                     let t = after_line.trim().trim_start_matches('#').trim();
                     if !t.is_empty() {
@@ -70,7 +63,6 @@ pub fn extract_skill_description(content: &str) -> String {
         }
     }
 
-    // No frontmatter: skip heading lines like "# 역할", use first non-heading meaningful line
     let mut found_heading = false;
     for line in &lines {
         let trimmed = line.trim();
@@ -81,11 +73,9 @@ pub fn extract_skill_description(content: &str) -> String {
             found_heading = true;
             continue;
         }
-        // Use this line as description
         return trimmed.chars().take(80).collect();
     }
 
-    // Fallback: if only heading exists, use heading text
     if found_heading {
         for line in &lines {
             let trimmed = line.trim();
@@ -123,7 +113,6 @@ pub fn truncate_chars(value: &str, max_chars: usize) -> String {
     format!("{}...", value.chars().take(keep).collect::<String>())
 }
 
-/// Shorten a file path for display: replace home dir with ~ and show only last 2 components
 pub fn shorten_path(path: &str) -> String {
     let home = dirs::home_dir()
         .map(|h| h.display().to_string())
@@ -133,7 +122,6 @@ pub fn shorten_path(path: &str) -> String {
     } else {
         path.to_string()
     };
-    // If path has many components, show .../<last2>
     let parts: Vec<&str> = shortened.split('/').collect();
     if parts.len() > 4 {
         format!(".../{}", parts[parts.len() - 2..].join("/"))
@@ -146,13 +134,6 @@ fn redacted_json(v: &serde_json::Value) -> String {
     serialize_redacted_json(v, "***", redact_sensitive_for_placeholder)
 }
 
-/// Render parsed tool input as a COMPACT one-line JSON summary (#2847).
-///
-/// Tool input frequently arrives as `serde_json::to_string_pretty` output
-/// (multi-line, indented) from `session_backend`. The first non-empty line of
-/// that is just `{`, which downstream live-event rendering collapses to a bare
-/// `[ToolSearch] {` / `[Monitor] {`. Re-serializing the already-parsed value
-/// compactly removes the newlines so the fallback is always informative.
 fn compact_json_fallback(v: &serde_json::Value) -> String {
     truncate_str(&redacted_json(v), 200).to_string()
 }
@@ -178,8 +159,6 @@ fn format_command_tool_input(v: &serde_json::Value) -> String {
         return compact_json_fallback(v);
     }
 
-    // Sanitize every direct consumer field before truncation or Markdown
-    // delimiters can split/block the shared header matcher.
     let desc = redact_sensitive_for_placeholder(desc);
     let cmd = redact_sensitive_for_placeholder(cmd);
     if !desc.is_empty() {
@@ -193,8 +172,6 @@ fn format_command_tool_input(v: &serde_json::Value) -> String {
     }
 }
 
-/// Format tool input JSON into a human-readable summary (without tool name prefix).
-/// The caller adds the tool name, so this returns only the detail part.
 pub fn format_tool_input(name: &str, input: &str) -> String {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(input) else {
         let redacted = redact_sensitive_for_placeholder(input);
@@ -282,7 +259,6 @@ pub fn format_tool_input(name: &str, input: &str) -> String {
         }
         "ToolSearch" | "tool_search" | "tool_search_tool" => {
             let query = v.get("query").and_then(|v| v.as_str()).unwrap_or("");
-            // ToolSearch's limit field is `max_results`; accept `limit` as an alias.
             let limit = v
                 .get("max_results")
                 .or_else(|| v.get("limit"))
@@ -375,11 +351,7 @@ pub fn format_tool_input(name: &str, input: &str) -> String {
         }
         "TaskList" => String::new(),
         _ => {
-            // MCP tools: try to extract a meaningful detail
             if name.starts_with("mcp__") {
-                // Show the short tool name (last segment after __). Compact the
-                // input (#2847) so pretty-printed JSON does not leak a bare
-                // `<short_name>: {` line through the live-event collapse.
                 let short_name = name.rsplit("__").next().unwrap_or(name);
                 let shown = if is_secret_key_name(short_name) {
                     "***".to_string()

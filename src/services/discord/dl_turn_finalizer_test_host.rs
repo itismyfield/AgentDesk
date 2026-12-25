@@ -3,7 +3,6 @@ mod decision_drain_tests;
 
 #[cfg(test)]
 mod idle_queue_backlog_tests {
-    // Idle queue kicks and backstops that read the queued head.
 
     use std::sync::Arc;
     use std::time::Instant;
@@ -428,7 +427,6 @@ mod idle_queue_backlog_tests {
 
     #[tokio::test(flavor = "current_thread", start_paused = true)]
     async fn capped_retry_is_parked_while_unrelated_backlog_progresses_and_backstop_disarms_4893() {
-        // The retry store re-reads AGENTDESK_ROOT_DIR on every call, so the env lock spans the body.
         let temp = tempfile::tempdir().expect("temp runtime root");
         let _root = crate::config::set_agentdesk_root_for_test(temp.path());
         let shared = make_shared_data_for_tests();

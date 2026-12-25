@@ -55,7 +55,6 @@ async fn unbound_member_live_checkpoint_survives_rebind_restart_and_catchup_once
             prepare_gateway(f).await;
             f.shared.core.lock().await.sessions.get_mut(&serenity::ChannelId::new(f.channel))
                 .unwrap().restore_provider_session(Some("restored-direct-session".into()));
-            // Retire the previous process's writer before booting with its binding removed.
             f.release.add_permits(1);
             for handle in f.handles.drain(..) {
                 handle.stop_and_join().await.unwrap();
@@ -95,7 +94,6 @@ async fn unbound_member_live_checkpoint_survives_rebind_restart_and_catchup_once
             }).await;
             drop(missing);
 
-            // Rebuild the boot snapshot and runtime over the same durable store/checkpoint.
             let rebound = boot(&config(f.channel, true), f.channel);
             let pool = f.shared.pg_pool.as_ref().unwrap().clone();
             let permit = execution::read(&pool, "claude", f.channel, "mac-a", || Ok(false))

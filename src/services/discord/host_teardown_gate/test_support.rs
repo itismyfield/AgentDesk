@@ -1,5 +1,3 @@
-//! Runtimes, sessions rows, markers and busy turns the host-guard caller tests seed.
-
 use crate::services::session_host;
 use std::sync::Arc;
 
@@ -14,7 +12,6 @@ use crate::services::discord::SharedData;
 use crate::services::provider::cancel_token_cleanup::authority::TmuxBinding;
 use crate::services::provider::{CancelToken, ProviderKind};
 
-/// The channel's session-transition lock, for moved tests outside `crate::services`.
 pub fn session_transition_lock(
     shared: &SharedData,
     channel: ChannelId,
@@ -63,20 +60,13 @@ impl Drop for ResumeOwnerWakeProbe {
     }
 }
 
-/// What the stored rows say about one tmux session before a teardown reads them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stored {
-    /// A found sessions row with no hosted record: the only legacy answer.
     Legacy,
-    /// A row carrying a bound Herdr record.
     Hosted,
-    /// A record in a schema this build cannot read.
     Future,
-    /// No sessions row and no other trace.
     Missing,
-    /// No sessions row, but the `.host_kind` marker says Herdr.
     MissingHerdrMarker,
-    /// A legacy row whose `.host_kind` marker says Herdr.
     LegacyHerdrMarker,
 }
 
@@ -91,12 +81,10 @@ impl Stored {
     ];
 }
 
-/// Limits `shared` to the `allowed` channels; an empty list lets it take any channel.
 pub async fn allow_channels(shared: &SharedData, allowed: &[u64]) {
     shared.settings.write().await.allowed_channel_ids = allowed.to_vec();
 }
 
-/// The key the channel's turns write for `tmux_name`.
 pub fn channel_key(shared: &SharedData, tmux_name: &str) -> String {
     let provider = ProviderKind::Claude;
     crate::services::discord::adk_session::build_namespaced_session_key(
@@ -106,7 +94,6 @@ pub fn channel_key(shared: &SharedData, tmux_name: &str) -> String {
     )
 }
 
-/// Seeds `stored` for `tmux_name` under `key` on `channel_id`.
 pub async fn seed(pool: &PgPool, key: &str, tmux_name: &str, channel_id: u64, stored: Stored) {
     let bound = || {
         wire(&record(
@@ -172,14 +159,11 @@ pub async fn nameless_turn(shared: &SharedData, channel_id: ChannelId) -> Arc<Ca
     token
 }
 
-/// Whether the seeded turn still owns `channel_id`'s mailbox.
 pub async fn mailbox_turn_active(shared: &SharedData, channel_id: ChannelId) -> bool {
     let snapshot = crate::services::discord::mailbox_snapshot(shared, channel_id).await;
     snapshot.active_user_message_id == Some(MessageId::new(channel_id.get() + 1))
 }
 
-/// Makes `shared` run `tmux_name` on `channel_id` (watcher, session, with `busy` a turn); with
-/// `hosted`, the channel's row under the runtime's hash is a bound Herdr record for that name.
 pub async fn running_session(
     shared: &SharedData,
     pool: &PgPool,

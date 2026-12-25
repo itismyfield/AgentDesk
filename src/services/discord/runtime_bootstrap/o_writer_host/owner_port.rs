@@ -1,4 +1,3 @@
-//! REST and first-init facts derive from the pinned channel execution permit.
 use super::*;
 use crate::services::cluster::intake_router_hook::owner_record::output::Scope;
 use adk_runtime::services::discord_http::{admitted, within};
@@ -41,7 +40,6 @@ async fn identity(provider: &str, http: &serenity::Http) -> Result<u64, String> 
     result
 }
 
-/// The routing capability publishes this provider-level result; channel ports reuse it.
 pub(in crate::services::discord::runtime_bootstrap) async fn prepare(shared: &SharedData) -> bool {
     let Some(http) = shared.serenity_http_or_token_fallback() else {
         return false;

@@ -19,7 +19,6 @@ async fn herdr_saved_fast_and_model_resets_are_consumed_with_one_notice() {
     update_channel_fast_mode(&shared, token, channel, &provider, true, channel)
         .await
         .unwrap();
-    // The older model writer could leave this marker on the same session.
     shared.overrides.model_session_reset_pending.insert(channel);
     sync_session_reset_pending(&shared, channel);
 
