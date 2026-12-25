@@ -3246,6 +3246,25 @@ pub(in crate::services::discord) async fn steered_pair(
     target: Value,
     answered: &str,
 ) {
+    steered_group(
+        shared,
+        root,
+        channel,
+        target,
+        answered,
+        &["earlier", "later"],
+    )
+    .await;
+}
+
+pub(in crate::services::discord) async fn steered_group(
+    shared: &Arc<SharedData>,
+    root: &Path,
+    channel: u64,
+    target: Value,
+    answered: &str,
+    bodies: &[&str],
+) {
     let codex = shared.provider == ProviderKind::Codex;
     let path = root.join("runtime/steered.json");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -3269,7 +3288,8 @@ pub(in crate::services::discord) async fn steered_pair(
         binding_watermark: None,
     };
     let mut joins = vec![];
-    for (n, body) in [(2, "earlier"), (3, "later")] {
+    for (offset, &body) in bodies.iter().enumerate() {
+        let n = offset as u64 + 2;
         let (id, key) = reserve_receipt(shared, channel, channel + n, &source, body, false).await;
         r3_keyed(shared, channel, &id, &key).await;
         busy_rows(&mut file, codex, if body == answered { 2 } else { 3 }, body);

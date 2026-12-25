@@ -197,13 +197,21 @@ stateDiagram-v2
     ob2 --> ob4: After, initial floor 0
     ob4 --> ob5: Exact bound evidence and own offset guard
   }
-  state "Confirmed restart of a retained follower (#7583)" as restartHeld {
-    [*] --> Follower: Keyed or Receipted
+  state "Confirmed restart or global stop of a retained follower (#7583, #8540)" as restartHeld {
+    [*] --> BusyNative: Global stop, current execution active
+    [*] --> IdleNative: Global stop, no active execution
+    IdleNative --> [*]: Retain idle execution
+    BusyNative --> EndedNative: Confirm exact execution ended
+    EndedNative --> Follower: Keyed or Receipted follower exists
+    EndedNative --> [*]: No follower to return
+    [*] --> Follower: Confirmed restart
     Follower --> Returning: Absent or silent through verified EOF
-    Returning --> Queued: Restore after greeting, resume on boot
+    Returning --> Queued: Restore after greeting, resume durable return on boot
+    Returning --> PausedQueued: Restore during global stop, without greeting
+    PausedQueued --> Queued: Global resume
     Follower --> Answered: Its turn ended with an answer
     Follower --> Replied: Output of an unfinished turn or unreadable source
-    Follower --> Cancelled: Stop or clear
+    Follower --> Cancelled: Individual stop or clear
     Queued --> [*]
     Answered --> [*]
     Replied --> [*]
