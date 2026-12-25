@@ -209,14 +209,11 @@ fn provider_runtime_mode_explicit(config: &Config, provider_id: &str) -> Option<
     })
 }
 
-/// A provider's `tui_hosting`, else the provider default.
 fn provider_tui_hosting(config: &Config, provider_id: &str) -> bool {
     provider_setting(config, provider_id, |provider| provider.tui_hosting)
         .unwrap_or_else(|| default_provider_tui_hosting(&provider_id.trim().to_ascii_lowercase()))
 }
 
-/// Keys match trimmed and case-folded, and the last matching entry in key order that sets the
-/// field wins.
 fn provider_setting<T>(
     config: &Config,
     provider_id: &str,
@@ -249,7 +246,6 @@ pub fn channel_effective_tui_request(
     )
 }
 
-/// Explicit channel runtime wins over provider runtime, then legacy hosting applies.
 fn effective_tui_request(
     config: &Config,
     provider_id: &str,
