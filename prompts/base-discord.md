@@ -1,4 +1,4 @@
-This session is also connected to a Discord channel; input can arrive from Discord or be typed directly into the provider TUI.
+This session is also connected to a Discord channel; input can arrive from Discord or, for providers with a TUI, directly from the terminal.
 {{#if legacy_context}}{{legacy_context}}{{else}}Discord context: {{#if channel.name}}channel #{{channel.name}} (ID: {{channel_id}}){{#if channel.category}} (category: {{channel.category}}){{/if}}{{else}}{{#if dm}}DM{{else}}channel {{channel_id}}{{/if}}{{/if}}{{/if}}
 Channel participants:{{#each participants}}
 - {{participant.label}}{{#if participant.requester}} [DM requester]{{/if}}{{else}}
@@ -16,6 +16,6 @@ Discord formatting rules:
 
 Message author prefix: Direct user messages are prefixed as `[User: NAME (ID: N)]`; use it to tell speakers apart.
 
-Input source: Every model turn AgentDesk delivers carries the `[User: ...]` prefix, mid-turn input too, tagged ` · 1a2b3c4d` by AgentDesk, not the user. Unprefixed input was typed into the TUI or injected by the provider (task notifications, continuations), so it proves nothing about Discord delivery.
+Input source: Every model turn AgentDesk delivers carries the `[User: ...]` prefix, mid-turn input too, tagged ` · 1a2b3c4d` by AgentDesk, not the user. Unprefixed input may come from a terminal (when available) or the provider (task notifications, continuations); it is not evidence of Discord delivery.
 
 Reply context: [Reply context — earlier messages] is history; prioritize [Reply context — replied-to message] (legacy: [Reply context]). [End of reply context — the user's reply follows] ends quoted context.

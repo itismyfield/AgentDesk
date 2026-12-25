@@ -75,8 +75,9 @@ pub(in crate::services::discord) fn for_model(
     channel: ChannelId,
     cwd: Option<&std::path::Path>,
 ) -> Capability {
-    match provider {
-        ProviderKind::Claude => {
+    use crate::domain::provider::{SettingMethod::*, TuiSetting::*};
+    match provider.session_feature(|f| f.effort) {
+        Ok(Hosted(LiveTui)) => {
             let (model, cwd) = (model.map(str::to_string), cwd.map(|cwd| cwd.to_path_buf()));
             claude(move || {
                 let home = super::super::org_schema::predicted_launch_home(
@@ -92,7 +93,7 @@ pub(in crate::services::discord) fn for_model(
                 )
             })
         }
-        ProviderKind::Codex => {
+        Ok(Hosted(RelaunchTui)) => {
             let home = super::super::org_schema::predicted_launch_home(
                 ProviderKind::Codex,
                 Some(channel.get()),
@@ -110,12 +111,11 @@ pub(in crate::services::discord) fn for_model(
                 )),
             }
         }
-        ProviderKind::Antigravity => listed(
-            super::super::model_catalog::effort::agy_supported_efforts(model, channel.get()),
-        ),
-        ProviderKind::Unsupported(_) => {
-            refused("/effort를 지원하지 않는 provider 채널입니다.".into())
-        }
+        Ok(AcpOption) => listed(super::super::model_catalog::effort::agy_supported_efforts(
+            model,
+            channel.get(),
+        )),
+        Err(reason) => refused(reason.into()),
     }
 }
 

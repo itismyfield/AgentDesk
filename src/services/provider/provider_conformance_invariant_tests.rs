@@ -71,6 +71,39 @@ fn provider_exec_registry_conformance_invariant() {
             }
         }
 
+        use crate::domain::provider::{SessionFile::*, SettingMethod::*, TuiSetting::*};
+        let features = provider
+            .session_feature(|f| Ok(*f))
+            .expect("missing session feature row");
+        let (files, effort, fast) = match execution_adapter {
+            crate::domain::provider::ProviderExecutionAdapter::Claude => {
+                (Projects, Hosted(LiveTui), Some(LiveTui))
+            }
+            crate::domain::provider::ProviderExecutionAdapter::Codex => {
+                (Rollouts, Hosted(RelaunchTui), Some(RelaunchTui))
+            }
+            crate::domain::provider::ProviderExecutionAdapter::StreamJsonCli(
+                crate::domain::provider::StreamJsonDialectId::Agy,
+            ) => (Conversations, AcpOption, None),
+        };
+        assert_eq!(
+            (features.transcript, features.resume, features.usage),
+            (Ok(files), Ok(files), Ok(files))
+        );
+        assert_eq!(features, entry.session_features);
+        assert_eq!(features.effort, Ok(effort));
+        assert_eq!(features.compact, Ok(compaction_adapter));
+        assert_eq!(features.fast.ok(), fast);
+        if let Err(reason) = features.fast {
+            assert!(!reason.is_empty());
+        }
+        assert_eq!(features.thinking, Ok("완성된 공개 생각 줄"));
+        assert!(
+            ProviderKind::Unsupported(entry.id.into())
+                .session_feature(|f| f.transcript)
+                .is_err()
+        );
+
         let readiness_adapter = provider
             .readiness_adapter()
             .unwrap_or_else(|| panic!("registry provider {} has no readiness adapter", entry.id));
