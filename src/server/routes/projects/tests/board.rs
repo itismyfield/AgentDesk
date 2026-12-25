@@ -886,7 +886,7 @@ async fn impossible_holds_ask_once_before_any_work_can_begin_pg() {
     );
     assert!(!site.item("delayed").await["waiting"]["condition"].is_null());
 
-    for id in ["next", "second"] {
+    for (id, awaited) in [("next", "prerequisite"), ("second", "고르세요")] {
         let item = site.item(id).await;
         let uid = item["uid"].as_str().unwrap().parse().unwrap();
         let claim = format!("/projects/code/items/{id}/runs");
@@ -915,12 +915,8 @@ async fn impossible_holds_ask_once_before_any_work_can_begin_pg() {
                 (question["kind"].as_str(), question["state"].as_str()),
                 (Some("ask"), Some("reserved"))
             );
-            assert!(
-                question["input"]["ask"]["question"]
-                    .as_str()
-                    .unwrap()
-                    .contains("원래 이유")
-            );
+            let asked = question["input"]["ask"]["question"].as_str().unwrap();
+            assert!(asked.contains("원래 이유") && asked.contains(awaited));
         }
         site.send("POST", &claim, json!({"stage":"make"}))
             .await
@@ -971,6 +967,58 @@ async fn impossible_holds_ask_once_before_any_work_can_begin_pg() {
     let delayed = site.item("delayed").await;
     assert!(delayed["waiting"].is_null());
     assert_eq!(delayed["status"], "needs_decision");
+    site.close().await;
+}
+
+#[tokio::test]
+async fn a_hold_ends_when_its_decision_is_answered_without_a_selection_event_pg() {
+    use crate::db::projects::runs;
+    use uuid::Uuid;
+
+    let site = Site::open().await;
+    site.umbrella().await;
+    site.coord().await;
+    site.add("choice").await;
+    site.add("next").await;
+    let ask = json!({"stage": "make", "question": "고르세요", "options": [
+        {"key": "go", "label": "진행"}, {"key": "other", "label": "다른 방법"}]});
+    let ask = site
+        .done("POST", "/projects/code/items/choice/ask", ask)
+        .await;
+    let run: Uuid = ask["run"]["id"].as_str().unwrap().parse().unwrap();
+    let request = "00000000-0000-0000-0000-000000000007";
+    site.sql(
+        "INSERT INTO decision_requests (request_id, requester_agent_id, logical_channel_id,
+             target_channel_id, request_ref, idempotency_key, payload_sha256, capability_sha256,
+             title, context, stage_run_id)
+         SELECT '00000000-0000-0000-0000-000000000007', 'lab-agent', '1', '1', 'D1', 'k', 'p', 'c',
+                '고르세요', '', id FROM stage_runs",
+    )
+    .await;
+    site.sql(
+        "INSERT INTO decision_options (request_id, ordinal, label, option_key, detail) VALUES
+             ('00000000-0000-0000-0000-000000000007', 1, '진행', 'go', ''),
+             ('00000000-0000-0000-0000-000000000007', 2, '다른 방법', 'other', '')",
+    )
+    .await;
+    let revision = site.item("next").await["revision"].take();
+    let condition = json!({"kind": "decision", "request_id": request, "option": "go"});
+    let hold = json!({"expected_item_revision": revision, "waiting": {
+        "reason": "blocked", "text": "결정을 기다린다", "condition": condition}});
+    site.done("PUT", "/projects/code/items/next/waiting", hold)
+        .await;
+    let start = async || {
+        let stage = json!({"stage": "make"});
+        site.send("POST", "/projects/code/items/next/runs", stage)
+            .await
+    };
+    start().await.refused(409, "stage_not_ready");
+    let workspaces = &site.config.workspaces;
+    runs::choose(&site.pool, workspaces, run, "go", None, "시험")
+        .await
+        .unwrap();
+    assert!(start().await.status.is_success());
+    assert!(site.item("next").await["waiting"].is_null());
     site.close().await;
 }
 

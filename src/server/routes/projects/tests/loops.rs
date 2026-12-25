@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::sync::atomic::Ordering;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use tokio::sync::watch;
 
 use super::world::{
@@ -673,6 +673,36 @@ async fn reopening_one_issue_does_not_wait_for_another_live_worker_pg() {
     world.write(&other).await;
     assert_eq!(world.steps("code", "other").await, PASSED);
     assert_eq!(world.steps("code", "issue-7").await[4..], PASSED);
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn an_issue_reopened_before_the_last_run_settles_starts_over_once_pg() {
+    let mut world = World::open().await;
+    world.project("code", thread()).await;
+    let server = world.serve(SOON);
+    world.sync("OPEN", "", "").await;
+    let first = world.turn().await;
+    world.write(&first).await;
+    assert_eq!(world.steps("code", "issue-7").await, PASSED);
+    let item = world.status("code", "issue-7", "done").await;
+    let last = world.runs(&item).await.pop().unwrap();
+    let time = |name: &str| last[name].as_str().unwrap().parse::<DateTime<Utc>>();
+    let (reserved, settled) = (time("reserved_at").unwrap(), time("settled_at").unwrap());
+    world.event_at = Some(reserved + (settled - reserved) / 2);
+    for _ in 0..2 {
+        world
+            .sync("OPEN", "ReopenedEvent", "아직 저장되지 않습니다")
+            .await;
+    }
+    let again = world.turn().await;
+    world.write(&again).await;
+    let steps = world.steps("code", "issue-7").await;
+    assert_eq!(steps[4..], PASSED);
+    world
+        .sync("OPEN", "ReopenedEvent", "아직 저장되지 않습니다")
+        .await;
+    assert_eq!(world.steps("code", "issue-7").await, steps);
     world.close(server).await;
 }
 
