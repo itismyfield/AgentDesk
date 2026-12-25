@@ -276,24 +276,30 @@ async fn place(
 }
 
 impl Place {
-    fn unused_here(&self) -> bool {
+    async fn unused_here(&self) -> bool {
         let thread = self.thread.id;
         let id = thread.get();
         super::settings::direct_role_binding(thread, None).is_none()
             && crate::config::runtime_root().is_some_and(|root| store::no_channel_store(&root, id))
             && binding_events::binding_events_since(id, 0).is_ok_and(|events| events.is_empty())
             && !process_readiness().is_hosted(id)
-            && self
-                .shared
-                .dispatch
-                .thread_parents
-                .iter()
-                .all(|entry| *entry.key() != thread && *entry.value() != thread)
+            && !super::mailbox_probe::settlement_holds_turn_or_unreadable(&self.shared, thread)
+                .await
+            && match self.shared.mailbox_peek(thread) {
+                Some(mailbox) => mailbox.try_snapshot().await.is_ok_and(|s| {
+                    s.cancel_token.is_none()
+                        && s.pending_user_dispatch.is_none()
+                        && s.intervention_queue.is_empty()
+                        && s.v2_queue.is_none_or(|(depth, held)| depth == 0 && !held)
+                }),
+                None => true,
+            }
     }
 
     async fn usable(&self) -> Result<(), AdoptRefusal> {
+        let deadline = tokio::time::Instant::now() + LOCK_WAIT;
         let read = guild_channel(&self.http, self.thread.id);
-        let thread = match tokio::time::timeout(LOCK_WAIT, read).await {
+        let thread = match tokio::time::timeout_at(deadline, read).await {
             Ok(Ok(thread)) => thread,
             _ => return Err(AdoptRefusal::ThreadUnreadable),
         };
@@ -310,9 +316,10 @@ impl Place {
         {
             return Err(AdoptRefusal::ThreadClosed);
         }
-        match self.unused_here() {
-            true => Ok(()),
-            false => Err(AdoptRefusal::ThreadHasOutput),
+        match tokio::time::timeout_at(deadline, self.unused_here()).await {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(AdoptRefusal::ThreadHasOutput),
+            Err(_) => Err(AdoptRefusal::ThreadUnreadable),
         }
     }
 

@@ -236,7 +236,7 @@ async fn unreadable_queue_row(
             save_channel_pending_dispatch_marker(&provider, token_hash, channel, &marker, None)
                 .unwrap();
             let restored = mailbox
-                .merge_restored_dispatch_marker(marker, None, persistence)
+                .merge_restored_dispatch_marker(marker, persistence)
                 .await;
             let kept = load_channel_pending_dispatch_marker(&provider, token_hash, channel);
             (restored.persistence_error, kept.is_none())

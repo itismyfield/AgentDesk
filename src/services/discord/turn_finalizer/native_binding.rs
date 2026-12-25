@@ -271,7 +271,7 @@ pub(in crate::services::discord::turn_finalizer) async fn bind_channel_pending(
     let channel = ticket.channel_id;
     let id_channel = ChannelId::new(channel);
     let mailbox = shared.mailbox(id_channel);
-    let persistence = shared.queue_persistence_context(&ProviderKind::Claude, id_channel);
+    let persistence = shared.queue_persistence_context(&ProviderKind::Claude);
     mailbox.v2_ensure_channel(&persistence, id_channel).await?;
     let wanted = ticket.clone();
     let Some(intent) = mailbox

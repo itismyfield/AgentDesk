@@ -6,7 +6,6 @@ pub(crate) fn hydrate_pending_queue_into_state(
     channel_id: ChannelId,
     disk_items: Vec<Intervention>,
     persistence: QueuePersistenceContext,
-    restored_override: Option<ChannelId>,
 ) -> HydratePendingQueueResult {
     // A V2 owner holds the queue: what a V1 read found (a foreign writer's file) is never hydrated.
     #[cfg(any(test, feature = "test-support"))]
@@ -67,14 +66,12 @@ pub(crate) fn hydrate_pending_queue_into_state(
         return HydratePendingQueueResult {
             absorbed: 0,
             queue_len_after: state.intervention_queue.len(),
-            restored_override,
             persistence_error: Some(error),
         };
     }
     HydratePendingQueueResult {
         absorbed,
         queue_len_after: state.intervention_queue.len(),
-        restored_override,
         persistence_error: None,
     }
 }
