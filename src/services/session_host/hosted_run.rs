@@ -215,22 +215,64 @@ pub(super) fn unclear(why: String) -> InputRun {
     }
 }
 
-pub fn apply_setting(
+pub fn apply_setting<G>(
     pane: &dyn HostedRun,
     request: &SettingRequest<'_>,
+    acquire_idle: impl Fn() -> Option<G>,
 ) -> Result<SettingApplied, String> {
     let asked_at = seconds(request.asked_at)?;
-    wait(request.timeout, || ready_pane(pane, request.logical_key))?;
-    composer_lock::with_composer_mutation_lock(request.logical_key, || {
-        (request.current)()?;
-        ready_pane(pane, request.logical_key)?;
-        let applied = match request.setting {
-            LiveSetting::Effort(level) => effort(pane, request, asked_at, level),
-            LiveSetting::Fast(desired) => fast(pane, request, asked_at, desired),
-        }?;
-        (request.current)().map_err(|why| format!("적용 미확인: {why}"))?;
-        Ok(applied)
-    })
+    let read_fast = |after| {
+        record(request.provider_session, after)?["fast_mode"]
+            .as_bool()
+            .ok_or_else(|| "fast_mode 없는 기록".to_string())
+    };
+    let logical = request.logical_key;
+    let (applied, sent_at) = wait(request.timeout, || {
+        ready_pane(pane, logical)?;
+        let _transition = acquire_idle().ok_or(BUSY)?;
+        composer_lock::try_with_composer_mutation_lock(logical, || {
+            let (setting, command) = match request.setting {
+                LiveSetting::Effort(level) => (request.setting, Some(format!("/effort {level}"))),
+                LiveSetting::Fast(desired) => {
+                    let before = read_fast(asked_at)?;
+                    let next = desired.unwrap_or(!before);
+                    let command = (next != before)
+                        .then(|| format!("/fast {}", if next { "on" } else { "off" }));
+                    (LiveSetting::Fast(Some(next)), command)
+                }
+            };
+            if let Err(reason) = (request.current)() {
+                return Ok(Err(reason));
+            }
+            ready_pane(pane, logical)?;
+            let applied = SettingApplied {
+                setting,
+                changed: command.is_some(),
+            };
+            let sent_at = seconds(SystemTime::now())?;
+            let sent = command.map_or(Ok(()), |command| pane.enter(&command).into_legacy());
+            Ok(sent.map(|()| (applied, sent_at)))
+        })
+        .ok_or(BUSY)?
+    })??;
+    match applied.setting {
+        LiveSetting::Effort(level) => wait(request.timeout, || {
+            let report = record(request.provider_session, sent_at)?;
+            let seen = &report["effort"]["level"];
+            (seen.as_str() == Some(level))
+                .then_some(())
+                .ok_or_else(|| format!("effort.level 불일치: `{seen}`"))
+        })?,
+        LiveSetting::Fast(Some(next)) if applied.changed => wait(request.timeout, || {
+            let seen = read_fast(sent_at)?;
+            (seen == next)
+                .then_some(())
+                .ok_or_else(|| format!("fast_mode 불일치: `{seen}`"))
+        })
+        .map_err(|error| format!("적용 미확인: {error}"))?,
+        _ => {}
+    }
+    Ok(applied)
 }
 
 fn seconds(at: SystemTime) -> Result<f64, String> {
@@ -238,58 +280,6 @@ fn seconds(at: SystemTime) -> Result<f64, String> {
     since
         .map(|since| since.as_secs_f64())
         .map_err(|error| error.to_string())
-}
-
-fn effort(
-    pane: &dyn HostedRun,
-    request: &SettingRequest<'_>,
-    asked_at: f64,
-    level: &'static str,
-) -> Result<SettingApplied, String> {
-    submit(pane, request.timeout, &format!("/effort {level}"), || {
-        let report = record(request.provider_session, asked_at)?;
-        let seen = &report["effort"]["level"];
-        (seen.as_str() == Some(level))
-            .then_some(())
-            .ok_or_else(|| format!("effort.level 불일치: `{seen}`"))
-    })?;
-    Ok(SettingApplied {
-        setting: request.setting,
-        changed: true,
-    })
-}
-
-fn fast(
-    pane: &dyn HostedRun,
-    request: &SettingRequest<'_>,
-    asked_at: f64,
-    desired: Option<bool>,
-) -> Result<SettingApplied, String> {
-    let read = |after| {
-        record(request.provider_session, after)?["fast_mode"]
-            .as_bool()
-            .ok_or_else(|| "fast_mode 없는 기록".to_string())
-    };
-    let before = wait(request.timeout, || read(asked_at))?;
-    let next = desired.unwrap_or(!before);
-    let applied = SettingApplied {
-        setting: LiveSetting::Fast(Some(next)),
-        changed: next != before,
-    };
-    if !applied.changed {
-        return Ok(applied);
-    }
-    let sent_at = seconds(SystemTime::now())?;
-    let command = format!("/fast {}", if next { "on" } else { "off" });
-    ready_pane(pane, request.logical_key)?;
-    submit(pane, request.timeout, &command, || {
-        let seen = read(sent_at)?;
-        (seen == next)
-            .then_some(())
-            .ok_or_else(|| format!("fast_mode 불일치: `{seen}`"))
-    })
-    .map_err(|error| format!("적용 미확인: {error}"))?;
-    Ok(applied)
 }
 
 fn wait<T>(timeout: Duration, mut observe: impl FnMut() -> Result<T, String>) -> Result<T, String> {
@@ -306,21 +296,12 @@ fn wait<T>(timeout: Duration, mut observe: impl FnMut() -> Result<T, String>) ->
     }
 }
 
+const BUSY: &str = "앞 작업이 아직 끝나지 않아 입력 준비를 확인하지 못했습니다";
+
 fn ready_pane(pane: &dyn HostedRun, logical: &str) -> Result<(), String> {
     (pane.rests() && readiness::control_ready(logical, Some(pane.nonce())))
         .then_some(())
-        .ok_or("pane ready 대기 시간 초과".into())
-}
-
-fn submit(
-    pane: &dyn HostedRun,
-    timeout: Duration,
-    command: &str,
-    applied: impl FnMut() -> Result<(), String>,
-) -> Result<(), String> {
-    pane.enter(command)
-        .into_legacy()
-        .and_then(|()| wait(timeout, applied))
+        .ok_or_else(|| BUSY.into())
 }
 
 fn record(session: &str, after: f64) -> Result<Value, String> {
