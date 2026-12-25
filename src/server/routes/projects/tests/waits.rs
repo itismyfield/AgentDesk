@@ -1108,10 +1108,13 @@ async fn project_item_wait_sends_the_agent_and_current_revision_pg() {
     world.project("code", headless()).await;
     world.add("code", "fix", "고침").await;
     let wait = "agentdesk project item wait code fix --agent lab-agent";
+    let condition = json!({"kind": "after", "at": "2099-01-01T00:00:00Z"});
     let (status, shown) = world
-        .cli(&format!("{wait} --reason blocked --text 열쇠"))
+        .cli(&format!(
+            "{wait} --reason blocked --text 열쇠 --condition {condition}"
+        ))
         .await;
-    let held = json!({"reason": "blocked", "text": "열쇠", "decision_request_id": null});
+    let held = json!({"reason": "blocked", "text": "열쇠", "decision_request_id": null, "condition": condition});
     assert_eq!((status, &shown["item"]["waiting"]), (200, &held));
     let actor = "SELECT actor FROM project_events WHERE kind = 'item_waiting'";
     let actor: String = sqlx::query_scalar(actor)
