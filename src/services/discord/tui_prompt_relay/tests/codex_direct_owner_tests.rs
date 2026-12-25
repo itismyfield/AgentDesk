@@ -48,7 +48,9 @@ async fn codex_notice_after_admission_creates_no_second_turn() {
 async fn codex_command_finished_after_its_turn_posts_one_card_pg() {
     use super::codex_idle_rollout::BackgroundCards;
     use crate::services::tui_prompt_dedupe as dedupe;
+    use dedupe::binding_context::PreparedIncarnation;
     use serde_json::json;
+    use std::os::unix::fs::MetadataExt;
 
     const CHANNEL: u64 = 10_907_026;
     let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
@@ -72,7 +74,7 @@ async fn codex_command_finished_after_its_turn_posts_one_card_pg() {
         turn("task_started"),
         command("call_inside", "cargo check", now, 0, "INSIDE_DONE\n"),
         turn("task_complete"),
-        command("call_old", "cargo fmt", now - 86_400_000, 0, "OLD_DONE\n"),
+        command("call_prior", "cargo doc", now, 0, "PRIOR_DONE\n"),
     ];
     let rollout = root.path().join("rollout.jsonl");
     let write = |rows: &[serde_json::Value]| {
@@ -81,6 +83,25 @@ async fn codex_command_finished_after_its_turn_posts_one_card_pg() {
     };
     write(&rows);
     let name = "codex-10907-background-card";
+    let nonce = format!("{CHANNEL:032x}");
+    let resumed_at = std::fs::metadata(&rollout).unwrap();
+    let launch = json!({"schema":1,"provider":"codex","created_at":chrono::Utc::now(),
+        "execution_nonce":nonce,"tmux_session":name,"channel_id":CHANNEL,
+        "owner_runtime_root":crate::services::session_host::current_tmux_owner_marker(),
+        "expected_native_session_id":"codex-10907","launch_mode":"resume",
+        "resume_start":{"operation":"resume-10907","path":rollout,"dev":resumed_at.dev(),
+            "ino":resumed_at.ino(),"offset":resumed_at.len()}});
+    PreparedIncarnation::create(serde_json::from_value(launch).unwrap()).unwrap();
+    let marker = crate::services::session_host::session_temp_path(name, "spawn_nonce");
+    std::fs::write(marker, &nonce).unwrap();
+    rows.push(command(
+        "call_old",
+        "cargo fmt",
+        now - 86_400_000,
+        0,
+        "OLD\n",
+    ));
+    write(&rows);
     dedupe::register_tmux_channel(name, CHANNEL);
     dedupe::register_tmux_runtime_binding(
         name,
@@ -101,18 +122,25 @@ async fn codex_command_finished_after_its_turn_posts_one_card_pg() {
 
     let mut cards = BackgroundCards::new();
     cards.relay(&shared).await;
-    assert_eq!(posts(), Vec::<String>::new());
+    let early = posts();
 
-    rows.push(command(
-        "call_late",
-        "cargo test",
-        now,
-        3,
-        "a <b> & c\nBG_DONE\n",
-    ));
+    let private = [
+        ["ghp", "REVIEWONLY"].join("_"),
+        "user@example.invalid".into(),
+    ];
+    let output = format!("a <b> & c\nBG_DONE\n{}\n", private.join("\n"));
+    rows.push(command("call_late", "cargo test", now, 3, &output));
     write(&rows);
     cards.relay(&shared).await;
     let sent = posts();
+    let leaked: Vec<_> = private
+        .iter()
+        .filter(|raw| sent.concat().contains(*raw))
+        .collect();
+    assert!(
+        early.is_empty() && leaked.is_empty(),
+        "{early:?} {leaked:?}"
+    );
     let [card] = sent.as_slice() else {
         panic!("expected exactly one background completion card: {sent:?}");
     };
