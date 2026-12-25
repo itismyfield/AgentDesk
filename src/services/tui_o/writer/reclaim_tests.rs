@@ -65,8 +65,12 @@ fn execution_headers(pane: &ProducerPane, session: &str, path: &Path) -> axum::h
         resume_start: None,
     })
     .unwrap();
+    binding_headers(prepared.context)
+}
+
+fn binding_headers(context: BindingContext) -> axum::http::HeaderMap {
     let envelope = HookBindingEnvelope {
-        context: CapturedContext::Captured(prepared.context.into()),
+        context: CapturedContext::Captured(context.into()),
         observed: Default::default(),
     };
     let mut headers = axum::http::HeaderMap::new();
@@ -324,6 +328,19 @@ async fn o_passes_a_pending_its_successor_overwrote_and_binds_the_resolved_one()
 
 #[tokio::test(start_paused = true)]
 async fn a_herdr_resume_passes_the_unwritten_fork_and_posts_once() {
+    for start in [Resume::Registration, Resume::Hook, Resume::AfterReboot] {
+        resume_after_unwritten_fork(start).await;
+    }
+}
+
+enum Resume {
+    Registration,
+    Hook,
+    AfterReboot,
+}
+
+async fn resume_after_unwritten_fork(start: Resume) {
+    use crate::services::tui_o::shadow::capture::renumber;
     use crate::services::tui_prompt_dedupe as dedupe;
 
     let [session, fork] = [(); 2].map(|_| uuid::Uuid::new_v4().to_string());
@@ -338,8 +355,15 @@ async fn a_herdr_resume_passes_the_unwritten_fork_and_posts_once() {
         1,
     );
     let bindings = Arc::new(BindingLog);
-    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
+    let spawn = || spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
+    let (stop, task) = spawn();
     polls(3).await;
+    let running = if matches!(start, Resume::AfterReboot) {
+        halt(stop, task).await;
+        None
+    } else {
+        Some((stop, task))
+    };
 
     let candidate = path.with_file_name(format!("{fork}.jsonl"));
     std::fs::write(&candidate, b"").unwrap();
@@ -347,6 +371,10 @@ async fn a_herdr_resume_passes_the_unwritten_fork_and_posts_once() {
     let before = bindings.binding_events_since(CHANNEL, 0).unwrap();
     assert!(crate::services::tui_o::writer::adoption::logged(&before).is_err());
 
+    let _device = running.is_none().then(|| {
+        backdate_fixture_pin(CHANNEL, &source_id_for(&session, &path).unwrap());
+        renumber::shift(&path, 1 << 40)
+    });
     let resume = PreparedIncarnation::prepare_at(
         "claude",
         pane.tmux,
@@ -363,9 +391,27 @@ async fn a_herdr_resume_passes_the_unwritten_fork_and_posts_once() {
     )
     .unwrap();
     dedupe::install_herdr_execution(pane.tmux, nonce);
+    if !matches!(start, Resume::Registration) {
+        let payload = serde_json::json!({
+            "session_id": session, "transcript_path": path, "source": "resume"
+        });
+        let answer = observe_binding_hook(
+            "claude",
+            "SessionStart",
+            Some(&session),
+            Some(&session),
+            &payload,
+            &binding_headers(resume.context.clone()),
+        );
+        assert!(!answer.refused_for_test(), "{answer:?}");
+        let events = bindings.binding_events_since(CHANNEL, 0).unwrap();
+        let adoption = crate::services::tui_o::writer::adoption::logged(&events);
+        assert!(adoption.is_ok(), "resume refused: {:?}", adoption.err());
+    }
     let binding = dedupe::runtime_binding_for_tmux_session(pane.tmux).unwrap();
     dedupe::register_launched_tmux_runtime_binding(pane.tmux, binding);
     dedupe::release_herdr_execution(pane.tmux, nonce);
+    let (stop, task) = running.unwrap_or_else(spawn);
     append(&path, &row("m1", "after resume"));
     polls(6).await;
     let events = bindings.binding_events_since(CHANNEL, 0).unwrap();
