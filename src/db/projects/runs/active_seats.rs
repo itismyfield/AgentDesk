@@ -14,6 +14,14 @@ pub(super) struct Mate {
     pub(super) evaluation: bool,
 }
 
+pub fn admits(active: &mut BTreeSet<Uuid>, cap: usize, run: &Run) -> bool {
+    let admitted = active.len() < cap || active.contains(&run.item_uid);
+    if admitted {
+        active.insert(run.item_uid);
+    }
+    admitted
+}
+
 pub(super) async fn limit_new_items(
     conn: &mut PgConnection,
     caps: &BTreeMap<String, usize>,
@@ -51,11 +59,7 @@ pub(super) async fn limit_new_items(
             return false;
         };
         let active = occupied.entry(mate.project_id.clone()).or_default();
-        if active.len() >= *cap && !active.contains(&run.item_uid) {
-            return false;
-        }
-        active.insert(run.item_uid);
-        true
+        admits(active, *cap, run)
     });
     Ok(())
 }
