@@ -119,12 +119,11 @@ impl AgentChannelBindings {
         if self.retired_provider().is_some() {
             return None;
         }
-        self.configured_provider_kind()
-            .or_else(|| {
-                crate::config_live_reload::current()
-                    .map_or_else(Default::default, |config| config.onboarding.clone())
-                    .effective_default_provider()
-            })
+        self.configured_provider_kind().or_else(|| {
+            crate::config_live_reload::current()
+                .map_or_else(Default::default, |config| config.onboarding.clone())
+                .effective_default_provider()
+        })
     }
 
     pub fn resolved_primary_provider_kind(&self) -> Option<ProviderKind> {
