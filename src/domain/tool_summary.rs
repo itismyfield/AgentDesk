@@ -795,15 +795,17 @@ fn path_text(raw: &str, cwd: Option<&str>) -> Option<String> {
     path_summary(raw, cwd, |p| text(p, 120))
 }
 
+fn mask_raw_secrets(raw: &str) -> String {
+    let masked = redact_token_prefixes(raw);
+    let masked = crate::domain::tool_text::redact_sensitive_for_placeholder(&masked);
+    crate::utils::redact::redact_known_secrets(&masked)
+}
+
 fn path_summary(raw: &str, cwd: Option<&str>, show: fn(&str) -> Option<String>) -> Option<String> {
     if raw.is_empty() || raw.contains(['\n', '\r', '\0', '%']) {
         return None;
     }
-    let masked = |path: &str| {
-        let masked = redact_token_prefixes(path);
-        let masked = crate::domain::tool_text::redact_sensitive_for_placeholder(&masked);
-        normalized(&crate::utils::redact::redact_known_secrets(&masked))
-    };
+    let masked = |path: &str| normalized(&mask_raw_secrets(path));
     let path = masked(raw);
     let absolute = path.starts_with('/') || path.as_bytes().get(1) == Some(&b':');
     let private_base = !absolute && cwd.is_some_and(private_path);
@@ -945,7 +947,7 @@ pub fn safe_tool_summary(name: &str, input: &str, cwd: Option<&str>) -> Option<S
         "Task" => description_text(field(&value, &["description"])?, false),
         "WebSearch" => text(field(&value, &["query", "search_term"])?, 60),
         "WebFetch" => {
-            let url = url::Url::parse(field(&value, &["url"])?).ok()?;
+            let url = url::Url::parse(&mask_raw_secrets(field(&value, &["url"])?)).ok()?;
             if !matches!(url.scheme(), "http" | "https") {
                 return None;
             }
