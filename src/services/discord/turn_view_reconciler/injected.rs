@@ -245,7 +245,7 @@ impl TurnViewReconciler {
         delivery
     }
 
-    pub(in crate::services::discord) fn clear_busy_injected(
+    pub fn clear_busy_injected(
         &self,
         shared: Arc<SharedData>,
         channel: ChannelId,
