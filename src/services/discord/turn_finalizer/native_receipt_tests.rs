@@ -2596,17 +2596,18 @@ async fn switch_busy_inputs(codex: bool, crash: bool, torn: bool) {
                 "content":[{"type":"input_text","text":body}]}});
             writeln!(file, "{row}").unwrap();
             joins.push(id);
-        } else if n != 4 {
-            let row = json!({"type":"queue-operation","operation":"enqueue","content":body});
+            if n == 2 {
+                let row =
+                    json!({"type":"response_item","payload":{"type":"reasoning","summary":[]}});
+                writeln!(file, "{row}").unwrap();
+            }
+        } else if n == 2 {
+            absorption_before_close(&mut file, body);
+        } else if n == 3 {
+            let row = json!({"type":"queue-operation","operation":"enqueue","sessionId":"native",
+                "content":body});
             writeln!(file, "{row}").unwrap();
-        }
-        if n == 2 {
-            let row = if codex {
-                json!({"type":"response_item","payload":{"type":"reasoning","summary":[]}})
-            } else {
-                answer("started", "already started")
-            };
-            writeln!(file, "{row}").unwrap();
+            writeln!(file, "{}", answer("original-turn", "still working")).unwrap();
         }
     }
     if codex {
