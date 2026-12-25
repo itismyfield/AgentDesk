@@ -99,7 +99,7 @@ marker 저장→Idle 전 crash, generic release→row/queue admission 사이 cra
 | source/range 검증 | 같은 파일 `:455`, `:498` | membership/closer range 정합 검증. foreign prompt barrier 검사는 현재 없음 |
 | boot fresh proof | 같은 파일 `:291` | 같은 source_evidence로 Outcome 생성. 별도 우회 경로를 두면 안 됨 |
 | live result 저장 | [terminal_handler (묶음 A 기록 L645)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/terminal_handler.rs#L645), [terminal_handler (묶음 A 기록 L645)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/terminal_handler.rs#L645) | Evidence를 Outcome으로 복사하고 stamped CAS 저장 |
-| history CAS | `human_frame/history/v2/native.rs:566` | full registration/receipt와 결과 admission 검사, closer 의미 생성은 아님 |
+| history CAS | `human_frame/history/v2/native.rs` | full registration/receipt와 결과 admission 검사, closer 의미 생성은 아님 |
 | saved boot 소비 | [native_restore (묶음 A 기록 L145)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_restore.rs#L145), `:382`, `:436` | 저장 결과/closer 범위 검증·정리; 새로운 실행 결과 생성 아님 |
 | queue remove 결과 | `input_facts/native/projection/fold.rs:287-314,462-484` | withdraw/transferred는 closer_range=None. foreign prompt를 이 결과로 바꾸지 않음 |
 

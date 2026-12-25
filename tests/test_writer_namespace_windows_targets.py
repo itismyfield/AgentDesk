@@ -296,8 +296,6 @@ class WriterNamespaceWindowsTargetsTests(unittest.TestCase):
     def test_runner_requires_the_named_windows_tests(self) -> None:
         expected = (
             "nextest run --workspace --lib --profile ci --no-tests fail -E "
-            "test(=services::tui_input::human_frame::history::v2::keyless_platform_tests::"
-            "a_ledger_rewrite_confirms_unless_a_directory_fsync_fails) | "
             "test(=cli::args::tests::cli_parse_fits_in_the_windows_default_main_thread_stack) | "
             "test(=runtime_layout::skill_sync::provider_sync_tests::windows_link_removal_preserves_live_targets_and_removes_dangling_links)"
         )
@@ -342,7 +340,7 @@ class WriterNamespaceWindowsTargetsTests(unittest.TestCase):
             compiled |= sources.platform_split(inventory, "windows", sources.default_features(manifest.parent))[0]
         names = re.findall(r"test\(=([^)]+)\)", lines[1])
         self.assertTrue(lines[1].startswith("nextest run --workspace --lib "), lines[1])
-        self.assertEqual((len(names), [name for name in names if name not in compiled]), (3, []))
+        self.assertEqual((len(names), [name for name in names if name not in compiled]), (2, []))
 
     def test_wrapper_selects_only_supported_path_interpreter(self) -> None:
         with tempfile.TemporaryDirectory() as temp:

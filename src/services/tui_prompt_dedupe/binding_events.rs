@@ -20,7 +20,7 @@ use crate::services::claude_tui::source_verify::{
     Observation, PinJudgment, SourceHistory, judge_pin, observe_transcript,
 };
 pub use crate::services::tui_o::shadow::SourceId;
-use crate::services::tui_o::shadow::capture::{file_identity, stat};
+use crate::services::tui_o::shadow::capture::{Fingerprint, file_identity, stat};
 pub(crate) use herdr_resume::herdr_launch;
 use herdr_resume::resumes_under_new_execution;
 pub use herdr_resume::{latest_logged_read, start_log_read};
@@ -36,6 +36,9 @@ mod environment;
 mod log_record;
 mod read_cache;
 pub use environment::log_path;
+pub(crate) fn log_stamp(channel_id: u64) -> Option<Fingerprint> {
+    read_cache::stamp(&log_path(channel_id).ok()??).ok()?
+}
 #[cfg(any(test, feature = "test-support"))]
 pub use environment::{APPEND_FAULT, set_test_root, test_root};
 use environment::{events_dir, fault};
