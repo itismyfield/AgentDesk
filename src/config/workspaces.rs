@@ -228,6 +228,10 @@ mod tests {
         })
         .unwrap_err();
         assert!(pause_safe.to_string().contains("not pause-safe"));
+        let lane = load(|source| {
+            source["workspaces"]["agentdesk"]["pause_safe_tools"] = json!(["lane_mac"]);
+        });
+        assert!(lane.is_err());
         let verifier = load(|source| {
             source["workspaces"]["agentdesk"]["landing_rules"]["verifier"] = json!("ci_status");
         })
