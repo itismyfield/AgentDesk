@@ -1,5 +1,3 @@
-//! The dcserver singleton lock. Any caller may ask for it, but a recovery root exists only
-//! for a root whose lock file this process really holds by flock, never from a PID file.
 #[cfg(unix)]
 use std::{
     fs::File,
@@ -21,7 +19,6 @@ pub struct Singleton {
 #[cfg(unix)]
 fn write_dcserver_lock_pid(mut file: &File) -> std::io::Result<()> {
     use std::io::Write;
-    // Clear the previous PID only after flock succeeds so shorter PIDs leave no suffix.
     file.set_len(0)?;
     file.write_all(std::process::id().to_string().as_bytes())
 }

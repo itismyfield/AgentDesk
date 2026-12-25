@@ -116,7 +116,6 @@ mod tests {
         );
     }
 
-    /// An unknown heartbeat in db-only mode reads as not-live (cannot prove fresh).
     #[test]
     fn resolve_db_only_unknown_heartbeat_is_not_working() {
         let mut resolver = SessionActivityResolver::new();

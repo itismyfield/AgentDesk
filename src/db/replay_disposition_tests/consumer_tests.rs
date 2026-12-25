@@ -77,7 +77,6 @@ async fn normal_retry_parent_absorbed_sources_survive_sweep_and_old_writer_child
                  VALUES ('worker-a','online','[]','{\"intake_worker\":{\"enabled\":true,\"providers\":[\"claude\"]}}',NOW())")
         .execute(&pool).await.unwrap();
 
-    // A normal parent was registered before an earlier absorbed source became held elsewhere.
     let (parent, authority) = normal_retry_parent(&pool, "parent-already-held").await;
     sqlx::query("UPDATE intake_outbox SET replay_disposition='withheld' WHERE id=$1")
         .bind(authority)
@@ -106,7 +105,6 @@ async fn normal_retry_parent_absorbed_sources_survive_sweep_and_old_writer_child
         "an old writer's child INSERT must consume the normal parent's complete source family",
     );
 
-    // A legitimate child prepared before the hold must keep the earlier source identity too.
     let (parent, authority) = normal_retry_parent(&pool, "child-before-hold").await;
     let outcome = intake_outbox::sweep_failed_pre_accept_once(&pool, 3, 60, None)
         .await

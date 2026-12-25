@@ -1,12 +1,6 @@
-//! Session markers.
-
 use super::*;
 use crate::services::session_host::resolve_session_temp_path;
 
-/// Return whether a provider wrapper was created for the requested auth
-/// profile.  A legacy wrapper without a marker is safe to reuse only for the
-/// implicit default profile; named profiles must start a fresh provider
-/// session rather than silently continue under another account.
 pub fn tmux_session_auth_profile_matches(session_name: &str, requested_profile_id: &str) -> bool {
     let marker = resolve_session_temp_path(session_name, TMUX_AUTH_PROFILE_TEMP_EXT)
         .and_then(|path| std::fs::read_to_string(path).ok())
@@ -17,7 +11,6 @@ pub fn tmux_session_auth_profile_matches(session_name: &str, requested_profile_i
     }
 }
 
-/// Record the account for this exact Claude session ID, or clear it with an empty ID.
 pub fn write_claude_session_auth(
     session_name: &str,
     session_id: &str,
@@ -30,8 +23,6 @@ pub fn write_claude_session_auth(
     .map_err(|error| format!("write claude session auth marker: {error}"))
 }
 
-/// The account markers of a session as written, so a cleanup that must not end its account record
-/// can put them back unchanged.
 #[derive(Debug, Default)]
 pub struct AuthMarkers {
     profile: Option<String>,
@@ -50,7 +41,6 @@ impl AuthMarkers {
         }
     }
 
-    /// Writes back each marker read; one that was absent stays absent.
     pub fn restore(&self, session_name: &str) -> Result<(), String> {
         for (ext, body) in [
             (TMUX_AUTH_PROFILE_TEMP_EXT, &self.profile),
@@ -65,8 +55,6 @@ impl AuthMarkers {
     }
 }
 
-/// Whether `session_id` ran under `profile_id`: by its own record, or by the profile marker while
-/// no launch recorded one. A record of another session vouches for nothing.
 pub fn claude_session_auth_matches(
     session_name: &str,
     session_id: &str,
@@ -78,8 +66,6 @@ pub fn claude_session_auth_matches(
     Ok(claude_session_auth(session_name, session_id)?.as_deref() == Some(profile_id.trim()))
 }
 
-/// Carries the account recorded for `from` over to `to` once the same execution verifiably moved on
-/// from `from` to `to`; a record of any other session stays as it is and vouches for neither.
 pub fn advance_claude_session_auth(session_name: &str, from: &str, to: &str) -> Result<(), String> {
     match claude_session_auth(session_name, from)? {
         Some(profile) => write_claude_session_auth(session_name, to, &profile),
@@ -87,8 +73,6 @@ pub fn advance_claude_session_auth(session_name: &str, from: &str, to: &str) -> 
     }
 }
 
-/// The account `session_id` ran under, recorded by its launch or by the session it moved on from;
-/// `None` when the record names another session or none exists.
 pub fn claude_session_auth(session_name: &str, session_id: &str) -> Result<Option<String>, String> {
     let Some(path) = resolve_session_temp_path(session_name, CLAUDE_SESSION_AUTH_TEMP_EXT) else {
         return Ok(None);

@@ -68,7 +68,6 @@ struct DashboardRecoveryIdentifiers {
     tmux_session: Option<String>,
 }
 
-/// GET /api/dispatched-sessions
 pub async fn list_dispatched_sessions<R>(
     State(state): State<AppState<R>>,
     Query(params): Query<ListDispatchedSessionsQuery>,

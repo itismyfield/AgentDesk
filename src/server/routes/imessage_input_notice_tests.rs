@@ -443,7 +443,6 @@ async fn announce_audit_records_verified_actor_once_pg() {
         assert!(!recorded.contains(TOKEN));
     }
 
-    // Supply the existing internal delivery ID to exercise the real duplicate response.
     let target = format!("channel:{CHANNEL}");
     let delivery_id = ManualOutboundDeliveryId {
         correlation_id: "announce-audit-fixture",
@@ -628,7 +627,6 @@ async fn announce_audit_pre_post_intent_recovers_on_crash_and_clears_on_failure_
     .await
     .unwrap();
     drop(intent);
-    // A separately opened handle simulates a sender with only OS-level ownership.
     let other_sender = open_intent();
     other_sender.try_lock().unwrap();
     recover().await.unwrap();
@@ -980,8 +978,6 @@ async fn imessage_deliver_concurrent_origin_has_one_backend_and_enqueue_pg() {
     }
 }
 
-/// A request body cannot name the Decision source. Start, deliver and handoff refuse it
-/// before any backend, so nothing is admitted; the same handoff under another source is accepted.
 #[tokio::test(flavor = "current_thread")]
 async fn decision_source_in_a_request_body_reaches_no_backend_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -1006,7 +1002,6 @@ async fn decision_source_in_a_request_body_reaches_no_backend_pg() {
             "turn/deliver",
             json!({"text":"p","author_discord_user_id":"200","source":"decision"}),
         ),
-        // The same origin named at the top level is stored in the same metadata field.
         (
             "turn/start",
             json!({"prompt":"p","source":"external","origin_id":DECISION_ORIGIN}),

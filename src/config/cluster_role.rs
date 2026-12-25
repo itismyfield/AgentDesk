@@ -1,4 +1,3 @@
-//! Operator-facing roles, with compatibility at the shared registry boundary.
 use serde::{Deserialize, Serialize};
 use std::{fmt, str::FromStr};
 
@@ -15,7 +14,6 @@ enum_labels!(
 );
 
 impl ClusterRole {
-    /// Keep the v1 shared registry readable by nodes that have not upgraded yet.
     pub(crate) fn registry_value(self) -> &'static str {
         match self {
             Self::Hub => "leader",

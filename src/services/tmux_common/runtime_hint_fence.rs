@@ -1,5 +1,3 @@
-//! Serializes runtime hint mutations by physical directory entry, across controllers.
-
 #[cfg(unix)]
 use crate::services::session_host::{
     self, TmuxSourceAuthority, agentdesk_temp_dir, current_tmux_owner_marker,
@@ -147,7 +145,6 @@ impl Entry {
 
     fn open_at(&self, name: &[u8], flags: i32) -> Result<Option<File>, String> {
         let name = CString::new(name).map_err(|_| "runtime hint name contains NUL")?;
-        // The retained directory and one component keep opening relative to the judged parent.
         let descriptor = unsafe {
             libc::openat(
                 self.directory.as_raw_fd(),
@@ -163,7 +160,6 @@ impl Entry {
             }
             return Err(format!("open runtime hint entry: {error}"));
         }
-        // openat returned a new descriptor, owned solely by this File.
         Ok(Some(unsafe { File::from_raw_fd(descriptor) }))
     }
 
@@ -205,7 +201,6 @@ impl Entry {
             if extension == "owner" && bytes != owner.as_bytes() {
                 return Err("runtime hint owner mapping is ambiguous".into());
             }
-            // Discovery republishes the same proof atomically; its storage inode is not an execution.
             if extension == "codex-tui-rollout.json"
                 && let Some(identity) = RolloutWitness::capture(&bytes)
             {

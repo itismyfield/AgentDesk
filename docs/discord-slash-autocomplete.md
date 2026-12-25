@@ -7,7 +7,7 @@
 
 | 명령 | 인자 | 처리 | 코드 좌표 | 소유 레인 |
 |---|---|---|---|---|
-| `/resume` | `session_id` | 기존 autocomplete: 현재 채널 worktree 계보의 Claude 세션, 표시 제목·시각·worktree / 값 UUID. 현재·live-bound·SDK 세션 제외. 비Claude는 기존 catalog API가 없어 수동 입력 예외(`../session_resume.rs:414`); 새 provider catalog는 이 조각 범위 밖 | `commands/session.rs:14`, `commands/session/autocomplete.rs:10` | #7678-1 |
+| `/resume` | `session_id` | 기존 autocomplete: 현재 채널 worktree 계보의 Claude 세션, 표시 제목·시각·worktree / 값 UUID. 현재·live-bound·SDK 세션 제외. 비Claude는 기존 catalog API가 없어 수동 입력 예외([당시 session_resume L414](https://github.com/itismyfield/AgentDesk/blob/7c218b2538cd669e8964ed1a249da31d505d9b21/src/services/session_resume.rs#L414)); 새 provider catalog는 이 조각 범위 밖 | `commands/session.rs:14`, `commands/session/autocomplete.rs:10` | #7678-1 |
 | `/resume` | `cwd` | autocomplete: 현재 채널에 열린 작업 경로. 임의 경로 직접 입력도 유지; 경로가 없으면 빈 결과. session_id 선택 시 transcript 위치 자동 탐색은 기존 기능 | `commands/session.rs:21` | #7678-1 |
 | `/status` | 없음 | 대상 인자 없음 | `commands/diagnostics/mod.rs:30` | #7678-1 |
 | `/clear` | 없음 | 대상 인자 없음, 소유 레인 착지 뒤 | `commands/control.rs:529` | #6486 |

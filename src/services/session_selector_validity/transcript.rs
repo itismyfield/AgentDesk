@@ -10,7 +10,6 @@ use std::{
     time::SystemTime,
 };
 
-/// Inspect the same selector evidence used by resume, without changing the watermark.
 pub fn selected_provider_session<'a>(
     provider_name: Option<&str>,
     ids: &'a ProviderSessionIds,

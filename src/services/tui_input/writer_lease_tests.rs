@@ -31,8 +31,6 @@ fn herdr_write(physical: &str, sent: &AtomicUsize) -> Result<(), String> {
     })
 }
 
-/// A Herdr owner writes only the physical pane it bound, never its logical session's name or
-/// another pane; it pins that pane, not all Herdr. Unbound, its first write names the pane.
 #[test]
 fn herdr_owner_writes_only_its_bound_physical_pane() {
     let pins = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -76,8 +74,6 @@ fn herdr_owner_writes_only_its_bound_physical_pane() {
     assert_eq!(*pins.lock().unwrap(), ["herdr:/sock/only#w1-1"]);
 }
 
-/// One physical pane takes one Herdr owner at a time, whatever logical session names it; another
-/// pane, or the same pane id on another socket, writes meanwhile.
 #[test]
 fn herdr_physical_panes_serialize_only_themselves() {
     let (held, release) = (

@@ -1,6 +1,3 @@
-//! The pane history the binding log folds decides left sessions, returns and stale hooks; each
-//! hook carries the relay publish time the receiver reads from its header.
-
 use super::*;
 use crate::services::claude_tui::hook_server::observation_ingress::{
     IngressOutcome, observe_binding_hook,
@@ -41,7 +38,6 @@ fn prompt(path: &Path, secs: i64) -> HookSignal {
     signal("user_prompt_submit", None, path, Some(secs))
 }
 
-/// Moves `path`'s mtime `secs` away from now.
 fn shift_mtime(path: &Path, secs: i64) {
     let now = Utc::now().timestamp() + secs;
     filetime::set_file_mtime(path, filetime::FileTime::from_unix_time(now, 0)).unwrap();
@@ -62,7 +58,6 @@ fn kind(event: &BindingEvent) -> String {
     }
 }
 
-/// A pane launched on A under a fresh spawn nonce, logging to its channel.
 struct Pane<'l> {
     lane: &'l Lane,
     channel: u64,
@@ -93,12 +88,10 @@ impl<'l> Pane<'l> {
         adopt_from_hook(&self.a, session, &hook)
     }
 
-    /// Adopts each session in turn with a prompt published at its time.
     fn chain(&self, steps: &[(&str, i64)]) {
         for (session, secs) in steps {
             let hook = prompt(&self.file(session), *secs);
             assert_eq!(self.send(session, hook), ADOPTED, "chain step {secs}");
-            // Delivery drains each rotation before the next hook, as a settled pane does.
             assert!(clear_claude_session_rotation(self.tmux));
         }
     }
@@ -139,7 +132,6 @@ impl<'l> Pane<'l> {
             .collect()
     }
 
-    /// Relaunches the pane on `session` as a new execution.
     fn relaunch(&self, session: &str) {
         stamp(self.tmux);
         let path = self.file(session);
@@ -215,7 +207,6 @@ fn live_history_equals_the_history_folded_after_a_restart() {
     );
 }
 
-/// Sends a hook through the receiver's binding judgment with its relay publish time header.
 fn ingress(
     pane: &Pane,
     event: &str,
@@ -238,7 +229,6 @@ fn ingress(
     )
 }
 
-/// A hook through the receiver naming `session`'s transcript, the pane's rotation drained first.
 fn http(
     pane: &Pane,
     event: &str,
@@ -293,8 +283,6 @@ fn only_a_prompt_reclaims_and_only_on_a_complete_history() {
     assert_eq!(lines(), before, "[R5:incomplete] nothing is logged");
 }
 
-/// An in-session /resume to a session the pane never held moves the pane at its start, as a pin
-/// that reclaims nothing; a later prompt there still supersedes a late /clear Pending.
 #[test]
 fn an_interactive_resume_to_an_unseen_session_is_adopted_at_its_start() {
     use crate::services::tui_prompt_dedupe::binding_events::binding_events_judged_since;

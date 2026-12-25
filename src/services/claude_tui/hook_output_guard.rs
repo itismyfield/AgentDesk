@@ -1,5 +1,3 @@
-//! Bounded Claude Stop/SubagentStop transcript inspection.
-
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};

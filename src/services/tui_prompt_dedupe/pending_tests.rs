@@ -22,8 +22,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::MutexGuard;
 
-/// Real writers on a scratch log root and spawn-marker root, with the dedupe state serialised.
-/// Fields drop in order: the env is restored while `TEST_LOCK` and then the env lock are held.
 struct Lane {
     root: tempfile::TempDir,
     dir: tempfile::TempDir,
@@ -35,8 +33,6 @@ struct Lane {
 
 impl Lane {
     fn new() -> Self {
-        // Env lock, then `TEST_LOCK`, then the env change: a test holding `TEST_LOCK` never sees
-        // the runtime root, and so the source-authority key, move under it.
         let env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
         let state = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let env = fixture_after_shared_test_env_lock();
@@ -86,14 +82,12 @@ fn uuid() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
-/// Writes a fresh spawn-nonce marker for `tmux`, as a (re)spawn of the pane does.
 fn stamp(tmux: &str) -> String {
     let nonce = uuid::Uuid::new_v4().simple().to_string();
     fs::write(session_host::session_temp_path(tmux, "spawn_nonce"), &nonce).unwrap();
     nonce
 }
 
-/// What a dcserver restart forgets: every in-memory binding and the cached log writer.
 fn restart(channel: u64) {
     forget_channel_for_tests(channel);
     reset_state_for_tests();
@@ -117,7 +111,6 @@ fn clear(transcript: &Path) -> HookSignal {
     HookSignal::from_payload("session_start", &payload)
 }
 
-/// A /clear SessionStart whose relay publish time is `secs` past a fixed epoch.
 fn clear_at(transcript: &Path, secs: i64) -> HookSignal {
     let published_at = chrono::DateTime::from_timestamp(1_800_000_000 + secs, 0);
     HookSignal {
@@ -126,7 +119,6 @@ fn clear_at(transcript: &Path, secs: i64) -> HookSignal {
     }
 }
 
-/// A prompt whose relay publish time is `secs` past the same epoch as `clear_at`.
 fn prompt_at(transcript: &Path, secs: i64) -> HookSignal {
     let payload = serde_json::json!({ "transcript_path": transcript });
     HookSignal {
@@ -135,7 +127,6 @@ fn prompt_at(transcript: &Path, secs: i64) -> HookSignal {
     }
 }
 
-/// Launch A, then a /clear to B before B's transcript exists; the log ends in Pending{B}.
 fn launch_then_clear(lane: &Lane, channel: u64, tmux: &str, a_exists: bool) -> (String, String) {
     let (a, b) = (uuid(), uuid());
     if a_exists {
@@ -173,7 +164,6 @@ fn torn_tail_is_not_corruption() {
     assert_eq!(records_strict(channel).unwrap().unwrap().len(), 2);
 }
 
-/// A pane launched on an existing A, bound and logging to `channel`.
 fn launched(lane: &Lane, channel: u64, tmux: &str) -> String {
     let a = uuid();
     lane.touch(&a);
@@ -204,7 +194,6 @@ fn a_waiting_pending_stays_queued_when_the_candidate_behind_it_is_refused() {
     assert_eq!(refused, AdoptionHttp::NotDurable(NotDurableReason::Append));
     assert_eq!(deferred_adoption_count(), 2, "C waits behind B");
 
-    // C's command now names another pane, so the poll refuses C; B keeps its place.
     register_provider_session("claude", &h, "p2b-yield-elsewhere");
     retry_deferred_claude_adoptions();
     assert_eq!(deferred_adoption_count(), 1, "B stays queued");
@@ -219,8 +208,6 @@ fn a_waiting_pending_stays_queued_when_the_candidate_behind_it_is_refused() {
     assert_eq!(bound_session(tmux), Some(b));
 }
 
-/// Continuation adoption follows the payload's own transcript once the Claude source check passes.
-/// Transcripts live under `<home>/projects/<project>/<session>.jsonl`, as Claude writes them.
 mod verified_adoption {
     use super::*;
     use crate::services::tui_prompt_dedupe::binding_events::binding_events_since;
@@ -232,7 +219,6 @@ mod verified_adoption {
         )
     }
 
-    /// `<home>/projects/<project>/<session>.jsonl`, written with `body` when it is given.
     fn at(home: &Path, project: &str, session: &str, body: Option<&str>) -> PathBuf {
         let path = home
             .join("projects")
@@ -254,7 +240,6 @@ mod verified_adoption {
         signal("stop", None, Some(transcript))
     }
 
-    /// A launched pane bound to `a_path`, logging to `channel` under a fresh spawn nonce.
     fn pane(channel: u64, tmux: &str, a: &str, a_path: &Path) {
         stamp(tmux);
         register_tmux_channel(tmux, channel);
@@ -285,7 +270,6 @@ mod verified_adoption {
         }
     }
 
-    /// Writes a new file with `body` and renames it over `path`, so the path names another inode.
     fn replace(path: &Path, body: &str) {
         let replacement = path.with_extension("tmp");
         fs::write(&replacement, body).unwrap();
@@ -305,7 +289,6 @@ mod verified_adoption {
             let (a, b) = (uuid(), uuid());
             let a_path = at(home.path(), "-work-a", &a, Some(&first_row(&a)));
             pane(channel, &tmux, &a, &a_path);
-            // Next to A so the pre-check `parent + id` rule would have adopted it.
             let sibling = at(home.path(), "-work-a", &b, Some(&first_row(&b)));
             let (payload, want, reason) = match case {
                 "subagent" => {
@@ -414,14 +397,11 @@ mod verified_adoption {
     }
 }
 
-/// While the pane waits on its `/clear` successor, a hook naming a headless SDK transcript in the
-/// same project dir is refused at the source check; the successor still binds once written.
 #[test]
 fn a_hook_naming_a_headless_sdk_transcript_never_becomes_the_pane_source() {
     let lane = Lane::new();
     let (channel, tmux) = (7_633, "headless-hook");
     let (a, b) = launch_then_clear(&lane, channel, tmux, true);
-    // An SDK prompt can push the first entrypoint past the probe bound; that file fails closed too.
     let long_prompt = serde_json::json!({"type": "attachment", "content": "x".repeat(1 << 20)});
     for (at, prefix) in [(20, String::new()), (22, format!("{long_prompt}\n"))] {
         let sdk = uuid();

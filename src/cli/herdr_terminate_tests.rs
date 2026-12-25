@@ -1,6 +1,3 @@
-//! `agentdesk herdr terminate` against loopback HTTP mocks: one POST to a checked loopback base
-//! with no redirect, no database and no retry, and exit 0 only for the server's 200 `retired`.
-
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,7 +16,6 @@ use crate::test_support::wait::join_within;
 
 const PATH: &str = "/api/herdr/terminate";
 
-/// One request a mock received.
 #[derive(Debug, Clone)]
 struct Seen {
     line: String,
@@ -33,7 +29,6 @@ enum Reply {
     Redirect(u16, String),
 }
 
-/// A loopback HTTP server that records every connection and answers each with `reply`.
 struct Mock {
     addr: SocketAddr,
     seen: Arc<Mutex<Vec<Seen>>>,
@@ -140,8 +135,6 @@ fn answer(mut stream: TcpStream, seen: &Mutex<Vec<Seen>>, reply: Reply) {
     let _ = stream.write_all(response.as_bytes());
 }
 
-/// This test's environment: the shared env lock, a config file (with `token`, a database
-/// nothing may open) and, when given, the API base the CLI resolves.
 struct Env {
     _guards: Vec<TestEnvVarGuard>,
     _root: tempfile::TempDir,
@@ -201,8 +194,6 @@ fn assert_no_connection(target: &TcpListener) {
     assert!(matches!(target.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock));
 }
 
-// A non-loopback base, or a name that merely looks loopback, is refused before any dial; the
-// CLI takes the same path from `AGENTDESK_API_URL`.
 #[test]
 fn act_cli_terminate_refuses_remote_api_url() {
     let target = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -224,8 +215,6 @@ fn act_cli_terminate_refuses_remote_api_url() {
     assert_no_connection(&target);
 }
 
-// The CLI sends one POST with the three fields, the configured Bearer and no Origin, and never
-// touches the database; only a 200 whose result is `retired` exits 0.
 #[test]
 fn act_cli_terminate_never_opens_postgres() {
     let mock = Mock::start(Reply::Json(200, json!({"result": "retired"})));
@@ -285,8 +274,6 @@ fn act_cli_terminate_requires_all_fields() {
     }
 }
 
-// Every redirect status is a failure answered by the first server only; its target is never
-// dialled, directly or through the CLI.
 #[test]
 fn act_cli_terminate_never_follows_redirect() {
     let target = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -307,8 +294,6 @@ fn act_cli_terminate_never_follows_redirect() {
     assert_no_connection(&target);
 }
 
-// A server that stops answering ends the wait with an error, and the request is never resent.
-// The CLI waits that long for the answer, measured here with a short wait on the same path.
 #[test]
 fn act_cli_terminate_stalled_server_times_out_once() {
     assert_eq!(LOCAL_POST_READ, Duration::from_secs(120));

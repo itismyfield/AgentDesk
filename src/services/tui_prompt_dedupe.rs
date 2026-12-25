@@ -31,14 +31,10 @@ const SESSION_MAPPING_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const PROMPT_ANCHOR_TTL: Duration = Duration::from_secs(30 * 60);
 const PROMPT_ANCHOR_SUBMIT_TTL: Duration = Duration::from_secs(4 * 60 * 60);
 const OBSERVED_PROMPT_BUFFER: usize = 128;
-// Per-`(provider, tmux)` cap on the uuid and prompt-id rings, oldest dropped
-// first; TTL purge is the primary bound. Prompt-id entries also hold their text.
 const RELAYED_ENTRY_ID_RING_CAP: usize = 512;
 
 static STATE: LazyLock<Mutex<TuiPromptDedupeState>> =
     LazyLock::new(|| Mutex::new(TuiPromptDedupeState::default()));
-// Tests that also mutate process env must acquire `shared_test_env_lock()` before
-// this lock. Keep that env -> dedupe order globally to avoid AB/BA deadlocks.
 #[cfg(any(test, feature = "test-support"))]
 pub static TEST_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 #[cfg(any(test, feature = "test-support"))]
@@ -51,7 +47,6 @@ pub fn run_serial_test(future: impl std::future::Future<Output = ()>) {
 static OBSERVED_PROMPTS: LazyLock<broadcast::Sender<ObservedTuiPrompt>> =
     LazyLock::new(|| broadcast::channel(OBSERVED_PROMPT_BUFFER).0);
 
-/// Process-global identity for the short SSH-direct observation marker.
 static SSH_DIRECT_OBSERVATION_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 pub const SSH_DIRECT_OBSERVATION_GENERATION_UNRECORDED: u64 = 0;
@@ -65,15 +60,11 @@ pub struct ObservedTuiPrompt {
     pub provider: String,
     pub tmux_session_name: String,
     pub prompt: String,
-    /// Stable provider entry identity when the transcript/rollout exposes one.
-    /// Unlike byte offsets this survives compaction and head rotation.
     pub source_event_id: Option<String>,
     pub observed_at: DateTime<Utc>,
     pub ssh_direct_observation_generation: u64,
     pub hook_prompt_id: Option<String>,
-    /// Codex native turn this input opened, when its hook or record named one.
     pub native_turn_id: Option<String>,
-    /// A steering input that joined its running native turn: its text is shown, nothing is owned.
     pub steer_echo: bool,
     pub hosted_source: Option<hosted_source::HostedSourcePin>,
 }
@@ -158,25 +149,8 @@ struct TuiPromptDedupeState {
     tmux_by_provider_session: HashMap<PromptKey, TimedValue<String>>,
     channel_by_tmux: HashMap<String, TimedValue<u64>>,
     runtime_by_tmux: HashMap<String, TimedValue<TuiRuntimeBinding>>,
-    // #3540: stable JSONL entry-identity (`uuid`) ledger of prompts THIS process
-    // has already relayed for a `(provider, tmux)` pair. The root-cause fix for
-    // the phantom synthetic inflight: when the relay watermark is reset to 0
-    // (jsonl head rotation / session restore), the idle-transcript scanner
-    // re-scans from offset 0 and re-encounters already-relayed prompts. The
-    // content-keyed `recent_observed_by_tmux` (30s TTL) lets a re-encounter that
-    // straddles that window slip through and mint a fresh — phantom — synthetic
-    // inflight whose commit will never arrive. This ledger keys on the entry's
-    // immutable `uuid`, which is preserved verbatim across head rotation (offset
-    // shifts, uuid does not), so an already-relayed entry is suppressed by
-    // IDENTITY regardless of the 30s window. A genuinely NEW prompt has a NEW
-    // uuid (issued by Claude Code at type time) so it can never collide here —
-    // no #3459/#3303 missed-prompt regression. TTL'd by `PROMPT_ANCHOR_TTL`
-    // (30min) — long enough to span the rotation+self-loop window, bounded so
-    // the set cannot grow without limit; additionally ring-capped per key.
     relayed_entry_ids_by_tmux: HashMap<PromptKey, VecDeque<TimedValue<String>>>,
-    // Latest Codex native turn an observed input opened; a later input naming it steers that turn.
     native_turn_by_tmux: HashMap<PromptKey, TimedValue<NativeTurnSlot>>,
-    // Nonces pasted into a running Codex turn; the first observation naming a native turn settles each.
     injected_steer_by_tmux: HashMap<PromptKey, VecDeque<TimedValue<InjectedSteer>>>,
     #[cfg(unix)]
     codex_restore_by_tmux: HashMap<String, runtime_binding::RestorePlan>,
@@ -185,7 +159,6 @@ struct TuiPromptDedupeState {
 #[derive(Clone, Debug)]
 struct NativeTurnSlot {
     turn: String,
-    /// The opening observation's generation: only its relay may withdraw the slot.
     observed_by: u64,
 }
 
@@ -258,9 +231,7 @@ mod test_clock {
     use super::*;
     use std::ops::{Add, AddAssign, Sub, SubAssign};
 
-    // The shared state and Tokio workers must observe the same test clock.
     static OFFSET: Mutex<Duration> = Mutex::new(Duration::ZERO);
-    // Mimics a Windows host booted more recently than the instant being dated.
     static BEFORE_BOOT_UNDATABLE: std::sync::atomic::AtomicBool =
         std::sync::atomic::AtomicBool::new(false);
 
@@ -281,12 +252,10 @@ mod test_clock {
             BEFORE_BOOT_UNDATABLE.store(false, Ordering::SeqCst);
         }
 
-        /// Makes every `checked_sub` fail until the next `reset`.
         pub fn refuse_dates_before_boot() {
             BEFORE_BOOT_UNDATABLE.store(true, Ordering::SeqCst);
         }
 
-        /// Moves the clock forward without restamping anything, so recorded entries age.
         pub fn advance(by: Duration) {
             *offset() += by;
         }
@@ -331,7 +300,6 @@ mod test_clock {
     }
 
     impl TuiPromptDedupeState {
-        // Move the clock and existing stamps forward together, preserving their ages.
         pub(super) fn aged_stamp_for_tests(&mut self, age: Duration) -> Instant {
             let recorded = Instant::now();
             macro_rules! shift {

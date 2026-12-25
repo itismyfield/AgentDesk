@@ -16,9 +16,6 @@ use crate::server::dashboard_reads::{
 const PROJECT: Topics = &[Topic::Project, Topic::User];
 const PROJECT_ITEMS: Topics = &[Topic::Project, Topic::Agent];
 
-// Category: admin
-
-/// The ledger PUT carries the whole DAG, so only these routes raise the body limit.
 fn campaign_router() -> ApiRouter {
     Router::new()
         .route("/campaigns", get(campaigns::list).post(campaigns::create))
@@ -37,7 +34,6 @@ fn campaign_router() -> ApiRouter {
         .layer(map_response(campaigns::body_limit_envelope))
 }
 
-/// Release notes carry whole A2UI documents; the PUT answers 413 above the 1 MiB limit.
 fn release_notes_router() -> ApiRouter {
     Router::new()
         .route(

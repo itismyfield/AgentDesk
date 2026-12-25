@@ -171,7 +171,6 @@ impl Router {
         if let Some(selected) = self.select(provider, channel, candidates, now, available) {
             return Some(selected);
         }
-        // Cached usage must not prevent opening a CLI to use another model or tool.
         let primary = candidates.first()?.clone();
         let route = self.routes.get_mut(&(provider.to_string(), channel))?;
         route.selected = primary.clone();

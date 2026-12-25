@@ -1,16 +1,5 @@
-//! #4260 silent-loss vector 3: operator alerting for terminal outbox delivery
-//! failures, split out of the giant `server` root. A message that exhausts its
-//! outbox retries flips to `status='failed'` (its own natural dead-letter,
-//! migration 0001) but was previously only warned for a subset of sources.
-//! Here EVERY terminal failure surfaces a structured warn and an
-//! `outbox_delivery_failed` quality event. #5993 retired the operator card
-//! that also went to the shared human-alert channel; the destination channel is
-//! never notified — it may itself be the failing target.
-
 use super::PendingMessageOutboxRow;
 
-/// Truncate outbox content to a compact snippet for the quality event payload —
-/// never echo a full (possibly large) failed message.
 pub(super) fn outbox_alert_snippet(content: &str) -> String {
     const MAX: usize = 120;
     let trimmed = content.trim();
@@ -24,11 +13,6 @@ pub(super) fn outbox_alert_snippet(content: &str) -> String {
     snippet
 }
 
-/// A message hit its terminal (non-retryable) outbox failure. Emits a structured
-/// warn (relay-standard `channel_id` / `session_key` keys) and an
-/// `outbox_delivery_failed` quality event (0012 enum). Both are non-DB, so the
-/// outbox drain loop never awaits anything on this path (#4260 dual r1,
-/// codex#1). Never propagates.
 pub(super) fn note_terminal_outbox_delivery_failure(
     row: &PendingMessageOutboxRow,
     error_text: &str,
@@ -70,9 +54,6 @@ pub(super) fn note_terminal_outbox_delivery_failure(
 mod tests {
     use super::*;
 
-    /// #4260 vector 3 / #5993: a terminal outbox failure is recorded as an
-    /// `outbox_delivery_failed` quality event on every source; the path takes no
-    /// pool, so it cannot enqueue an operator card.
     #[test]
     fn terminal_outbox_failure_records_quality_event_without_ops_card() {
         let _runtime = crate::services::observability::test_runtime_lock();

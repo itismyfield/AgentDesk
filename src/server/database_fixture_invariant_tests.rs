@@ -1,12 +1,3 @@
-//! These assertions exist because the behavioural version of this check cannot
-//! be written honestly: proving "the fixture does not connect anywhere" needs a
-//! server to be absent, and a test that requires a server to be absent is not
-//! something a lane can schedule. Reading the fixture sources costs nothing,
-//! needs no server, and fails loudly the moment the fallback comes back.
-//!
-//! It must stay free of the fixture seed identifiers `scripts/ci/pg_test_classifier.py` scans for, or
-//! the native non-PG runs it is meant to protect would leave it out as a database-dependent test.
-
 #[cfg(test)]
 mod tests {
     use crate::test_support::{rust_code_mask, strip_rust_comments};
@@ -81,14 +72,10 @@ mod tests {
             .chain(std::iter::once(&PG_SHARED_BASE_SOURCE))
     }
 
-    /// Assembled at runtime so this file does not itself contain the literal it
-    /// forbids; a plain grep for the address stays a reliable audit.
     fn forbidden_address() -> String {
         format!("{}:{}", "127.0.0.1", "5432")
     }
 
-    /// Classification 2: comment-free text (literals kept, so a quoted address still counts);
-    /// required calls use the code mask. Lexical tripwire: no aliases, macros or reachability.
     fn code_text(source: &str) -> String {
         strip_rust_comments(source).unwrap_or_else(|error| panic!("fixture source: {error}"))
     }
@@ -126,8 +113,6 @@ mod tests {
         }
     }
 
-    /// Lexical code tokens only: comments (including nested blocks), ordinary
-    /// strings, raw strings and character literals cannot register a caller.
     fn fixture_code_tokens(source: &str) -> Vec<&str> {
         static LEXEMES: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
         let lexemes = LEXEMES.get_or_init(|| {
@@ -185,14 +170,8 @@ mod tests {
             .any(|(index, pair)| pair == [name, "("] && (index == 0 || tokens[index - 1] != "fn"))
     }
 
-    /// This is a bounded lexical inventory, not a Rust call graph: it checks
-    /// regular files under `src`, without following symlinks or resolving
-    /// aliases, generated code, macro expansion or generic call syntax. A
-    /// direct named invocation in macro input is conservatively a caller.
     #[test]
     fn fixture_constructor_sources_are_registered() {
-        // Assemble the name so the lane classifier does not mark this audit
-        // as database-dependent from a seed identifier in its own source.
         let constructor = ["create", "test", "database"].join("_");
         let expected: std::collections::BTreeSet<_> = PG_FIXTURE_SOURCES
             .iter()
@@ -210,8 +189,6 @@ mod tests {
                     pending.push(path);
                 } else if kind.is_file() && path.extension().is_some_and(|ext| ext == "rs") {
                     let source = std::fs::read_to_string(&path).expect("read fixture source");
-                    // Inventory labels encode physical paths (with mod.rs collapsed),
-                    // not Rust's module graph: #[path] can give a file another name.
                     let relative = path.strip_prefix(&root).expect("source below root");
                     let mut module = relative.with_extension("");
                     if module.file_name().is_some_and(|name| name == "mod") {
@@ -243,16 +220,6 @@ mod tests {
         );
     }
 
-    /// The guard is deliberately lexical. It rejects every non-comment
-    /// `PGHOST`/`PGPORT` token in the enumerated fixture sources, which include all
-    /// of `db::postgres` and its shared base helper, so changing `var` to `var_os`, hiding the read
-    /// behind a constant, or reformatting the fallback cannot evade it. It
-    /// does not claim to cover a fixture file omitted from `PG_FIXTURE_SOURCES`,
-    /// an imported helper in another file, a fallback using a different
-    /// environment key or literal address, or an environment key assembled
-    /// dynamically (for example, `format!("PG{}", "HOST")`); those require
-    /// inventory review and a behavioural test rather than a source-token
-    /// assertion.
     #[test]
     fn fixture_sources_never_read_process_host_or_port() {
         for (module, source) in shared_base_checked_sources() {

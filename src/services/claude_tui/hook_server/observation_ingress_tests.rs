@@ -39,11 +39,8 @@ use crate::services::tui_prompt_dedupe::{
 };
 
 #[cfg(test)]
-/// How long a wait for something that must happen polls before failing: a hang detector, not a
-/// bound of the contract, so a slow runner only makes a broken build fail later.
 const LIVENESS: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// Marks the fixture's saved pin as committed before this host booted.
 pub fn backdate_fixture_pin(channel: u64, source: &SourceId) {
     let path = log_path(channel).unwrap().unwrap();
     let text = fs::read_to_string(&path).unwrap();
@@ -67,7 +64,6 @@ pub fn backdate_fixture_pin(channel: u64, source: &SourceId) {
     forget_channel_for_tests(channel);
 }
 
-/// One receiver over a scratch binding log, with the dedupe state held for the test.
 pub struct Ingress {
     _root: tempfile::TempDir,
     dir: tempfile::TempDir,
@@ -127,7 +123,6 @@ impl Ingress {
         path
     }
 
-    /// A managed Claude pane bound to `a`, logging to `channel`.
     pub fn pane(&self, tmux: &str, channel: u64, a: &str) -> PathBuf {
         let a_path = self.transcript(a);
         register_provider_session("claude", a, tmux);
@@ -443,7 +438,6 @@ fn a_hook_behind_an_unlogged_front_is_refused_until_its_own_source_is_logged() {
     filetime::set_file_mtime(&c_path, filetime::FileTime::from_unix_time(30, 0)).unwrap();
     let (front, r) = (
         ingress.payload(&b, Some("clear")),
-        // A start of C could not show it is newer than B's hooked move; C's prompt can.
         ingress.payload(&c, None),
     );
 
@@ -539,7 +533,6 @@ fn a_pane_whose_boot_registration_failed_stays_refused_after_discovery() {
     let a_path = ingress.transcript(&a);
     let mut rx = ingress.state.subscribe();
 
-    // The pass: a live pane with a channel and a launch transcript whose first append fails.
     APPEND_FAULT.with(|slot| slot.set(Some("write")));
     let registered =
         register_rehydrated_tmux_runtime_binding("claude", tmux, channel, claude(&a_path, &a));
@@ -582,7 +575,6 @@ fn a_poll_over_a_front_that_cannot_be_logged_returns() {
     );
     assert_eq!(deferred_adoption_count(), 1);
 
-    // The poll runs where the log still fails; a Hold must end it instead of settling again.
     let (done_tx, done_rx) = std::sync::mpsc::channel();
     let root = ingress._root.path().to_path_buf();
     std::thread::spawn(move || {
@@ -704,8 +696,6 @@ fn a_legacy_command_alias_is_kept_until_its_mapping_is_ready() {
     assert_eq!(pending_lines(channel, &b), 1);
 }
 
-// With no Herdr pane listed a tmux pane's switch never looks the hold up, so the hook path takes
-// no lock it did not take before Herdr existed.
 #[test]
 fn a_tmux_pane_switch_never_looks_up_the_herdr_hold() {
     use crate::services::tui_prompt_dedupe::{HERDR_HOLD_LOOKUPS, with_empty_herdr_hook_registry};
@@ -724,8 +714,6 @@ fn a_tmux_pane_switch_never_looks_up_the_herdr_hold() {
     assert_eq!(HERDR_HOLD_LOOKUPS.with(std::cell::Cell::get), 0);
 }
 
-// A Herdr hold follows the execution it names: an unnamed refusal holds no unlisted pane, an older
-// execution's refusal or admission leaves the listed one alone, and that one holds until admitted.
 #[test]
 fn a_herdr_hold_follows_only_the_execution_it_names() {
     use crate::services::tui_prompt_dedupe::{
@@ -783,8 +771,6 @@ fn a_herdr_hold_follows_only_the_execution_it_names() {
     release_herdr_execution(tmux, "n2");
 }
 
-// A refusal that lands while a hook is past its check returns only after that hook commits, so
-// no switch follows the refusal's return.
 #[test]
 fn a_herdr_refusal_waits_for_a_hook_already_past_its_check() {
     use crate::services::tui_prompt_dedupe::{AFTER_CHECK, admit_herdr_execution};

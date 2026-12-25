@@ -14,7 +14,6 @@ pub struct DiscordConfig {
         skip_serializing
     )]
     pub retired_dm_agent: (),
-    /// Additional channel or thread IDs whose messages may be read through the API.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub message_read_channel_ids: Vec<NonZeroU64>,
     #[serde(
@@ -24,7 +23,6 @@ pub struct DiscordConfig {
     pub owner_id: Option<u64>,
     #[serde(skip_serializing_if = "super::is_default")]
     pub decisions: decisions::DecisionsConfig,
-    /// Channel IDs that receive secretary delegation guidance in their prompts.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub secretary_channels: Vec<String>,
 }
@@ -63,11 +61,6 @@ impl DiscordConfig {
 #[derive(Clone, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default)]
 pub struct BotConfig {
-    // Issue #2047 Finding 6 — bot token must never leave the process via
-    // Serialize/Debug. Settings.runtime-config and any future debug log
-    // (`tracing::debug!("{:?}", state.config)`) would otherwise echo the raw
-    // Discord secret. `skip_serializing` drops the field from JSON output and
-    // the manual `Debug` impl below masks the value as `<redacted>`.
     #[serde(skip_serializing)]
     pub token: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

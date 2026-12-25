@@ -1,22 +1,3 @@
-//! Live config file hot-reload.
-//!
-//! Polls the on-disk AgentDesk config file (`agentdesk.yaml`) without relying
-//! on native filesystem notifications. Change events are debounced, the candidate is **pre-validated**
-//! (parsed + runtime defaults applied via [`crate::config::load_from_path`]),
-//! and only on success is the new config **atomically swapped** into a shared
-//! process-global snapshot. A parse/validation failure keeps the currently
-//! running config (logged), so a half-written or broken edit never takes the
-//! server down.
-//!
-//! ## What is live vs. restart-required
-//!
-//! [`crate::config::reload_classes::FIELDS`] classifies every field. A changed `restart` or
-//! `seeded-at-boot` field is stored anyway; [`restart_required_changes`] names it in a WARN.
-//!
-//! The whole-`Config` value is NOT threaded through every reader — instead this
-//! follows the existing global-runtime-setter precedent
-//! (`set_runtime_cluster_config`) so consumers opt in by reading [`current`].
-
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
@@ -35,46 +16,29 @@ mod readers_tests;
 #[path = "config/poll_watcher_tests.rs"]
 mod poll_watcher_tests;
 
-/// Process-global live config snapshot. `None` until [`install`] runs at boot.
 static LIVE: OnceLock<RwLock<Option<Arc<Config>>>> = OnceLock::new();
 
-/// Every successfully installed snapshot, including a same-value reload.
-/// Consumers that must redo external validation subscribe here instead of
-/// polling [`current`] from their hot paths.
 static LIVE_UPDATES: OnceLock<tokio::sync::watch::Sender<Option<Arc<Config>>>> = OnceLock::new();
 
-/// Debounce window for collapsing bursts of filesystem events (editors emit
-/// several per save). Matches the policies watcher.
 const DEBOUNCE: Duration = Duration::from_millis(500);
 
-// Keep edits responsive while scanning only the immediate config directory.
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 
-// Watcher timings for the daemon-snapshot tests mounted in the root test host.
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub const DEBOUNCE_FOR_TEST: Duration = DEBOUNCE;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub const POLL_INTERVAL_FOR_TEST: Duration = POLL_INTERVAL;
 
-/// Outcome of a single reload attempt. Returned by [`reload_from_path`] so the
-/// watcher, an on-demand trigger, and tests can all share the same core path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReloadOutcome {
-    /// The candidate validated and was swapped in. `restart_required` lists the
-    /// infra sections that changed and need a restart to take full effect.
     Applied { restart_required: Vec<&'static str> },
-    /// The candidate failed to parse/validate; the running config was kept.
     Rejected { error: String },
 }
 
-/// Install the boot config as the initial live snapshot. Safe to call again to
-/// overwrite (e.g. after a post-migration reload).
 pub fn install(config: Config) {
     store(Arc::new(config));
 }
 
-/// The current live config snapshot, or `None` if [`install`] has not run yet
-/// (callers should fall back to their boot-captured config in that case).
 pub fn current() -> Option<Arc<Config>> {
     LIVE.get().and_then(|lock| {
         lock.read()
@@ -95,7 +59,6 @@ pub(crate) fn followup_prompt_ready_timeout(default: Duration) -> Duration {
         .unwrap_or(default)
 }
 
-/// Safe fallback for transient invalid or missing on-disk configuration.
 pub(crate) fn graceful_fallback_config(path_display: &str, reason: String) -> Config {
     if let Some(live) = current() {
         tracing::warn!(
@@ -124,8 +87,6 @@ fn store(config: Arc<Config>) {
         .send_replace(Some(config));
 }
 
-/// Paths of the non-live fields in [`crate::config::reload_classes::FIELDS`] whose
-/// value changed. The snapshot still takes the edit; these act on it only after a restart.
 pub fn restart_required_changes(old: &Config, new: &Config) -> Vec<&'static str> {
     crate::config::reload_classes::changed_non_live(old, new)
         .into_iter()
@@ -154,9 +115,6 @@ fn log_applied(path: &Path, restart_required: &[&'static str]) {
     );
 }
 
-/// Re-read, validate, and (on success) atomically swap in the config at `path`.
-/// On failure the running snapshot is left untouched. This is the shared core
-/// used by the watcher; expose it so an on-demand trigger can reuse it.
 pub fn reload_from_path(path: &Path) -> ReloadOutcome {
     match crate::config::load_from_path(path) {
         Ok(new_config) => {
@@ -172,8 +130,6 @@ pub fn reload_from_path(path: &Path) -> ReloadOutcome {
     }
 }
 
-/// Guard returned by [`start`]; keeps the watcher and worker thread alive and
-/// joins the worker on drop. Mirrors `engine::loader::HotReloadGuard`.
 pub struct ConfigHotReloadGuard {
     _watcher: Option<PollWatcher>,
     join: Option<std::thread::JoinHandle<()>>,
@@ -189,10 +145,6 @@ impl Drop for ConfigHotReloadGuard {
     }
 }
 
-/// Start watching `path`'s directory and hot-reloading it on change. Returns
-/// `None` (and logs) when disabled or when the watch cannot be established
-/// (e.g. the parent directory does not exist), so the caller simply runs without
-/// live reload — never a hard failure.
 pub fn start(path: PathBuf, enabled: bool) -> Option<ConfigHotReloadGuard> {
     if !enabled {
         return None;
@@ -213,9 +165,6 @@ pub fn start(path: PathBuf, enabled: bool) -> Option<ConfigHotReloadGuard> {
     }
 
     let (tx, rx) = std::sync::mpsc::channel();
-    // Watch the parent directory (not the file) so atomic rename-on-save —
-    // write `agentdesk.yaml.tmp`, then rename over `agentdesk.yaml` — is still
-    // observed; watching the inode directly misses the swap.
     let mut watcher = match PollWatcher::new(
         move |res: notify::Result<notify::Event>| {
             let event = match res {
@@ -232,7 +181,6 @@ pub fn start(path: PathBuf, enabled: bool) -> Option<ConfigHotReloadGuard> {
                 let _ = tx.send(event);
             }
         },
-        // Content comparison also catches saves that preserve the file mtime.
         notify::Config::default()
             .with_poll_interval(POLL_INTERVAL)
             .with_compare_contents(true),
@@ -265,7 +213,6 @@ pub fn start(path: PathBuf, enabled: bool) -> Option<ConfigHotReloadGuard> {
                         if stop_worker.load(Ordering::Acquire) {
                             break;
                         }
-                        // Ignore events for sibling files in the directory.
                         let touches_target = target_name.as_ref().is_none_or(|name| {
                             event
                                 .paths
@@ -279,7 +226,6 @@ pub fn start(path: PathBuf, enabled: bool) -> Option<ConfigHotReloadGuard> {
                             while rx.try_recv().is_ok() {}
                             continue;
                         }
-                        // Drain the rest of the burst, then reload once.
                         while rx.try_recv().is_ok() {}
                         last_reload = Some(Instant::now());
                         match reload_from_path(&path) {
@@ -361,7 +307,6 @@ pub fn test_live_guard(
     }
 }
 
-/// Capture LIVE while an enclosing fixture keeps the environment lock.
 #[cfg(any(test, feature = "test-support"))]
 pub fn test_live_guard_after_shared_test_env_lock() -> TestLiveGuard {
     crate::config::test_env_lock::assert_shared_test_env_lock_held();
@@ -396,8 +341,6 @@ mod tests {
         );
     }
 
-    /// Serializes tests that mutate/read the process-global [`LIVE`] snapshot so
-    /// they do not race each other under the parallel test runner.
     fn global_test_guard() -> TestLiveGuard {
         test_live_guard(crate::config::test_env_lock::acquire_shared_test_env_lock())
     }
@@ -522,7 +465,6 @@ mod tests {
         agent
     }
 
-    // A valid edit validates and swaps into the live snapshot.
     #[test]
     fn reload_applies_valid_config() {
         let _guard = global_test_guard();
@@ -601,8 +543,6 @@ mod tests {
         text.lines().map(str::to_string).collect()
     }
 
-    // A reload that touches restart and seeded-at-boot fields logs exactly one WARN
-    // naming them by class; a live-only reload logs only "applied".
     #[test]
     fn reload_warns_once_for_restart_and_seeded_fields() {
         let _guard = global_test_guard();
@@ -654,7 +594,6 @@ mod tests {
         assert!(matches!(receiver.has_changed(), Ok(true)));
     }
 
-    // A broken edit is rejected and the running snapshot is preserved.
     #[test]
     fn reload_rejects_invalid_config_and_keeps_current() {
         let _guard = global_test_guard();
@@ -725,7 +664,6 @@ mod tests {
         assert_eq!(loaded.server.port, 8797);
     }
 
-    // Infra-section changes are surfaced as restart-required.
     #[test]
     fn restart_required_changes_flags_infra_sections() {
         let mut old = Config::default();
@@ -776,7 +714,6 @@ mod tests {
         assert!(restart_required_changes(&old, &new).is_empty());
     }
 
-    // A hot-swappable-only change (routine tunable) reports no restart-required.
     #[test]
     fn routine_tunable_change_needs_no_restart() {
         let mut old = Config::default();
@@ -802,7 +739,6 @@ mod tests {
         new.routines.startup_grace_secs = old.routines.startup_grace_secs.wrapping_add(1);
         assert!(restart_required_changes(&old, &new).is_empty());
 
-        // The tick reads these live, but `run_routine_now` reads the boot AppState copy.
         new = old.clone();
         new.routines.failure_pause_auto_resume_secs =
             old.routines.failure_pause_auto_resume_secs.wrapping_add(1);
@@ -848,7 +784,6 @@ mod tests {
             vec!["mcp_servers"]
         );
 
-        // Memory backend paths and endpoints are re-read from disk per call.
         let mut memory = base.clone();
         memory.memory = Some(crate::config::MemoryConfig::default());
         assert!(restart_required_changes(&base, &memory).is_empty());
@@ -949,8 +884,6 @@ mod tests {
         );
     }
 
-    /// `server.auth_token` is `skip_serializing`, so serialized equality cannot see it appear,
-    /// vanish or rotate; it is compared directly as the HTTP and `/ws` gates hold the boot copy.
     #[test]
     fn restart_required_changes_detects_server_auth_token_presence_flip() {
         let mut old = Config::default();

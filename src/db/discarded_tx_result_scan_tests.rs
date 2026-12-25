@@ -1,6 +1,3 @@
-//! Production code must not discard a sqlx result inside a transaction: a failed statement
-//! aborts it, and COMMIT then rolls back while sqlx still returns `Ok`.
-
 use regex::Regex;
 use std::path::{Path, PathBuf};
 
@@ -61,7 +58,6 @@ fn collect_rs_files(dir: &Path, files: &mut Vec<PathBuf>) {
     }
 }
 
-/// Whole-file test modules by naming convention; inline `#[cfg(test)]` code is blanked instead.
 fn is_test_file(path: &Path) -> bool {
     let stem = path
         .file_stem()
@@ -77,8 +73,6 @@ fn is_test_file(path: &Path) -> bool {
         })
 }
 
-/// Blanks `#[cfg(test)]` items (rustfmt layout: a braced item closes at its own indent) and
-/// keeps line numbers.
 fn production_text(text: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let indent = |line: &str| line.len() - line.trim_start().len();

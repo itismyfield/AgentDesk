@@ -1,4 +1,3 @@
-//! Runtime-profile health projection and gateway standby semantics.
 use super::*;
 
 pub(super) fn attach_runtime_profile(json: &mut serde_json::Value, config: &crate::config::Config) {
@@ -74,8 +73,6 @@ pub(crate) fn herdr_health(config: &crate::config::Config) -> serde_json::Value 
     })
 }
 
-/// The restart reconnect's latest counts and the held inputs it counted, only on a node with a
-/// local endpoint; nothing is read here.
 fn attach_local_herdr(view: &mut serde_json::Value) {
     #[cfg(unix)]
     if let Some((counts, holds)) = crate::services::discord::herdr_reconnect_health() {
@@ -165,8 +162,6 @@ mod tests {
         );
     }
 
-    // The health body shows the boot section as booted: nothing configured reads no admission,
-    // a configured node shows its stopped switch and endpoints, and a live edit needs a restart.
     #[test]
     fn health_projects_the_boot_session_hosts_and_admission() {
         let live = crate::config::Config::default();
@@ -225,8 +220,6 @@ mod tests {
         );
     }
 
-    // A local endpoint adds the latest restart reconnect counts and the held inputs that pass
-    // counted, never read here; without one the projection above stays as it was.
     #[cfg(unix)]
     #[test]
     fn health_counts_reconnects_and_held_inputs_only_with_a_local_endpoint() {

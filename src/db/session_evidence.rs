@@ -1,5 +1,3 @@
-//! Observation-only session binding: one SELECT snapshot, with ambiguous owners refused.
-
 use super::agents::AgentChannelBindings;
 use serde::Serialize;
 use sqlx::{PgPool, Row, postgres::PgRow};
@@ -38,7 +36,6 @@ impl SessionEvidenceRow {
         self.0.try_get("session_key")
     }
 
-    /// Ended rows (`disconnected`/`aborted`) are history, never a concurrent run.
     pub fn decode_is_terminal(&self) -> Result<bool, sqlx::Error> {
         let status: Option<String> = self.0.try_get("status")?;
         Ok(status.is_some_and(|status| {
@@ -58,7 +55,6 @@ pub async fn load_session_evidence_rows_pg(
     pool: &PgPool,
     identifier: &str,
 ) -> Result<Vec<SessionEvidenceRow>, sqlx::Error> {
-    // Only stored fixed-channel identities count; channel-less free slots are not evidence.
     let rows = sqlx::query(
         "SELECT a.id AS agent_id, a.provider, a.provider_channels,
                 a.discord_channel_id, a.discord_channel_alt,

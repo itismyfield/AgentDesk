@@ -10,8 +10,6 @@ const INSERT_AUTO_QUEUE_RUN: &str =
 struct StatusTable {
     name: &'static str,
     allowed: Vec<&'static str>,
-    /// `$1` is the status and `$2` a unique key; returns the row id as text. `None` means
-    /// raw INSERT is closed by the repository guard, so rows come from the service helper.
     insert: Option<&'static str>,
 }
 

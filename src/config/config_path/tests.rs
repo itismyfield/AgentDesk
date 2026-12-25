@@ -171,7 +171,6 @@ fn injected_home_policy_preserves_production_and_isolated_resolution() {
     }
 }
 
-/// Sets or removes one variable while the caller holds the shared env lock.
 fn set_env(key: &'static str, value: Option<&std::ffi::OsStr>) -> crate::config::TestEnvVarGuard {
     let guard = crate::config::TestEnvVarGuard::capture_after_shared_test_env_lock(key);
     match value {

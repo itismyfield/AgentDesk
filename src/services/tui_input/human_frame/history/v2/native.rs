@@ -1,4 +1,3 @@
-//! Native input evidence stays attached to its original registration through projection.
 use super::*;
 pub use crate::domain::human_input::native_source::{Episode, Ticket};
 #[cfg(unix)]
@@ -32,13 +31,10 @@ pub struct EvidenceRegistration {
     pub absorbed_membership: Option<(u64, u64)>,
     #[serde(skip)]
     pub not_sent: bool,
-    /// The unsettled registration's stored barrier, read-only input to a supersession candidate.
     #[serde(skip)]
     pub barrier: Option<barrier::Barrier>,
 }
 
-/// Whether two identities read at one path name one file: a reboot may renumber the volume's
-/// device, never the inode.
 pub(in super::super) fn same_file_at_path(a: [u64; 2], b: [u64; 2]) -> bool {
     use crate::services::tui_o::shadow::capture::FileMatch;
     FileMatch::between(a.into(), b.into()) != FileMatch::Other

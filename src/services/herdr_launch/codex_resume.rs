@@ -1,5 +1,3 @@
-//! Explicit Codex restart preparation before a successor's Pending row is installed.
-
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::resume_plan::OperatorTarget;
 use crate::services::cluster::stream_relay::SourceFileIdentity;

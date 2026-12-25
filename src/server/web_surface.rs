@@ -1,6 +1,3 @@
-//! Browser entry points for both runtime profiles. Runner guidance is embedded
-//! in the binary and does not provision or serve the full dashboard assets.
-
 use std::path::Path;
 
 use axum::{Router, http::header, response::Html, routing::get};

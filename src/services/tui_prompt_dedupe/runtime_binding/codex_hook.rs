@@ -1,5 +1,3 @@
-//! Verifies and publishes Codex hook sources under the existing pane authority.
-
 use super::*;
 use crate::services::session_host::{TmuxSourceAuthority, with_tmux_source_authority};
 
@@ -7,7 +5,6 @@ use crate::services::session_host::{TmuxSourceAuthority, with_tmux_source_author
 #[path = "codex_hook/herdr_resume_tests.rs"]
 mod herdr_resume_tests;
 
-/// Launch paths let the execution's context name the cause of a new source.
 pub fn register_launched_tmux_runtime_binding(tmux_session_name: &str, binding: TuiRuntimeBinding) {
     with_tmux_source_authority(tmux_session_name, |authority| {
         register_launched_tmux_runtime_binding_under_source_authority(authority, binding)
@@ -22,8 +19,6 @@ pub fn register_launched_tmux_runtime_binding_under_source_authority(
         .is_some_and(Persisted::published)
 }
 
-/// A Herdr Codex pane before its first prompt: the hook that records its source finds a Codex pane
-/// on the channel, while the empty path gives no reader or relay and logs no binding event.
 pub fn register_codex_herdr_placeholder(logical: &str, channel_id: u64) {
     with_tmux_source_authority(logical, |authority| {
         register_placeholder(authority, channel_id)
@@ -65,7 +60,6 @@ pub fn restore_pending_codex_herdr_source(
     true
 }
 
-/// Child rollouts cannot supply the output source of a Codex TUI pane.
 pub fn codex_tui_binding_is_subagent(tmux_session_name: &str, binding: &TuiRuntimeBinding) -> bool {
     let child = binding.runtime_kind == RuntimeHandoffKind::CodexTui
         && crate::services::codex_tui::rollout_index::rollout_is_subagent(std::path::Path::new(
@@ -124,7 +118,6 @@ pub fn observe_codex_hook(
     })
 }
 
-/// The relay names a native UUID; only a listed Herdr execution may use its context's logical key.
 pub fn observe_codex_herdr_hook(
     payload_session: &str,
     hook: &HookSignal,
@@ -339,8 +332,6 @@ fn observe_codex_hook_under_source_authority(
                 dev,
                 ino,
             };
-            // Later native transitions keep their existing source policy; a repeated first hook
-            // still needs its durable boundary after an append-before-marker crash.
             if first_source.is_some_and(|first| first != &source) {
                 return Ok(0);
             }
@@ -431,7 +422,6 @@ fn observe_codex_hook_under_source_authority(
     })
 }
 
-/// The hook-recorded source of this execution when `binding` names one it already retired.
 fn retiring_source(
     authority: &TmuxSourceAuthority<'_>,
     channel_id: u64,
@@ -452,14 +442,12 @@ fn retiring_source(
     )
 }
 
-/// Restore completes a hook source whose event is durable but whose marker was never written.
 pub(super) fn restored_source(
     authority: &TmuxSourceAuthority<'_>,
     provider: &str,
     channel_id: u64,
     binding: TuiRuntimeBinding,
 ) -> Option<TuiRuntimeBinding> {
-    // An unreadable history restores the marker: dropping the binding would leave the pane unobservable.
     let Some(current) = (provider == "codex")
         .then(|| {
             retiring_source(authority, channel_id, &binding).unwrap_or_else(|error| {

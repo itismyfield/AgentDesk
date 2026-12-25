@@ -1,5 +1,3 @@
-//! Shared home settings; execution ownership is a separate authority.
-
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
@@ -39,7 +37,6 @@ pub async fn read(
         .bind(identity.provider()).bind(identity.raw_channel_id()).fetch_optional(pool).await
 }
 
-/// Revision zero means no row. A reset writes inherit rather than deleting the row.
 #[cfg(any(test, feature = "test-support"))]
 pub async fn write(
     pool: &PgPool,
@@ -54,7 +51,6 @@ pub async fn write(
     Ok(outcome)
 }
 
-/// Uses the caller's connection, including when it already holds the channel owner lock.
 pub async fn write_on_tx(
     tx: &mut Transaction<'_, Postgres>,
     identity: &OwnerIdentity,

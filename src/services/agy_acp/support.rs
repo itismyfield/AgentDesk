@@ -1,8 +1,5 @@
 // Ported from pingdotgg/t3code (MIT): apps/server/src/provider/acp/AntigravityAcpSupport.ts
 
-//! Version and capability gates for `agy acp`. Auth and usage stay with AgentDesk's own `agy`
-//! login and usage tracking; modes, models and attachments go with the adapter port.
-
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -12,10 +9,8 @@ use super::protocol::{ErrorClass, classify_error, names_session};
 
 pub type Version = [u64; 3];
 
-/// 1.5.23 answers an unknown `sessionId` with -32002 instead of -32602.
 pub const RESOURCE_NOT_FOUND_RELEASE: Version = [1, 5, 23];
 
-/// Accepts `1.5.0`, `v1.5.0` and `agy_acp_server_1.5.0`, with any suffix after the patch.
 pub fn parse_version(version: Option<&str>) -> Option<Version> {
     static VERSION: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^(?:v|agy_acp_server_)?(\d+)\.(\d+)\.(\d+)").unwrap());
@@ -27,8 +22,6 @@ pub fn parse_version(version: Option<&str>) -> Option<Version> {
     ])
 }
 
-/// Whether a failed session request means the session is gone and the input was not delivered.
-/// -32602 counts only from an agy that reported a version before 1.5.23.
 pub fn session_missing(method: &str, code: i64, agent_version: Option<&str>) -> bool {
     match classify_error(method, code) {
         ErrorClass::SessionNotFound => true,
@@ -40,7 +33,6 @@ pub fn session_missing(method: &str, code: i64, agent_version: Option<&str>) -> 
     }
 }
 
-/// `initialize` advertised `sessionCapabilities.resume`.
 pub fn advertises_resume(initialize_result: &Value) -> bool {
     initialize_result
         .pointer("/agentCapabilities/sessionCapabilities/resume")

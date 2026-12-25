@@ -1,5 +1,3 @@
-//! `agentdesk doctor` — environment diagnostics.
-
 pub(crate) mod contract;
 mod health;
 mod mailbox;

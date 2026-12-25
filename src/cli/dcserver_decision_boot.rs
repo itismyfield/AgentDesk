@@ -15,7 +15,6 @@ pub(crate) async fn initialize_staged() -> Result<(), &'static str> {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .take();
-    // Shared bootstrap callers outside dcserver never stage a key or start a lookup.
     let Some(captured) = staged else {
         return Ok(());
     };
@@ -60,7 +59,6 @@ extern "C" fn mark_terminated(_: libc::c_int) {
 impl StartupTermination {
     fn listen() -> std::io::Result<Self> {
         TERMINATED.store(false, std::sync::atomic::Ordering::SeqCst);
-        // This temporary handler avoids changing Tokio's process-wide signal registry.
         unsafe {
             let mut previous: libc::sigaction = std::mem::zeroed();
             let mut action: libc::sigaction = std::mem::zeroed();
@@ -83,7 +81,6 @@ impl StartupTermination {
 #[cfg(unix)]
 impl Drop for StartupTermination {
     fn drop(&mut self) {
-        // Restore the prior disposition before replaying a signal, after owned child cleanup.
         unsafe {
             libc::sigaction(libc::SIGTERM, &self.0, std::ptr::null_mut());
             if TERMINATED.swap(false, std::sync::atomic::Ordering::SeqCst) {

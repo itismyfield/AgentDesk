@@ -123,7 +123,6 @@ pub struct AuditLogsQuery {
     actor: Option<String>,
 }
 
-/// GET /api/audit-logs
 pub async fn audit_logs(
     State(state): State<AppState>,
     Query(params): Query<AuditLogsQuery>,
@@ -167,7 +166,6 @@ pub async fn audit_logs(
     }
 }
 
-/// GET /api/rate-limits
 pub async fn rate_limits(
     State(state): State<AppState>,
     Query(params): Query<HashMap<String, String>>,

@@ -1,5 +1,3 @@
-//! The observed native source's execution, carried unchanged while its claim waits.
-
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind,
 };
@@ -37,7 +35,6 @@ fn default_hosted_admission_required() -> bool {
     true
 }
 
-/// Only affirmative host evidence selects hosted admission; unreadable evidence stays unresolved.
 pub fn herdr_evidence(
     channel: u64,
     logical: &str,
@@ -60,7 +57,6 @@ pub fn herdr_evidence(
         || matches!(record, Some(HostedRecord::Known(row)) if row.state != HostedState::Retired))
 }
 
-/// Locate a bound native transcript for the captured execution and selector.
 pub fn capture_session_in_context(
     channel: u64,
 ) -> impl FnOnce(&BindingContext, &str) -> Option<HostedSourcePin> {
@@ -163,7 +159,6 @@ fn capture_from_journal(
     pinned
 }
 
-/// A hook's routing id can outlive a native clear; only its payload names the observed source.
 pub fn capture_hook(
     provider: &str,
     logical: &str,
@@ -201,7 +196,6 @@ pub fn capture_hook(
 #[path = "hosted_source/source_tests.rs"]
 pub mod tests;
 
-/// Runtime fields the adoption check reads; the Discord runtime implements it.
 pub trait AdoptionRuntime {
     fn pg_pool(&self) -> Option<&sqlx::PgPool>;
     fn token_hash(&self) -> &str;
@@ -234,7 +228,6 @@ pub async fn adoption_channel<S: AdoptionRuntime>(
     Some(channel_id)
 }
 
-// New prompt adoption needs a live execution; admitted readers keep their tail.
 pub async fn current_execution_for_adoption<S: AdoptionRuntime>(
     shared: &Arc<S>,
     provider: &str,

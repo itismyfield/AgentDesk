@@ -24,8 +24,6 @@ pub(super) struct DashboardSocketTicket {
     expires_in: u64,
 }
 
-/// GET /api/auth/session
-/// Public authentication probe; never treats reaching this handler as proof.
 pub async fn get_session(
     State(state): State<AppState>,
     req: axum::extract::Request,
@@ -71,19 +69,6 @@ pub(crate) async fn issue_ws_ticket(
     }
 }
 
-/// Internal / in-process webhook paths that are invoked by this same dcserver
-/// over the loopback interface (policy engine, internal_api client).
-///
-/// Issue #2047 — Finding 1 & 2:
-/// These paths must NOT be exposed to the LAN. Previously the middleware did
-/// a blanket `path.starts_with("/internal/") || path.starts_with("/hook/")`
-/// bypass which made every protected handler under those prefixes callable
-/// without any Bearer / loopback proof. We now require either:
-///   - the peer address is loopback (127.0.0.1 / ::1), OR
-///   - a valid `Authorization: Bearer <auth_token>` is presented.
-///
-/// Same-origin (Origin/Referer) bypass is intentionally NOT honoured for these
-/// paths because headers are trivially forgeable by a LAN attacker.
 fn is_internal_loopback_path(path: &str) -> bool {
     path.starts_with("/hooks/")
         || path == "/dispatched-sessions/webhook"
@@ -195,14 +180,11 @@ async fn run_with_request_principal(
     next.run(req).await
 }
 
-/// Internal routes require socket or configured Bearer proof; only node-to-node
-/// routes accept tokenless tailnet peers. Other routes keep the configured auth mode.
 pub async fn auth_middleware(
     State(state): State<AppState>,
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
-    // Note: path is relative to the /api nest, so "/health" not "/api/health"
     let path = req.uri().path();
     let headers = req.headers().clone();
     let peer = peer_addr_from_request(&req);
@@ -256,8 +238,6 @@ pub async fn auth_middleware(
     run_with_request_principal(req, next, strength).await
 }
 
-/// Who may speak for a human on the human-input route: a non-browser process on this host,
-/// or a holder of the server token. A body author is honored only behind one of these.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HumanInputCaller {
     LocalProcess,
@@ -282,7 +262,6 @@ fn human_input_caller(
     if !peer?.ip().to_canonical().is_loopback() {
         return None;
     }
-    // A same-host proxy (e.g. Tailscale serve) arrives as loopback; its forwarded headers say so.
     if headers.contains_key(axum::http::header::FORWARDED)
         || headers.contains_key("x-forwarded-for")
     {
@@ -294,7 +273,6 @@ fn human_input_caller(
     }) {
         return None;
     }
-    // Browsers send Origin on every POST, so a foreign page or a rebinding name shows up here.
     if header(axum::http::header::ORIGIN.as_str()).is_some_and(|origin| {
         !crate::utils::loopback_url::is_loopback_url(origin, Some(config.server.port))
     }) {
@@ -306,7 +284,6 @@ fn human_input_caller(
 impl axum::extract::FromRequestParts<AppState> for HumanInputCaller {
     type Rejection = axum::response::Response;
 
-    /// Runs before the body extractor, so a refused caller's body is never read.
     async fn from_request_parts(
         parts: &mut axum::http::request::Parts,
         state: &AppState,
@@ -339,7 +316,6 @@ fn refuse_human_input_caller(
         .into_response()
 }
 
-/// Loopback socket peer for tests that drive the HTTP routes in-process.
 #[cfg(test)]
 pub(crate) fn loopback_peer() -> axum::extract::ConnectInfo<SocketAddr> {
     axum::extract::ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 0)))

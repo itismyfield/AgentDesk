@@ -112,7 +112,6 @@ fn with_runtime_binding_state_under_source_authority<R>(
         .map(|(key, _)| key.clone())
         .collect();
     let staged = std::mem::take(&mut *state);
-    // The cache lock hides staged edits; Drop fences publication, including unwinding.
     let mut publication = RuntimeBindingPublication {
         target: &mut state,
         staged,
@@ -137,8 +136,6 @@ pub fn subscribe_observed_prompts() -> broadcast::Receiver<ObservedTuiPrompt> {
     OBSERVED_PROMPTS.subscribe()
 }
 
-/// Find the newest provider-session mapping for this tmux pane without expiring that bridge.
-/// Hook buffers use this provider key; callers fall back to the tmux name when absent.
 pub fn provider_session_for_tmux(provider: &str, tmux_session_name: &str) -> Option<String> {
     with_dedupe_key(provider, tmux_session_name, |state, key| {
         state
@@ -247,7 +244,6 @@ pub fn register_tmux_runtime_binding_under_source_authority(
         .is_some_and(Persisted::published)
 }
 
-/// Persists the binding event first; nothing is published on failure (`None`) or when a pin refuses.
 fn publish_runtime_binding(
     authority: &TmuxSourceAuthority<'_>,
     binding: TuiRuntimeBinding,
@@ -335,7 +331,6 @@ pub fn register_rehydrated_tmux_runtime_binding(
     })
 }
 
-/// `None` when nothing was published; otherwise what the record left, published only if it says so.
 fn register_rehydrated_under_source_authority(
     authority: &TmuxSourceAuthority<'_>,
     provider: &str,
@@ -397,8 +392,6 @@ fn register_rehydrated_under_source_authority(
     Some(persisted)
 }
 
-/// Return the expiry-based channel mirror for diagnostics and rehydration hints.
-/// Relay routing uses the authoritative watcher registry instead of this cache.
 pub fn owner_channel_for_tmux_session(tmux_session_name: &str) -> Option<u64> {
     let tmux_session_name = tmux_session_name.trim();
     if tmux_session_name.is_empty() {
@@ -410,9 +403,6 @@ pub fn owner_channel_for_tmux_session(tmux_session_name: &str) -> Option<u64> {
         .map(|entry| entry.value)
 }
 
-/// Test-only: reset the entire dedupe state. Crate-visible so sibling modules
-/// (e.g. `tui_prompt_relay` regression tests) can isolate the shared
-/// prompt-anchor slot under `TEST_LOCK`.
 #[cfg(any(test, feature = "test-support"))]
 pub fn reset_state_for_tests() {
     let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
@@ -420,7 +410,6 @@ pub fn reset_state_for_tests() {
     Instant::reset();
 }
 
-/// Test-only: when the runtime binding for `tmux_session_name` was last written.
 #[cfg(any(test, feature = "test-support"))]
 pub fn runtime_binding_recorded_at_for_tests(tmux_session_name: &str) -> Option<Instant> {
     let state = STATE.lock().unwrap_or_else(|error| error.into_inner());
@@ -430,16 +419,6 @@ pub fn runtime_binding_recorded_at_for_tests(tmux_session_name: &str) -> Option<
         .map(|entry| entry.recorded_at)
 }
 
-/// Adopt the actual Claude session UUID reported inside a hook payload while
-/// retaining the launch-time UUID as a stable hook-routing alias (#4423).
-///
-/// Claude continuation keeps the tmux process and hook command alive but moves
-/// transcript writes to a new `<uuid>.jsonl`.  The hook command therefore still
-/// addresses the old UUID while stdin carries the new one.  This update is
-/// deliberately limited to an existing ClaudeTui binding reached through the
-/// command UUID and to the payload's own transcript, which must pass the Claude
-/// source check under the bound transcript's projects root; a session the pane
-/// left comes back only on a hook published after the pane's last transition.
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn adopt_claude_continuation_session(
     command_session_id: &str,
@@ -450,9 +429,6 @@ pub(crate) fn adopt_claude_continuation_session(
         .map(|(adopted, _)| adopted)
 }
 
-/// `failure` is set only when the adoption was decided but its binding event could not be persisted.
-/// `skip` names why nothing was adopted or logged; each check below sets it before it can return.
-/// `previous` is the session the pane was bound to when this hook moved it on.
 fn adopt_continuation(
     command_session_id: &str,
     payload_session_id: &str,
@@ -476,7 +452,6 @@ fn adopt_continuation(
     *skip = Some(AdoptSkip::PayloadPathMissing);
     let payload_path = hook.transcript_path.as_deref().map(str::trim);
     let payload_path = PathBuf::from(payload_path.filter(|path| !path.is_empty())?);
-    // Up to 1 MiB of first line is read before the binding state is locked.
     let opened = crate::services::claude_tui::source_verify::observe_transcript(&payload_path);
 
     let mut state = live_state();
@@ -488,7 +463,6 @@ fn adopt_continuation(
     }
     *skip = Some(AdoptSkip::MalformedBindingPath);
     let old_output_path = PathBuf::from(&binding.value.output_path);
-    // Projects root of the account this pane launched under, not the receiver's own.
     let root = old_output_path.parent()?.parent()?;
     let new_output_path =
         crate::services::claude_tui::source_verify::normalize_payload_path(root, &payload_path);
@@ -528,13 +502,6 @@ fn adopt_continuation(
     let same_session = binding.value.session_id.as_deref() == Some(payload_session_id)
         && binding.value.output_path == new_output_path;
     if same_session {
-        // Subsequent hooks still carry the launch-time query UUID. Do not reset
-        // the already-adopted continuation cursor to zero on every event.
-        //
-        // #5188 (P1-A): but DO refresh the adopted-session authority. This is
-        // the branch every hook after the first one takes, so leaving it out
-        // made the authority a write-once fact tied to a single instant instead
-        // of a standing statement about what this pane is running now.
         super::session_rotation::record_hook_adopted_claude_session_id(
             &tmux_session_name,
             payload_session_id,
@@ -570,10 +537,6 @@ fn adopt_continuation(
             recorded_at: Instant::now(),
         },
     );
-    // The running Claude process can cache the launch-time hook command even
-    // after its settings artifact is rewritten. Keep that observed command
-    // identity newest for future waits until dcserver rehydration establishes
-    // the persisted payload UUID as the sole mapping.
     state.tmux_by_provider_session.insert(
         command_key,
         TimedValue {

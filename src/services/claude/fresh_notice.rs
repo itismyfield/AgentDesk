@@ -1,14 +1,10 @@
-//! A Claude turn that cannot continue its requested session tells the channel once.
-
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{LazyLock, Mutex, PoisonError};
 use tracing::Instrument;
 
-/// The lifecycle session-notice class this notice posts under, as a failed resume does.
 const REASON: &str = "lifecycle.session_resume_failed";
 
-/// Lost sessions this process already announced, by channel; the outbox key covers a restart.
 static ANNOUNCED: LazyLock<Mutex<HashSet<(u64, String)>>> = LazyLock::new(Default::default);
 
 pub(super) enum Lost<'a> {
@@ -103,8 +99,6 @@ fn enqueue_before_launch(runtime: &tokio::runtime::Handle, pool: &sqlx::PgPool, 
     let _ = settled.recv();
 }
 
-/// Logs that the thread's stored session `requested` has no hook-verified binding to resume under,
-/// and posts the channel one notice that the turn starts fresh with the thread's recent messages.
 pub async fn announce_unverified(pool: Option<&sqlx::PgPool>, channel: u64, requested: &str) {
     tracing::warn!(
         channel_id = channel,
@@ -135,7 +129,6 @@ pub async fn announce_unverified(pool: Option<&sqlx::PgPool>, channel: u64, requ
     }
 }
 
-/// Claims the one notice of `requested` in this channel; its short id when this call won it.
 fn claim(channel: u64, requested: &str) -> Option<String> {
     let claimed = (ANNOUNCED.lock().unwrap_or_else(PoisonError::into_inner))
         .insert((channel, requested.to_string()));
@@ -150,14 +143,12 @@ fn claim(channel: u64, requested: &str) -> Option<String> {
 #[cfg(any(test, feature = "test-support"))]
 static POSTED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-/// How many notices this process posted for the lost session `requested`.
 #[cfg(any(test, feature = "test-support"))]
 pub fn posted_for_tests(requested: &str) -> usize {
     let posted = POSTED.lock().unwrap_or_else(PoisonError::into_inner);
     posted.iter().filter(|posted| *posted == requested).count()
 }
 
-/// Forgets the in-process claim on `requested`, as a restart does.
 #[cfg(any(test, feature = "test-support"))]
 pub fn forget_for_tests(requested: &str) {
     let mut announced = ANNOUNCED.lock().unwrap_or_else(PoisonError::into_inner);

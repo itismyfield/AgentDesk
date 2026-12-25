@@ -1,6 +1,3 @@
-//! Source filter on the socket peer address for the whole HTTP surface.
-//! Forwarded headers are never consulted; a Tailscale serve proxy arrives as loopback.
-
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -18,7 +15,6 @@ use axum::{
 use crate::config::PeerFilterMode;
 
 const WARN_INTERVAL: Duration = Duration::from_secs(60);
-// Bounds the per-peer warn throttle; overflow only means extra warn lines.
 const MAX_WARNED_PEERS: usize = 1024;
 
 #[derive(Clone)]
@@ -63,19 +59,15 @@ impl PeerFilter {
 }
 
 enum_labels!(
-    /// Where a socket peer sits relative to the trust boundary.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum PeerClass {
         Loopback => "loopback",
-        /// 100.64.0.0/10 or fd7a:115c:a1e0::/48.
         Tailscale => "tailscale",
-        /// Everything else, private LAN ranges included.
         Outside => "outside",
     }
     fn as_str(self) -> &'static str
 );
 
-/// IPv4-mapped IPv6 is judged as IPv4.
 fn classify_peer(ip: IpAddr) -> PeerClass {
     if ip.to_canonical().is_loopback() {
         PeerClass::Loopback
@@ -87,7 +79,6 @@ fn classify_peer(ip: IpAddr) -> PeerClass {
 }
 
 async fn filter(State(filter): State<PeerFilter>, mut req: Request, next: Next) -> Response {
-    // In-process requests have no socket; the served listener always supplies one.
     let Some(socket) = req
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()

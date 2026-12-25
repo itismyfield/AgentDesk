@@ -195,7 +195,6 @@ impl RelayReceiptLedger {
         self.finish(ticket, status, body, false);
     }
 
-    /// Forgets a request refused before any effect, so its retry is handled as new.
     pub(crate) fn abandon(&self, ticket: RelayReceiptTicket) {
         let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(RelayReceiptEntry::InFlight { pin, .. }) = entries.get(&ticket.request_id)
@@ -285,7 +284,6 @@ fn validate_freshness(headers: &HeaderMap, now: DateTime<Utc>) -> Result<(), Rel
     Ok(())
 }
 
-/// The sender stopped waiting for a reply, so the request is delivered detached.
 pub(crate) fn reply_window_closed(headers: &HeaderMap, now: DateTime<Utc>) -> bool {
     header_string(headers, RELAY_RESPOND_BY_HEADER)
         .and_then(|value| DateTime::parse_from_rfc3339(&value).ok())

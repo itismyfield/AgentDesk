@@ -372,7 +372,6 @@ impl LeaseFixture {
         }
         if inherit {
             let fd = self.donor.as_ref().unwrap().as_raw_fd();
-            // Only this known donor descriptor crosses the supervisor-to-owner exec.
             unsafe {
                 command.pre_exec(move || {
                     let flags = libc::fcntl(fd, libc::F_GETFD);
@@ -733,7 +732,6 @@ fn lease_admission_provider_exec_outlives_owner_without_holding_lease() {
             );
         }
         std::fs::write(root.join("owner.ready"), b"ready").unwrap();
-        // The synthetic provider intentionally survives this owner's normal process exit.
         return;
     }
     let mut fixture = LeaseFixture::new(true);

@@ -1,47 +1,14 @@
-//! #4379 — bounded exponential backoff for the dcserver PostgreSQL bootstrap.
-//!
-//! Before this module, `dcserver` called `crate::db::postgres::connect(..)`
-//! exactly once at boot and `std::process::exit(1)` on the first failure. Under
-//! launchd (`KeepAlive=true`, `ThrottleInterval=5`) a transient DB blip (tunnel
-//! reconnect, PG restart, failover) became a ~8s tight crash loop that flooded
-//! the stderr log (3.2 MB of one line on 2026-07-09) and left Discord relay
-//! silently dead for ~30 minutes with zero operator signal.
-//!
-//! [`connect_with_backoff`] wraps the connect attempt in a bounded exponential
-//! backoff (1 initial attempt + up to [`MAX_RETRIES`] retries, delays
-//! `1→2→4→8→16s` capped at [`BACKOFF_CAP_SECS`]). This removes the tight
-//! launchd loop: each attempt runs real migration/startup work on an eager pool
-//! with a 10s deadline, then activates the eager runtime pool with its fast 3s
-//! acquire timeout. A PG that recovers mid-backoff boots cleanly. Pool-acquire
-//! timeouts are logged per attempt with an RFC3339 timestamp and the
-//! caller-provided source label so incidents identify the failing bootstrap
-//! stage instead of collapsing into an anonymous SQLx error.
-//!
-//! #5993: the Discord DB-down alert that used to fire on exhaustion (sent to
-//! the retired kanban human-alert channel) is gone. The DB-down signals are
-//! the stderr line [`PgBootstrapFailure::exhaustion_line`] written right
-//! before `exit(1)`. A database already ahead of this binary is not retried:
-//! dcserver holds ([`hold_while_schema_ahead`]) until its install path holds a new file.
-
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::db::postgres::{MigrationStatus, PgConnectFailure, PgConnectFailureKind};
 
-/// Number of retries after the initial connect attempt. Total attempts =
-/// `1 + MAX_RETRIES` = 6, with retry delays `1,2,4,8,16s`.
 pub(crate) const MAX_RETRIES: u32 = 5;
-/// Base delay for the first retry, in seconds. Doubles each subsequent retry.
 pub(crate) const BACKOFF_BASE_SECS: u64 = 1;
-/// Upper bound on any single backoff delay, in seconds. This is the guard the
-/// #4379 mutation test targets: removing the `.min(BACKOFF_CAP_SECS)` clamp in
-/// [`backoff_delay`] must make [`backoff_delay`]'s cap assertion FAIL.
 pub(crate) const BACKOFF_CAP_SECS: u64 = 30;
-/// `0` restores the plain retry-then-exit path for a schema-ahead database.
 pub(crate) const SCHEMA_AHEAD_HOLD_ENV: &str = "AGENTDESK_SCHEMA_AHEAD_HOLD";
 const SCHEMA_AHEAD_POLL: Duration = Duration::from_secs(30);
-/// Polls between reminder lines while holding (10 minutes).
 const SCHEMA_AHEAD_REMINDER_POLLS: u64 = 20;
 fn pool_acquire_timeout_diagnostic(
     timestamp: &str,
@@ -66,22 +33,14 @@ fn log_pool_acquire_timeout(source: &str, attempt: Option<u32>, error: &PgConnec
     }
 }
 
-/// Outcome of an exhausted [`connect_with_backoff`] loop.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PgBootstrapFailure {
-    /// Human-readable description of the final failure (connect error text, or
-    /// the "PostgreSQL is required" message for an `Ok(None)`).
     pub last_error: String,
-    /// Total number of connect attempts made (`1 + MAX_RETRIES` when exhausted).
     pub attempts: u32,
-    /// The loop stopped early because the database is ahead of this binary.
     pub schema_ahead: bool,
 }
 
 impl PgBootstrapFailure {
-    /// The one stderr line dcserver writes before `exit(1)` once the retry
-    /// budget is spent. Operators and log scans key on this prefix, so keep the
-    /// wording stable.
     pub(crate) fn exhaustion_line(&self) -> String {
         format!(
             "PostgreSQL connect failed after {} attempt(s): {}",
@@ -90,31 +49,12 @@ impl PgBootstrapFailure {
     }
 }
 
-/// Exponential backoff delay for the given 1-based `retry` number, capped at
-/// [`BACKOFF_CAP_SECS`].
-///
-/// `retry = 1 → 1s`, `2 → 2s`, `3 → 4s`, `4 → 8s`, `5 → 16s`, and any `retry`
-/// whose doubled base would exceed the cap saturates at [`BACKOFF_CAP_SECS`]
-/// (e.g. `retry = 6 → 30s`, not 32s). Pure and total — the `<< 63` clamp and
-/// the `saturating_mul` prevent overflow for absurd inputs.
 pub(crate) fn backoff_delay(retry: u32) -> Duration {
     let shift = retry.saturating_sub(1).min(63);
     let raw = BACKOFF_BASE_SECS.saturating_mul(1u64 << shift);
     Duration::from_secs(raw.min(BACKOFF_CAP_SECS))
 }
 
-/// Connect to PostgreSQL with bounded exponential backoff.
-///
-/// `connect` is invoked once per attempt (the seam under test — the real caller
-/// passes a closure over `crate::db::postgres::connect`). `Ok(Some(pool))`
-/// returns immediately; `Ok(None)` (PG disabled/misconfigured) and `Err(..)`
-/// (connect/health-check failure) both trigger a retry until the budget is
-/// exhausted. `sleep` is the injectable delay (real caller passes
-/// `tokio::time::sleep`; tests pass a recorder that advances no clock).
-///
-/// On exhaustion returns [`PgBootstrapFailure`] carrying the last observed
-/// error and the total attempt count. A schema-ahead failure returns at once
-/// when `hold_on_schema_ahead` (asked only on that failure) says so.
 pub(crate) async fn connect_with_backoff<T, C, CFut, S, SFut, H>(
     mut connect: C,
     mut sleep: S,
@@ -147,8 +87,6 @@ where
                 }
             }
         }
-        // Sleep only *between* attempts — never after the final one, so we do
-        // not burn a pointless 16s before exiting.
         if attempt < MAX_RETRIES {
             sleep(backoff_delay(attempt + 1)).await;
         }
@@ -160,7 +98,6 @@ where
     })
 }
 
-/// Whether the launchd environment leaves the schema-ahead hold on (default on).
 pub(crate) fn schema_ahead_hold_enabled() -> bool {
     crate::utils::env_flag(SCHEMA_AHEAD_HOLD_ENV, true)
 }
@@ -185,7 +122,6 @@ fn schema_ahead_detail(status: &MigrationStatus) -> Option<String> {
     ))
 }
 
-/// What a file looked like; a rename over the path yields a different value.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct BinaryIdentity {
     len: u64,
@@ -212,7 +148,6 @@ impl BinaryIdentity {
     }
 }
 
-/// The install path this process started from and its identity at startup.
 #[derive(Clone, Debug)]
 pub(crate) struct BinaryWatch {
     path: PathBuf,
@@ -220,7 +155,6 @@ pub(crate) struct BinaryWatch {
 }
 
 impl BinaryWatch {
-    /// Taken at startup so a replacement before the first bootstrap failure still counts.
     pub(crate) fn capture_current_exe() -> Option<Self> {
         Self::capture(std::env::current_exe().ok()?)
     }
@@ -231,8 +165,6 @@ impl BinaryWatch {
     }
 }
 
-/// Holds a dcserver that cannot boot on the shared schema until a different file is
-/// renamed over its install path; a failed stat is not a replacement.
 pub(crate) async fn hold_while_schema_ahead<P, S, SFut>(
     watch: &BinaryWatch,
     detail: &str,
@@ -270,8 +202,6 @@ pub(crate) async fn hold_while_schema_ahead<P, S, SFut>(
     }
 }
 
-/// Run migration, config reconciliation, and reseeding on the eager startup
-/// pool. The caller places this whole operation inside the retry envelope.
 pub(crate) async fn initialize_postgres_for_bootstrap(
     pool: &sqlx::PgPool,
     mut config: crate::config::Config,
@@ -291,7 +221,6 @@ pub(crate) async fn initialize_postgres_for_bootstrap(
     })
     .await;
     if let Err(error) = initialized {
-        // Only a failure is classified, so a healthy boot runs no extra query.
         if let Ok(status) = crate::db::postgres::migration_status(pool).await {
             if let Some(detail) = schema_ahead_detail(&status) {
                 return Err(PgConnectFailure::schema_ahead(format!(
@@ -321,21 +250,14 @@ mod tests {
 
     #[test]
     fn backoff_delay_saturates_at_cap() {
-        // MUTATION GUARD (#4379): `retry = 6` doubles the base to 32s, which the
-        // `.min(BACKOFF_CAP_SECS)` clamp must pull down to 30s. Deleting that
-        // clamp makes this assert observe 32s and FAIL — the guard is proven by
-        // this test's own assertion, not by a compile error.
         assert_eq!(backoff_delay(6), Duration::from_secs(BACKOFF_CAP_SECS));
         assert_eq!(backoff_delay(20), Duration::from_secs(BACKOFF_CAP_SECS));
-        // Absurd input must not panic (overflow guard).
         assert_eq!(
             backoff_delay(u32::MAX),
             Duration::from_secs(BACKOFF_CAP_SECS)
         );
     }
 
-    /// Drives `connect_with_backoff` with fully synchronous fakes: a scripted
-    /// connect and a sleep recorder, so no real clock or runtime is involved.
     fn run_backoff<T: Clone + 'static>(
         results: Vec<Result<Option<T>, PgConnectFailure>>,
     ) -> (Result<T, PgBootstrapFailure>, Duration) {
@@ -374,7 +296,6 @@ mod tests {
 
     #[test]
     fn connect_retries_then_succeeds_recording_backoff() {
-        // Fail (Err), fail (Ok(None)), then succeed on the 3rd attempt.
         let (result, elapsed) = run_backoff(vec![
             Err(PgConnectFailure::other("pool timed out")),
             Ok(None),
@@ -386,7 +307,6 @@ mod tests {
 
     #[test]
     fn connect_exhausts_budget_and_reports_last_error() {
-        // Always fail: 6 attempts total, 5 backoff sleeps 1→2→4→8→16.
         let (result, elapsed) = run_backoff::<u32>(vec![
             Err(PgConnectFailure::other("e1")),
             Err(PgConnectFailure::other("e2")),
@@ -408,9 +328,6 @@ mod tests {
 
     #[test]
     fn slow_startup_timeout_exhausts_retries_and_reports_the_exit_line() {
-        // #5993: with the Discord DB-down alert retired, the exhaustion line is
-        // the dcserver-side DB-down signal. It must name the attempt count and
-        // carry the final error so the stderr log alone explains the exit.
         let failure = futures::executor::block_on(connect_with_backoff(
             || async {
                 Err::<Option<u32>, _>(PgConnectFailure::from_sqlx(
@@ -485,8 +402,6 @@ mod tests {
         PgConnectFailure::schema_ahead("database has migration(s) [136] newer than 135")
     }
 
-    /// A database ahead of the binary cannot become bootable by retrying, so the
-    /// loop stops at once while the hold is on and keeps the old schedule when off.
     #[test]
     fn a_schema_ahead_failure_stops_at_once_only_while_the_hold_is_on() {
         let (result, elapsed) =
@@ -513,8 +428,6 @@ mod tests {
         }
     }
 
-    /// Only versions entirely past the binary's latest are "ahead"; a gap below
-    /// it is drift that a newer deploy does not explain.
     #[test]
     fn schema_ahead_needs_every_unknown_version_past_the_latest() {
         assert!(schema_ahead_detail(&status(&[1, 2, 3], &[4, 5])).is_some());
@@ -540,11 +453,9 @@ mod tests {
         assert!(schema_ahead_detail(&status(&resolved, &[100, 256])).is_none());
     }
 
-    /// Writes `bytes` beside `path` and renames it over, as the deploy does.
     fn rename_over(path: &Path, bytes: &[u8]) {
         let staged = path.with_extension("staged");
         std::fs::write(&staged, bytes).expect("write staged binary");
-        // The metadata-only fallback needs an observable change even within one filesystem tick.
         filetime::set_file_mtime(
             &staged,
             filetime::FileTime::from_unix_time(1_600_000_002, 0),
@@ -583,8 +494,6 @@ mod tests {
         .is_ok()
     }
 
-    /// The hold survives an unchanged file and a missing path, and ends when a
-    /// same-sized file is renamed over the install path.
     #[tokio::test(start_paused = true)]
     async fn hold_ends_only_when_the_install_path_holds_a_new_file() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -610,8 +519,6 @@ mod tests {
         );
     }
 
-    /// The baseline is the file at startup, so a binary installed before the
-    /// first bootstrap failure still ends the hold.
     #[tokio::test(start_paused = true)]
     async fn hold_ends_for_a_binary_replaced_before_it_started() {
         for metadata_fallback in [false, true] {
@@ -644,8 +551,6 @@ mod tests {
         }
     }
 
-    /// A migration newer than this binary is SchemaAhead; an unknown version below
-    /// the latest stays an ordinary failure.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn startup_initialization_reports_a_database_ahead_of_the_binary_pg() {
         let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
@@ -688,7 +593,6 @@ mod tests {
             "{ahead}"
         );
 
-        // A new pool cannot reuse the session that rejected the ahead migration.
         let retry_pool =
             crate::db::postgres::connect_test_pool(&pg_db.database_url, "bootstrap retry")
                 .await

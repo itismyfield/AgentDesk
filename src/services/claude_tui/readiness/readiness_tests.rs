@@ -33,7 +33,6 @@ impl Rig {
         rig.hook("startup");
         rig
     }
-    /// A launch created at `created_at` that has sent this ledger no Start.
     fn launched(channel: Option<u64>, created_at: DateTime<Utc>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("projects");
@@ -161,8 +160,6 @@ fn clear_before_file_admits_the_next_input_only_after_the_typed_turn_ends() {
     }
 }
 
-// A resume start admits over the exit metadata its history ends with, and closes for good on the
-// first turn record or permission marker after it; that turn then needs its own terminal.
 #[test]
 fn resumed_start_closes_on_the_first_turn_record_or_permission_marker_after_it() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -227,8 +224,6 @@ fn typed(r: &Rig) {
     r.append(json!({"type":"user","timestamp":Utc::now(),"message":{"role":"user","content":"typed in the pane"}}));
 }
 
-// A resumed session restarted under, before or after a closed turn of its own, takes the first input
-// once on tmux and Herdr: its start record serves only while quiet, so that turn still proves itself.
 #[cfg(unix)]
 #[test]
 fn standalone_permission_metadata_preserves_only_a_proven_turn_end() {

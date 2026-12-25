@@ -58,7 +58,6 @@ impl Drop for Rig {
     }
 }
 
-/// Existing scripted panes explicitly carry management evidence at their process boundary.
 pub fn managed_fixture_program(program: std::path::PathBuf) -> std::path::PathBuf {
     let program = crate::services::platform::binary_resolver::runtime_command(program)
         .unwrap()
@@ -75,7 +74,6 @@ pub fn managed_fixture_program(program: std::path::PathBuf) -> std::path::PathBu
     wrapper
 }
 
-/// Keeps a PATH-first stub's entry path while supplying its managed-session evidence.
 pub fn mark_fixture_program(program: std::path::PathBuf) {
     let stub = program.with_file_name(format!("tmux-stub-{}", uuid::Uuid::new_v4()));
     std::fs::rename(&program, &stub).unwrap();

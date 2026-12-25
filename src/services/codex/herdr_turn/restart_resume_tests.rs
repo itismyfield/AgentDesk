@@ -6,7 +6,6 @@ use crate::services::tui_prompt_dedupe::binding_events::SourceId;
 use std::path::Path;
 use std::sync::Arc;
 
-/// Ports that launch nothing; `0` is the effort resume the channel's owner holds.
 struct Owed(Result<Option<EffortResume>, String>);
 
 impl CodexHerdrPorts for Owed {
@@ -164,7 +163,6 @@ mod greeting {
         HostedRecord::Known(Box::new(record))
     }
 
-    /// Starts the ended rollout and, optionally, a predecessor whose output is still draining.
     pub(super) fn ended_source(captured: bool, older_draining: bool) -> SourceId {
         ended_source_with(captured, older_draining, None, |_| None)
     }

@@ -9,7 +9,6 @@ use rusqlite::{Connection, OpenFlags};
 
 use uuid::Uuid;
 
-/// Opens agy's session database without writing to it or waiting long on its lock.
 pub(super) fn open_read_only(path: &Path) -> rusqlite::Result<Connection> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let connection = Connection::open_with_flags(path, flags)?;
@@ -17,8 +16,6 @@ pub(super) fn open_read_only(path: &Path) -> rusqlite::Result<Connection> {
     Ok(connection)
 }
 
-/// `root/segments…` when every segment is a real directory and the last a real file (or
-/// directory); a link or other foreign entry anywhere on the way is refused.
 pub(super) fn managed_path(
     root: &Path,
     segments: &[&str],

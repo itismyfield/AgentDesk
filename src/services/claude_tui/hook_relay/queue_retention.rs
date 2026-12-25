@@ -46,9 +46,6 @@ impl IdleQueueRetentionGuard {
         else {
             return;
         };
-        // Producers may publish while artifact pruning runs. The exclusive producer lock is
-        // acquired only for this final revalidation and removal, so a stale pre-lock scan can
-        // never authorize deletion and hook-boundary blocking excludes unbounded pruning work.
         if queue_contains_only_idle_state(&self.queue_dir) {
             remove_idle_queue_dir(&self.queue_dir);
         }

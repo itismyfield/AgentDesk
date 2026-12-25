@@ -1,8 +1,6 @@
-//! Submit owns the physical mutation; Source binding and the reply belong to observation.
 use super::*;
 use crate::services::session_host::with_tmux_source_authority;
 
-// Defined in a private child so default builds name it only inside `herdr_turn`, as before.
 mod submitted {
     use crate::services::session_host::HerdrTarget;
 
@@ -34,8 +32,6 @@ pub(super) fn submit<T: CodexSeat>(
     .map_err(SubmissionError::into_legacy)
 }
 
-/// The first prompt through the owner waiting on this thread: it reserves the frame on the
-/// execution the launch recorded, binds its pane, and runs this write as its effect.
 pub(super) fn submit_owned<T: CodexSeat>(
     turn: &CodexHerdrTurn<'_>,
     hook: crate::services::claude_tui::owner_input::LaunchHook,
@@ -136,7 +132,6 @@ fn write<T: CodexSeat>(
     } else {
         plan_prompt_submit(prompt)?
     };
-    // Opened before the prompt, so a fast hook cannot land unseen.
     let logged = subscribe_binding_events(channel).map_err(|error| {
         if owned {
             crate::services::claude_tui::owner_input::vetoed("binding_log_unavailable");
@@ -240,7 +235,6 @@ pub(super) fn observe<T: CodexSeat>(
             session_id: source.session_id.clone(),
         });
     }
-    // A resumed source keeps the boundary recorded before its successor started.
     let start = HerdrTurnStart {
         execution_nonce: nonce.to_owned(),
         source: source.path.clone(),

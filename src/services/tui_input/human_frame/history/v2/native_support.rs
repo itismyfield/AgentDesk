@@ -1,5 +1,3 @@
-//! A prepared native frame registry and ticket the upper-crate native input tests start from.
-
 use super::native::{
     Disposition, Episode, EvidenceRegistration, Intent, Outcome, RestoredRecord, Settlement,
     Shared, Ticket,

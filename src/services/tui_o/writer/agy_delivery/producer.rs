@@ -6,9 +6,7 @@ use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::{
-    Journal, LiveReplay, LiveTransport, Plan, StoreError, TurnLease, translate::Translations,
-};
+use super::{Journal, LiveReplay, LiveTransport, Plan, TurnLease, translate::Translations};
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind,
 };
@@ -608,17 +606,11 @@ pub async fn produce_recorded(
     }
     let source = (plan.execution_nonce, turn.inputs, Some(turn.transcript));
     let reserve = || Journal::live_recorded(turn.root, turn.lease, source, turn.origin, true);
-    let admit = || match &turn.cancel {
-        Some(token) => token
-            .with_live_admission(reserve)
-            .ok_or_else(|| StoreError::Rejected("agy reservation cancelled".into()))?,
-        None => reserve(),
-    };
     let mut live = LiveReplay::start(
         (turn.gate, turn.epoch.get()),
         (turn.lease, plan.execution_nonce),
-        turn.origin,
-        admit,
+        (turn.origin, turn.cancel.as_deref()),
+        reserve,
     )
     .map_err(problem)?;
     let channel = turn.lease.key.destination.get();

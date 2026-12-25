@@ -14,17 +14,6 @@ use crate::error::{AppError, AppResult, ErrorCode};
 use crate::services::agents::delegation::{FencedTarget, StopFence};
 use crate::services::turn_orchestrator::{FENCED_EXECUTION, QueuedCancelTarget};
 
-// ── POST /api/turns/:channel_id/cancel ──────────────────────────
-
-/// Query parameters for `POST /api/turns/:channel_id/cancel`.
-///
-/// `force=true` requests the historical hard-kill path: the live turn's tmux
-/// session and the entire child PID tree (cargo, claude CLI, …) get SIGKILLed
-/// via `kill_pid_tree`. Reserve for explicit recovery — operators reaching
-/// for "remove queued message" almost never want this (#1196).
-///
-/// Default (`force=false`): preserve the live tmux session and watcher; only
-/// drain the channel mailbox. Tool subprocesses keep running.
 #[derive(Debug, Default, Deserialize)]
 pub struct CancelTurnQuery {
     #[serde(default)]
@@ -37,19 +26,12 @@ pub struct CancelTurnBody {
     pub force: bool,
 }
 
-/// #3029(C): resolve the effective `force` intent from query + body. The body
-/// wins when present and parseable (it's the canonical JSON shape); the query
-/// param remains an honored fallback for existing `?force=true` clients. An
-/// empty or non-JSON body falls through to the query value, so callers that
-/// never sent a body keep working unchanged.
 fn resolve_cancel_force(query_force: bool, body: &Bytes) -> bool {
     if body.is_empty() {
         return query_force;
     }
     match serde_json::from_slice::<CancelTurnBody>(body) {
         Ok(parsed) => parsed.force || query_force,
-        // Unparseable body: do not silently swallow the request; honor the
-        // query fallback so a `?force=true` with a junk body still forces.
         Err(_) => query_force,
     }
 }
@@ -71,17 +53,6 @@ fn names_home_stop_envelope(body: &[u8]) -> bool {
     object.is_some_and(|object| FIELDS.iter().any(|key| object.contains_key(*key)))
 }
 
-/// Cancel the active turn in a channel.
-///
-/// Default (`force=false`): preserves the live provider session and watcher;
-/// drains the channel mailbox. The currently running tool subtree is NOT
-/// SIGKILLed — what an operator usually means by "queue 정리".
-///
-/// `force=true`: tear the tmux session down, SIGKILL the PID tree, clear
-/// inflight state. The turn will not complete gracefully; in-flight
-/// `cargo`/`claude` subprocesses get terminated. `force` may be supplied either
-/// as a query param (`?force=true`) or in the JSON body (`{"force": true}`,
-/// #3029); the body wins when both are present.
 pub async fn cancel_turn(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -89,7 +60,6 @@ pub async fn cancel_turn(
     Query(query): Query<CancelTurnQuery>,
     body: Bytes,
 ) -> AppResult<Reply> {
-    // A home-stop envelope is a holder's request, never a direct cancel: refused before any effect.
     let envelope = names_home_stop_envelope(&body);
     if envelope {
         return Err(
@@ -201,9 +171,6 @@ async fn settle_fence(
     }
 }
 
-// ── GET /api/channels/:id/watcher-state ─────────────────────────
-
-/// #964 / #1133: snapshot the tmux-watcher lifecycle state for a channel.
 pub async fn get_watcher_state(
     State(state): State<AppState>,
     Path(channel_id): Path<String>,
@@ -230,10 +197,6 @@ pub async fn get_watcher_state(
     Ok(ok(body))
 }
 
-// #3029(C): `resolve_cancel_force` is a pure parser with no DB/runtime
-// dependency, so its coverage lives in a plain `#[cfg(test)]` module that runs
-// under the default `cargo test` invocation; the older SQLite-only suite was
-// removed from the supported Cargo feature set.
 #[cfg(test)]
 mod cancel_force_tests {
     use super::*;
@@ -252,9 +215,6 @@ mod cancel_force_tests {
     }
 }
 
-/// #5176 R3 regression: `POST /api/turns/{channel_id}/cancel` must not destroy
-/// queued user messages in silence. Driven through the HTTP handler so the
-/// capture/preserve wiring is under test, not just the guard helper.
 #[cfg(test)]
 mod cancel_queue_preserve_pg_tests {
 
@@ -319,14 +279,11 @@ mod cancel_queue_preserve_pg_tests {
             let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
             let db = TestPostgresDb::create().await;
             let pool = db.connect_and_migrate().await;
-            // 6038760.. belongs to turn_cancel_queue_guard's table, so the added row sits apart.
             let channel = ChannelId::new(match row {
                 "corrupt" => 6_813_750,
                 _ => 6038750 + i as u64,
             });
             seed_cancel_target(&pool, channel.get()).await;
-            // A forced cancel through the runtime is kept unless its host guard can read the
-            // sessions table, so the forced rows' runtime runs on the test pool.
             let shared = if row.starts_with("purge") || matches!(row, "rollback" | "corrupt") {
                 crate::services::discord::host_teardown_fixture_test_host::shared_on(&pool).await
             } else {
@@ -348,7 +305,6 @@ mod cancel_queue_preserve_pg_tests {
                 MailboxRefusal::Unreachable
             };
             if row.starts_with("purge") || row.starts_with("idle-hydrate") {
-                // Post-judgement queue coverage needs observed idle, not a dropped reply.
                 mailboxes.insert_idle_snapshot_for_test(channel, snapshot, refusal);
             } else if row.starts_with("hydrate") {
                 mailboxes.insert_snapshot_only_for_test(channel, snapshot, refusal);
@@ -377,7 +333,6 @@ mod cancel_queue_preserve_pg_tests {
                     "tokB",
                 );
             }
-            // A directory where the purge's own snapshot lives is unreadable, so S2a refuses it.
             let unreadable = parent.join(format!("{}.json", channel.get()));
             if row == "corrupt" {
                 std::fs::create_dir_all(&unreadable).unwrap();
@@ -392,7 +347,6 @@ mod cancel_queue_preserve_pg_tests {
             let (status, body) = post_cancel(&app, channel.get(), force).await;
             mailboxes.remove_fixture_for_test(channel);
             if row == "drop" || row.starts_with("hydrate") {
-                // Mailbox reply loss is unknown, not an observed idle turn.
                 assert_eq!(status, StatusCode::CONFLICT, "{row}: {body}");
                 assert_eq!(body["code"], "conflict", "{row}: {body}");
                 assert_cancel_target_status(&pool, channel.get(), "turn_active").await;
@@ -565,7 +519,6 @@ mod cancel_queue_preserve_pg_tests {
         assert_eq!(status, expected);
     }
 
-    /// A missing key must not pass as `null`: absent and unmeasured are different answers.
     fn assert_explicit_null(body: &Value, key: &str) {
         assert_eq!(
             body.get(key),
@@ -574,8 +527,6 @@ mod cancel_queue_preserve_pg_tests {
         );
     }
 
-    /// An agent that owns the channel plus an active session, so the handler
-    /// resolves a cancel target instead of 404-ing.
     async fn seed_cancel_target(pool: &sqlx::PgPool, channel_id: u64) {
         let channel = channel_id.to_string();
         sqlx::query("INSERT INTO agents (id, name, discord_channel_cc) VALUES ($1, $1, $2)")
@@ -616,8 +567,6 @@ mod cancel_queue_preserve_pg_tests {
         }
     }
 
-    /// Publish a live mailbox for `channel_id` holding exactly one queued user
-    /// message. Returned handle keeps the actor reachable for the assertions.
     async fn seed_queued_message(
         registry: &ChannelMailboxRegistry,
         channel_id: ChannelId,
@@ -638,8 +587,6 @@ mod cancel_queue_preserve_pg_tests {
         handle
     }
 
-    /// No polling: the response only reports a message as dead-lettered once the
-    /// row is committed, so a missing row here is a claim the cancel never kept.
     async fn dead_letter_row(pool: &sqlx::PgPool, channel_id: u64) -> Option<(String, String)> {
         sqlx::query_as(
             "SELECT content, message_id FROM relay_dead_letter
@@ -651,8 +598,6 @@ mod cancel_queue_preserve_pg_tests {
         .expect("query relay_dead_letter")
     }
 
-    /// `force=true` is a deliberate purge, so the queued instruction does not
-    /// come back — but it must leave a durable record instead of vanishing.
     #[tokio::test(flavor = "current_thread")]
     async fn force_cancel_dead_letters_the_queued_message_it_purges_pg() {
         let temp = tempfile::tempdir().expect("runtime root");
@@ -695,8 +640,6 @@ mod cancel_queue_preserve_pg_tests {
         pg_db.drop().await;
     }
 
-    /// The preserve path must leave a queue it did not touch exactly as it was:
-    /// no purge, no duplicate, and no dead-letter noise.
     #[tokio::test(flavor = "current_thread")]
     async fn preserve_cancel_keeps_the_queued_message_and_records_nothing_pg() {
         let temp = tempfile::tempdir().expect("runtime root");
@@ -742,7 +685,6 @@ mod cancel_queue_preserve_pg_tests {
         pg_db.drop().await;
     }
 
-    /// Recording every captured item proves nothing when the post-cancel queue was never read.
     #[tokio::test(flavor = "current_thread")]
     async fn a_recorded_removal_with_an_unread_post_cancel_queue_reports_no_verdict_pg() {
         use crate::services::turn_cancel_queue_guard::{
@@ -787,8 +729,6 @@ mod cancel_queue_preserve_pg_tests {
         pg_db.drop().await;
     }
 
-    /// A forced cancel with no session row names no owner queue file, so the V2 owner refuses its
-    /// purge: the reply names why and counts the owner's queue, the depth health detail reports.
     #[tokio::test(flavor = "current_thread")]
     async fn a_sessionless_force_cancel_purges_the_owner_queue_and_reports_the_owner_depth_pg() {
         use crate::services::turn_orchestrator::{PendingQueueItem, v2_queue};

@@ -207,7 +207,6 @@ async fn setup_failures_report_created_skipped_and_rollback_order_pg() {
     let pool = await_within(db.connect_and_migrate(), WAIT_CAP).await;
     let state = pg_route_state(pool.clone(), None);
 
-    // Change the fixture after preflight so each failure reaches the executor.
     let cases: [(usize, &[usize], &[usize], &[usize]); 5] = [
         (0, &[], &[], &[]),
         (2, &[0, 1], &[], &[1, 0]),

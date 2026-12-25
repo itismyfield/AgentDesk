@@ -1,6 +1,3 @@
-//! Waiting mailbox inputs of a channel: list them, and cancel one or all the way `/cancel-queued`
-//! does. The running turn and its session are never touched.
-
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -34,12 +31,9 @@ pub struct WaitingInputsQuery {
     pub provider: Option<String>,
 }
 
-/// Only `message_id` and `provider`: a misspelt key is refused rather than read as a clear.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CancelWaitingInputsBody {
-    /// One waiting input; absent cancels every waiting input, as `/cancel-queued` without an ID.
-    /// An explicit `null` stays `Some(Null)` so it is refused instead of clearing everything.
     #[serde(default, deserialize_with = "present")]
     pub message_id: Option<Value>,
     pub provider: Option<String>,
@@ -79,7 +73,6 @@ fn runtime_error(error: WaitingInputsError) -> Reply {
     }
 }
 
-/// `GET /api/channels/{id}/queued-inputs`: the inputs `/cancel-queued` autocomplete offers.
 pub async fn list_queued_inputs(
     State(state): State<AppState>,
     Path(channel_id): Path<String>,
@@ -104,14 +97,11 @@ pub async fn list_queued_inputs(
     }
 }
 
-/// `POST /api/channels/{id}/queued-inputs/cancel`: removes one waiting input by `message_id`, or
-/// every waiting input when it is absent or the body is empty. Nothing removed is `not_waiting`.
 pub async fn cancel_queued_inputs(
     State(state): State<AppState>,
     Path(channel_id): Path<String>,
     body: Bytes,
 ) -> Reply {
-    // No body, or only whitespace, is the same as `{}`; a client need not send JSON to clear.
     let body: CancelWaitingInputsBody = if body.iter().all(u8::is_ascii_whitespace) {
         CancelWaitingInputsBody::default()
     } else {

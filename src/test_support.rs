@@ -1,6 +1,3 @@
-//! Test-only serialized runtimes, E/P lock holder records, and Rust source scanning for `include_str!` guards.
-//! The lexer handles comments and literals without resolving names or evaluating `cfg`.
-
 pub mod serial_runtime;
 pub mod wait;
 
@@ -13,7 +10,6 @@ pub fn synthetic_channel_id() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
-/// A comment or literal that never closes; the guard must fail, not match nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnterminatedSource {
     pub(crate) kind: &'static str,
@@ -30,18 +26,14 @@ impl fmt::Display for UnterminatedSource {
     }
 }
 
-/// Source with every comment byte blanked to a space; literals, CR and LF stay.
 pub fn strip_rust_comments(source: &str) -> Result<String, UnterminatedSource> {
     blank(source, false)
 }
 
-/// Code-only view: comments and string/char literals are blanked to spaces.
 pub fn rust_code_mask(source: &str) -> Result<String, UnterminatedSource> {
     blank(source, true)
 }
 
-/// Byte range from the first `signature` in a code mask through its matching `}`.
-/// `None` when the signature is absent, ends in `;` first, or never closes.
 pub fn braced_item_span(code: &str, signature: &str) -> Option<Range<usize>> {
     let start = code.find(signature)?;
     let open = start + code[start..].find(['{', ';'])?;
@@ -64,8 +56,6 @@ pub fn braced_item_span(code: &str, signature: &str) -> Option<Range<usize>> {
     None
 }
 
-/// Comment and literal byte ranges of a source, each list in source order; a literal
-/// range covers its prefix, quotes and suffix.
 #[derive(Debug, Default)]
 pub(crate) struct RustSpans {
     pub(crate) comments: Vec<Range<usize>>,
@@ -116,8 +106,6 @@ pub(crate) fn rust_spans(source: &str) -> Result<RustSpans, UnterminatedSource> 
     Ok(spans)
 }
 
-/// One byte per byte: blanking whole comments or literals keeps byte offsets,
-/// line breaks and UTF-8 validity, so offsets in the result index `source`.
 fn blank(source: &str, literals: bool) -> Result<String, UnterminatedSource> {
     let spans = rust_spans(source)?;
     let mut out = source.as_bytes().to_vec();
@@ -136,8 +124,6 @@ fn unterminated<T>(kind: &'static str, offset: usize) -> Result<T, UnterminatedS
     Err(UnterminatedSource { kind, offset })
 }
 
-/// Byte length of the identifier, keyword or number char at `index`. Non-ASCII
-/// counts as identifier text except Rust's Pattern_White_Space characters.
 fn word_char_len(bytes: &[u8], index: usize) -> Option<usize> {
     let lead = *bytes.get(index)?;
     if lead.is_ascii() {
@@ -163,8 +149,6 @@ fn word_end(bytes: &[u8], start: usize) -> usize {
     index
 }
 
-/// A literal's suffix (the `r` in `"a"r"b"`) belongs to the literal, so it never
-/// opens the next raw string; a digit cannot start a suffix.
 fn suffix_end(bytes: &[u8], end: usize) -> usize {
     match bytes.get(end) {
         Some(byte) if byte.is_ascii_digit() => end,
@@ -206,7 +190,6 @@ fn quoted_end(bytes: &[u8], start: usize, body: usize) -> Result<usize, Untermin
     }
 }
 
-/// `Some(end)` for a char literal, `None` for a lifetime or label such as `'a`.
 fn char_literal_end(bytes: &[u8], quote: usize) -> Result<Option<usize>, UnterminatedSource> {
     let body = quote + 1;
     let close = match bytes.get(body) {
@@ -248,8 +231,6 @@ fn utf8_len(lead: u8) -> usize {
     }
 }
 
-/// Literal end for `b"`, `c"`, `b'`, `r"`, `r#"`, `br`/`cr` forms, or `None` for a
-/// plain word such as `br` or the raw identifier `r#type`.
 fn prefixed_literal_end(
     bytes: &[u8],
     start: usize,
@@ -297,8 +278,6 @@ fn prefixed_literal_end(
 }
 
 pub mod lock_holder {
-    //! Holder record for the process-wide test mutexes: the shared env lock (E) and the PG lifecycle lock (P).
-    //! A watchdog thread names the holder whenever one holder has kept a waiter parked past `STALL_REPORT_AFTER`.
 
     use std::io::Write;
     use std::panic::Location;
@@ -306,7 +285,6 @@ pub mod lock_holder {
     use std::sync::{Mutex, MutexGuard, Once, PoisonError};
     use std::time::{Duration, Instant};
 
-    /// Longer than any i7441 seam's normal run, shorter than the 60s seam bound that fails the test.
     const STALL_REPORT_AFTER: Duration = Duration::from_secs(30);
     const REPEAT_EVERY: Duration = Duration::from_secs(300);
     const WATCH_INTERVAL: Duration = Duration::from_secs(5);
@@ -341,7 +319,6 @@ pub mod lock_holder {
     impl Party {
         fn current(at: &'static Location<'static>) -> Self {
             let thread = std::thread::current();
-            // libtest names each test thread after its test, so this is the test name.
             let name = thread
                 .name()
                 .map_or_else(|| format!("{:?}", thread.id()), str::to_string);
@@ -365,7 +342,6 @@ pub mod lock_holder {
             self.holder.lock().unwrap_or_else(PoisonError::into_inner)
         }
 
-        /// Runs the blocking `lock` with this caller registered as a waiter, then records it as holder.
         #[track_caller]
         pub fn hold<G>(&'static self, lock: impl FnOnce() -> G) -> G {
             let at = Location::caller();
@@ -376,7 +352,6 @@ pub mod lock_holder {
             guard
         }
 
-        /// Called from the owning guard's `Drop` before its inner `MutexGuard` releases the mutex.
         pub fn release(&self) {
             *self.holder() = None;
         }
@@ -389,7 +364,6 @@ pub mod lock_holder {
                         loop {
                             std::thread::sleep(WATCH_INTERVAL);
                             let lines = stall_lines(Instant::now(), None);
-                            // Straight to fd 2: libtest captures `eprintln!` of a stuck test and never prints it.
                             let mut stderr = std::io::stderr().lock();
                             for line in lines {
                                 let _ = writeln!(stderr, "{line}");
@@ -416,7 +390,6 @@ pub mod lock_holder {
         waits().retain(|wait| wait.id != id);
     }
 
-    /// One line per waiter that a single holder has blocked for `STALL_REPORT_AFTER`, repeated every `REPEAT_EVERY`.
     fn stall_lines(now: Instant, only: Option<&'static LockSlot>) -> Vec<String> {
         let mut lines = Vec::new();
         for wait in waits().iter_mut() {

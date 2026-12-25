@@ -1,4 +1,3 @@
-//! A current clear can prepare its first input before publishing the new transcript binding.
 use super::{ledger, source, source::Source};
 #[cfg(unix)]
 use crate::services::tui_prompt_dedupe::{binding_context, binding_events};

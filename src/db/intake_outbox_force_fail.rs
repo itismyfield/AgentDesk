@@ -1,10 +1,7 @@
-//! Operator force-fail and retry-as-new transition for intake outbox rows.
-
 use super::intake_outbox::{INSERT_PENDING_SQL, IntakeOutboxRow};
 use super::intake_outbox_status::{IntakeOutboxStatus, OperatorRetryClass};
 use sqlx::PgPool;
 
-/// Reasons `force_fail_and_retry_as_new` may refuse to operate.
 #[derive(Debug, thiserror::Error)]
 pub enum ForceFailError {
     #[error("intake_outbox row id={0} does not exist")]
@@ -34,24 +31,6 @@ pub(crate) fn force_fail_provider_ready(provider: &str) -> bool {
     !provider.trim().is_empty()
 }
 
-/// Atomically force-terminates an eligible row and inserts its next attempt.
-///
-/// VALIDATES:
-/// - Locks the source row and rejects missing, disallowed-status, and
-///   empty-provider rows before either write.
-/// - Moves `accepted`/`spawned` to `failed_post_accept`, while preserving the
-///   status and existing error on already-terminal `failed_post_accept` and
-///   official `unknown` rows.
-/// - Terminalizes before inserting the child, preserving the one-open-route
-///   unique invariant; both writes are atomic and conflicts roll both back.
-/// - Copies payload and provider, allocates the family maximum plus one, and
-///   links the child to the source.
-///
-/// SQLx decodes the locked row into the strong status enum before any write.
-/// Unknown database spellings therefore return a column-decode error without
-/// an UPDATE or child INSERT. Direct SQL can still bypass typed writers, and
-/// there is no attempt ceiling or typestate proof for every transition.
-/// Pinned PG coverage remains in `intake_outbox::postgres_tests` to keep IDs.
 pub async fn force_fail_and_retry_as_new(
     pool: &PgPool,
     stuck_id: i64,

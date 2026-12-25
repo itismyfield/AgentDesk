@@ -1,5 +1,3 @@
-//! Only the executing node resolves its user's implicit socket; remote defaults stay logical.
-
 use std::path::PathBuf;
 
 use super::Config;

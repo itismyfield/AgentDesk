@@ -1,6 +1,3 @@
-//! The host pane runs the recorded relay, which owns the provider's pipes and lifetime.
-//! AgentDesk connects as a client. The relay and provider survive its exit, crash, or redeploy.
-
 #[path = "recorded_turn.rs"]
 mod recorded_turn;
 pub use recorded_turn::{
@@ -30,14 +27,10 @@ use crate::services::process::reaping::CommandReapExt;
 use crate::services::session_host::ServerWitness;
 use crate::services::tui_prompt_dedupe::binding_context::{CONTEXT_ENV, context_path};
 
-/// The spec handoff the pane command gives this binary; `run_from_args` serves it before parsing
-/// arguments, so the relay needs no CLI surface and no server initialization.
 pub const RELAY_ENV: &str = "AGENTDESK_AGY_ACP_RELAY_SPEC";
 const SPEC: &str = "spec.json";
 const RELAY: &str = "relay";
 
-/// What the relay process needs: the execution's header and the provider launch, already
-/// resolved, so the relay reads no AgentDesk configuration.
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Spec {
@@ -50,8 +43,6 @@ pub(crate) struct Spec {
     unset_env: Vec<String>,
 }
 
-/// One prepared relay execution. Its directory is fresh: a surviving execution's endpoint, log or
-/// spec is never reused.
 #[derive(Debug)]
 pub struct RelayLaunch {
     plan: RecordedStdio,
@@ -62,7 +53,6 @@ pub struct RelayLaunch {
     profile: Option<PathBuf>,
 }
 
-/// The parts of a host create a relay launch must match.
 pub struct CreateView<'a> {
     pub endpoint: &'a HerdrLaunchEndpoint,
     pub label: &'a str,
@@ -177,8 +167,6 @@ fn run_detached() -> io::Result<()> {
 }
 
 impl RelayLaunch {
-    /// Writes a private spec under `root/<nonce>/` using the destination's direct `agy acp` launch.
-    /// It keeps the auth overlay, unset keys, cwd, app-data-dir, auto-update and permission flags.
     pub fn prepare(
         root: &Path,
         plan: RecordedStdio,
@@ -360,7 +348,6 @@ impl RelayLaunch {
         &self.header
     }
 
-    /// The relay's directory: its log and endpoint.
     pub fn dir(&self) -> &Path {
         &self.dir
     }
@@ -373,13 +360,10 @@ impl RelayLaunch {
         &self.cwd
     }
 
-    /// One line for the pane; it starts the relay, never the provider itself.
     pub fn command(&self) -> &str {
         &self.command
     }
 
-    /// A create for this execution must match the planned server, endpoint, owner label, nonce,
-    /// working directory and command before it reaches the host.
     pub fn admit(&self, create: CreateView<'_>) -> Result<(), String> {
         if create.witness != &self.plan.witness {
             return Err("relay create witness differs from the plan".into());
@@ -396,8 +380,6 @@ impl RelayLaunch {
         Ok(())
     }
 
-    /// Attaches to this execution's endpoint with its own header. An endpoint that serves another
-    /// execution holds the attach. A ready socket is not a ready ACP session.
     pub async fn attach(&self, within: Duration) -> io::Result<Controller> {
         self.attach_for_turn(within, true).await
     }
@@ -438,8 +420,6 @@ fn resolved_env(provider: &Launch) -> Vec<(String, String)> {
     resolved.chain(provider.env.iter().cloned()).collect()
 }
 
-/// The relay process: reads its private spec, claims the fresh relay directory, starts the
-/// provider in its own process group and serves until the provider exits.
 pub async fn serve(spec_path: &Path, on_tool_result: super::ToolResultObserver) -> io::Result<()> {
     let base = spec_path
         .parent()
@@ -507,7 +487,6 @@ pub async fn serve(spec_path: &Path, on_tool_result: super::ToolResultObserver) 
     }
 }
 
-/// The relay process's entry when this binary was started with a spec handoff; `None` otherwise.
 pub fn run_from_env(on_tool_result: super::ToolResultObserver) -> Option<Result<(), String>> {
     let spec = PathBuf::from(std::env::var_os(RELAY_ENV)?);
     #[cfg(windows)]

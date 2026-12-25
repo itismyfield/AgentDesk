@@ -1,7 +1,3 @@
-//! `agentdesk herdr`: this node's Herdr-hosted executions: a read-only status, a retire that only
-//! reads the pane before its nonce compare-and-set, a terminate the local server performs, and a
-//! read-only probe of the execution user's own server.
-
 use clap::{Args, Subcommand};
 use serde_json::{Value, json};
 
@@ -146,7 +142,6 @@ pub(crate) fn run(args: HerdrArgs) -> Result<(), String> {
     }
 }
 
-/// One request to the local server; only its 200 with `result` `retired` is success.
 fn terminate(base: &str, body: &Value) -> Result<(), String> {
     let (status, reply) = super::client::post_json_local_at(base, "/api/herdr/terminate", body)
         .map_err(|error| format!("herdr terminate: no answer from {base}: {error:?}"))?;
@@ -227,7 +222,6 @@ mod node {
         serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
     }
 
-    /// The row's retirement and the hold's removal, reported apart.
     fn retired_text(channel: u64, retired: &Retired) -> String {
         let row = if retired.now {
             "retired"
@@ -257,8 +251,6 @@ mod node {
             .ok_or(RetireRefusal::NoLocalEndpoint)
     }
 
-    /// The pane of `record` read on its registered endpoint, off the async runtime; launch evidence
-    /// is not needed to read it. `None` without a recorded pane on a registered endpoint.
     async fn read_pane(record: &HostedExecution) -> Option<PaneReading> {
         let view = herdr_endpoints().view(record)?;
         let read = tokio::task::spawn_blocking(move || view.read_execution()).await;
@@ -280,8 +272,6 @@ mod node {
         }
     }
 
-    /// Retires `channel`'s execution only when its pane reads as gone, or as a lone shell that is
-    /// its recorded root or outlived both recorded processes; then only that execution's hold goes.
     pub(crate) async fn retire(pool: &PgPool, channel: u64) -> Result<Retired, RetireRefusal> {
         let node = local_node()?;
         let rows = listed(pool, &node, LIVE)
@@ -303,8 +293,6 @@ mod node {
         registry::retire(pool, row, Scope::Ended).await
     }
 
-    /// The channel's execution an earlier retire already wrote Retired, whose hold that retire
-    /// could not remove: only that hold is removed now.
     async fn release_left_hold(
         pool: &PgPool,
         node: &str,
@@ -350,8 +338,6 @@ mod node {
         }
     }
 
-    /// Every local row with its pane as read now and its hold record (outcome, cleanup, notice),
-    /// retired rows whose hold is left, and every other hold; no path or input text is shown.
     pub(crate) async fn status(pool: &PgPool) -> Result<Value, String> {
         let node = local_node().map_err(|error| format!("{error:?}"))?;
         let rows = listed(pool, &node, LIVE).await?;
@@ -382,7 +368,6 @@ mod node {
                 "nonce": record.execution_nonce,
                 "input_hold": hold,
             });
-            // A retired row is shown only for the hold its retire left; its pane is not read.
             if record.state == HostedState::Retired {
                 if !execution["input_hold"].is_null() {
                     shown.push(execution);

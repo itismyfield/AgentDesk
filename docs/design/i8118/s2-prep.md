@@ -172,7 +172,7 @@ S1a·S1b는 소비자만 바꿨다. **Herdr 부모 아래 스레드의 새 실�
 | E68 | watcher host | [T3 이전 watch host](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/watchers/lifecycle/watch_host.rs#L30-L77) | `watch_host_of` | Herdr marker/목록/행 | 행 기준 | B | — |
 | E69 | 부팅 복원 | [T3 이전 restore](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/watchers/lifecycle/restore.rs#L692) | `clean_dead_startup_session` | keyed teardown | 행 기준 | B | — |
 | E70 | reaper | `discord/tmux_reaper/host_guard.rs` (removed; former lines 75,92) | 가드 | keyed teardown | 행 기준 | B | — |
-| E71 | resume | `session_resume.rs:406-413` | rebind | `host_decision_for_key` → 행 | E11 | B | S1 `CmdTmuxOp` |
+| E71 | resume | `session_resume.rs:312-315` | rebind | `host_decision_for_key` → 행 | E11 | B | S1 `CmdTmuxOp` |
 | E72 | 재시작 재연결 | `discord/recovery_engine/herdr_reader.rs:184-215` | `reconnect_pass` | 로컬 Herdr 행 | 행 기준 | B + JUDGED seed 후보(Q10) | S1 `BootRestore` |
 | E73 | Pending 복구 | `discord/recovery_engine/herdr_reader.rs:325–380` | `resolve_unplaced_rows` | owner 채널의 자기 boot 조회 | 자기 매핑 없는 Pending은 건너뜀 | C 남김 근거: 부팅 때 아직 실행 판정이 없는 Pending의 부모 복구는 S2-B1. E34로 대체 불가 | S2 `Resolve`, `Rejudge` |
 | E74 | 서버 교체 | `discord/recovery_engine/herdr_server_replaced.rs:27–94,232–253`, `intake_gate/stale_turn.rs`의 `restarted_row_holds` | `local_endpoint` / `demand` / `ensure_server` / `recover` | runtime 포트로 E34를 읽고 로컬 노드 확인 | 부모 서버, 자식 canonical 행과 nonce | C 판정 사용: provider·token·자식 ID와 서버 증거를 함께 확인 | 모델 밖 |

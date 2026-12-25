@@ -1,6 +1,3 @@
-//! Loops meant to run for the whole process: a panic or return is logged instead of
-//! silently ending the loop, and health reads which loops are still running.
-
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
@@ -39,7 +36,6 @@ fn record(name: &str, state: LoopState) {
     loops.insert(name.clone(), ResidentLoop { name, state, since });
 }
 
-/// Spawns a process-lifetime loop; its end, by return or by panic, is logged and kept for health.
 pub fn spawn_resident<F>(name: impl Into<String>, future: F) -> tokio::task::JoinHandle<()>
 where
     F: Future<Output = ()> + Send + 'static,
@@ -68,7 +64,6 @@ pub(crate) fn snapshot() -> Vec<ResidentLoop> {
     loops.values().cloned().collect()
 }
 
-/// Health detail: how many loops run, and each loop that no longer does.
 pub fn health_json() -> serde_json::Value {
     let loops = snapshot();
     let running = loops
@@ -82,8 +77,6 @@ pub fn health_json() -> serde_json::Value {
     serde_json::json!({ "running": running, "stopped": stopped })
 }
 
-/// Logs every panic through tracing before the previous hook runs, so it reaches the
-/// configured log sink and not only stderr.
 pub(crate) fn install_panic_hook() {
     static INSTALLED: Once = Once::new();
     INSTALLED.call_once(|| {

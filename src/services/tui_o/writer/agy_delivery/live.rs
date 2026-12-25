@@ -21,13 +21,14 @@ use crate::services::agy_acp::relay::output::{
     Activity, RecordedPrompt, RecordedTerminal, RenderedActivity, StopReason, TurnOutput,
 };
 use crate::services::cluster::intake_router_hook::owner_record::output::Origin;
+use crate::services::provider::CancelToken;
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::store::agy_delivery::{
     Attempt, Card, CardImage, CardWrite, Journal, Receipt, Seal, Stage, State, Terminal,
     TranscriptSource, TurnKey, TurnLease,
 };
-use crate::services::tui_o::store::damage;
 use crate::services::tui_o::store::tool_card_switch::{self, ToolCardSwitch as Display};
+use crate::services::tui_o::store::{StoreError, damage};
 use crate::services::turn_summary_line::{
     Footer, Outcome, failure_notice, quota::Quota, recovery, render,
 };
@@ -281,7 +282,7 @@ impl<'a> LiveReplay<'a> {
         (execution, inputs, transcript): (Uuid, &[String], Option<&TranscriptSource>),
         origin: Option<&'a Origin>,
     ) -> Result<Self, Error> {
-        Self::start((gate, epoch), (lease, execution), origin, || {
+        Self::start((gate, epoch), (lease, execution), (origin, None), || {
             Journal::live_recorded(root, lease, (execution, inputs, transcript), origin, true)
         })
     }
@@ -294,7 +295,7 @@ impl<'a> LiveReplay<'a> {
         execution: Uuid,
         origin: Option<&'a Origin>,
     ) -> Result<Self, Error> {
-        Self::start((gate, epoch), (lease, execution), origin, || {
+        Self::start((gate, epoch), (lease, execution), (origin, None), || {
             Journal::live_recorded(root, lease, (execution, &[], None), origin, false)
         })
     }
@@ -302,11 +303,17 @@ impl<'a> LiveReplay<'a> {
     pub(super) fn start(
         (gate, epoch): (&'a OwnershipGate, u64),
         (lease, execution): (TurnLease, Uuid),
-        origin: Option<&'a Origin>,
-        open: impl FnOnce() -> Result<Journal<'a>, crate::services::tui_o::store::StoreError>,
+        (origin, cancel): (Option<&'a Origin>, Option<&CancelToken>),
+        open: impl FnOnce() -> Result<Journal<'a>, StoreError>,
     ) -> Result<Self, Error> {
+        let admit = || match cancel {
+            Some(token) => token
+                .with_live_admission(open)
+                .ok_or_else(|| StoreError::Rejected("agy reservation cancelled".into()))?,
+            None => open(),
+        };
         let journal = gate
-            .admit(|now| (now == epoch).then(open))
+            .admit(|now| (now == epoch).then(admit))
             .flatten()
             .ok_or(Error::Authority)??;
         Ok(Self {

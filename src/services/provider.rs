@@ -45,27 +45,15 @@ pub fn is_readonly_tool_policy(allowed_tools: Option<&[String]>) -> bool {
     })
 }
 
-/// Coarse-grained classification of who triggered a cancellation.
-///
-/// Downstream branches need to distinguish "user explicitly told us to stop"
-/// from "the watchdog/timeout expired". The free-form `cancel_source` label
-/// remains for tracing, but consumers should branch on this enum to avoid
-/// brittle string matching.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CancelSource {
-    /// User explicitly asked to stop.
     ExplicitStop,
-    /// Surrounding session is being torn down (restart, shutdown, etc.).
     SessionTeardown,
-    /// Long-running watchdog deadline elapsed.
     WatchdogTimeout,
-    /// Cancel came in via a path that did not classify itself.
     Other,
 }
 
 impl CancelSource {
-    /// Canonical string label used by tracing fields and downstream
-    /// systems (e.g. dispatch row `cancel_reason`).
     pub fn as_label(self) -> &'static str {
         match self {
             CancelSource::ExplicitStop => "explicit_stop",
@@ -76,7 +64,6 @@ impl CancelSource {
     }
 
     pub fn classify(label: &str) -> Self {
-        // Order matters: more specific substrings first.
         let lower = label.to_ascii_lowercase();
         if lower.contains("watchdog") {
             return CancelSource::WatchdogTimeout;
@@ -91,7 +78,6 @@ impl CancelSource {
     }
 }
 
-/// Cooperative cancellation token shared by provider runtimes and Discord orchestration.
 pub struct CancelToken {
     pub input_created_at: std::time::Instant,
     pub cancelled: AtomicBool,
@@ -101,36 +87,21 @@ pub struct CancelToken {
     child_exited: tokio::sync::watch::Sender<u64>,
     cancel_source: Mutex<Option<String>>,
     cancel_source_kind: Mutex<Option<CancelSource>>,
-    /// Serializes cancellation attribution and completion publication.
     cancellation_publication: Mutex<()>,
-    /// SSH cancel flag — set to true to signal remote execution to close the channel
     #[allow(dead_code)]
     pub ssh_cancel: Mutex<Option<std::sync::Arc<AtomicBool>>>,
-    /// Tmux binding for cleanup on cancel.
     pub tmux_binding: Mutex<Option<cancel_token_cleanup::authority::TmuxBinding>>,
-    /// Normal turn-completion cleanup marker. The Discord bridge may flip
-    /// `cancelled` after a terminal frame only to release lingering token
-    /// observers; provider cancel watchdogs must not treat that as a live
-    /// mid-stream cancel that should kill the child process.
     completion_cleanup: AtomicBool,
-    /// Claude turn-interrupt fence. Each `CancelToken` is a turn generation.
-    /// `0 -> 1` reserves one delivery attempt; a skipped or failed attempt
-    /// rolls it back to 0, while a successful provider write commits `1 -> 2`.
     claude_interrupt_claim: AtomicU8,
-    /// Monotonic Claude turn identity used for diagnostics and fence observability.
     claude_interrupt_generation: u64,
     turn_nonce: Option<String>,
-    /// Herdr-only input observation and user-stop intent; absent on all existing paths.
     herdr_interrupt:
         Mutex<Option<std::sync::Arc<cancel_token_claude_interrupt::HerdrInterruptState>>>,
     pub native_stop: native_stop::State,
     #[cfg(any(test, feature = "test-support"))]
-    /// Independent destructive claims prevent a PID-only cleanup from suppressing tmux cleanup.
     pub pid_kill_claim: AtomicU8,
     #[cfg(not(any(test, feature = "test-support")))]
-    /// Independent destructive claims prevent a PID-only cleanup from suppressing tmux cleanup.
     pub(crate) pid_kill_claim: AtomicU8,
-    /// Set when a destructive cleanup is admitted: the turn's process must end, not only stop.
     termination_requested: AtomicBool,
 }
 
@@ -146,8 +117,6 @@ impl CancelToken {
         Self::with_turn_nonce(Some(uuid::Uuid::new_v4().to_string()))
     }
 
-    /// Restore a durable turn episode. `None` preserves the legacy row's
-    /// identity instead of silently upgrading it to an unrelated episode.
     pub fn from_persisted_turn_nonce(turn_nonce: Option<String>) -> Self {
         Self::with_turn_nonce(turn_nonce.filter(|nonce| !nonce.is_empty()))
     }
@@ -281,7 +250,6 @@ impl CancelToken {
         *self.child_pid.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
-    /// Compatibility adapter for legacy callers; cleanup authority lives in request_cleanup.
     pub fn cancel_with_tmux_cleanup(&self) {
         let _ = self.request_cleanup(cancel_token_cleanup::executor::CleanupRequest {
             cancel_source: "tmux_cleanup".to_string(),
@@ -294,8 +262,6 @@ impl CancelToken {
     fn set_cancel_source_if_absent_locked(&self, source: impl Into<String>) {
         let label = source.into();
         let classified = CancelSource::classify(&label);
-        // All source writers take kind before label. Cleanup is provisional and
-        // may never replace an already recorded cancellation cause.
         let mut kind = self
             .cancel_source_kind
             .lock()
@@ -312,9 +278,6 @@ impl CancelToken {
     fn set_cancel_source_locked(&self, source: impl Into<String>) {
         let label = source.into();
         let classified = CancelSource::classify(&label);
-        // Keep kind and label transactional. Specific kinds retain #3908's
-        // first-wins behavior, except that cleanup's Other classification is
-        // deliberately provisional and upgrades to a later specific source.
         let mut kind = self
             .cancel_source_kind
             .lock()
@@ -328,9 +291,6 @@ impl CancelToken {
         *current_label = Some(label);
     }
 
-    /// Explicitly set the structured cancel source. Also updates the
-    /// free-form label (used for tracing / dispatch reason) to the canonical
-    /// string for the variant when no label was previously recorded.
     pub fn set_cancel_source_kind(&self, kind: CancelSource) {
         let _publication = self
             .cancellation_publication
@@ -339,7 +299,6 @@ impl CancelToken {
         self.set_cancel_source_kind_transactional(kind, |_| {});
     }
 
-    /// Admission and cancellation publish under the same lock, before either can affect a source.
     pub(crate) fn with_live_admission<R>(&self, admit: impl FnOnce() -> R) -> Option<R> {
         let publication = self
             .cancellation_publication
@@ -373,8 +332,6 @@ impl CancelToken {
         kind: CancelSource,
         after_kind_write: impl FnOnce(&Self),
     ) {
-        // Hold both locks across the pair update so cleanup cannot leave a
-        // canonical kind paired with a cleanup-only label.
         let mut current_kind = self
             .cancel_source_kind
             .lock()
@@ -423,23 +380,16 @@ pub fn register_child_pid(token: Option<&CancelToken>, child_pid: u32) {
     }
 }
 
-/// Result from reading a provider session output stream until completion or session death.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReadOutputResult {
-    /// Normal completion (terminal result observed)
     Completed { offset: u64 },
-    /// Session died without producing a terminal result
     SessionDied { offset: u64 },
-    /// User cancelled the operation
     Cancelled { offset: u64 },
 }
 
-/// Result from sending a follow-up message to an existing provider session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FollowupResult {
-    /// Message delivered and output successfully read to completion.
     Delivered,
-    /// Session needs to be killed and recreated.
     RecreateSession { error: String },
 }
 
@@ -508,25 +458,12 @@ impl ReadyForInputIdleTracker {
     }
 }
 
-/// Read Codex model context_window from the local CLI cache file.
-/// Returns None only when the cache is missing/unreadable; resolution within a
-/// present-but-non-matching cache is handled by `codex_context_window_from_cache`.
 fn codex_model_context_window(model: &str) -> Option<u64> {
     let cache_path = dirs::home_dir()?.join(".codex/models_cache.json");
     let data = std::fs::read_to_string(cache_path).ok()?;
     codex_context_window_from_cache(&data, model)
 }
 
-/// #3263: Resolve a Codex context window from the raw `models_cache.json` body.
-///
-/// 1. Exact slug match → that entry's `context_window`.
-/// 2. Cache present with models but no slug match (slug drift) → the MAX
-///    `context_window` across cached entries. The cache is authoritative and
-///    far fresher than the hardcoded last-resort, so we prefer it.
-/// 3. Cache empty / unparseable / no usable `context_window` → None, letting the
-///    caller fall back to `CODEX_FALLBACK_CONTEXT_WINDOW`.
-///
-/// Defensive: malformed JSON or unexpected shapes yield None, never a panic.
 fn codex_context_window_from_cache(data: &str, model: &str) -> Option<u64> {
     let json: serde_json::Value = serde_json::from_str(data).ok()?;
     let models = json.get("models")?.as_array()?;
@@ -536,10 +473,6 @@ fn codex_context_window_from_cache(data: &str, model: &str) -> Option<u64> {
         let Some(window) = entry.get("context_window").and_then(|v| v.as_u64()) else {
             continue;
         };
-        // Only attempt an exact slug match when a real slug was supplied. An
-        // empty `model` (the `None` provider-default path) must NEVER exact-match
-        // — not even a blank-slug (`"slug": ""`) cache entry — and must always
-        // resolve via max-of-cache (cache present) or None (cache absent).
         if !model.is_empty() && entry.get("slug").and_then(|s| s.as_str()) == Some(model) {
             return Some(window);
         }
@@ -560,15 +493,12 @@ mod codex_context_window_tests {
         ]
     }"#;
 
-    // ---- Pure helper: present cache × {exact slug, unknown slug, None-as-""} ----
-
     #[test]
     fn exact_slug_match_returns_that_window() {
         assert_eq!(
             codex_context_window_from_cache(CACHE, "gpt-5.5-codex"),
             Some(272_000)
         );
-        // A non-max exact match still wins over max-of-cache.
         assert_eq!(
             codex_context_window_from_cache(CACHE, "gpt-5.1-codex"),
             Some(200_000)
@@ -577,8 +507,6 @@ mod codex_context_window_tests {
 
     #[test]
     fn cache_present_with_unknown_slug_returns_max_of_cache() {
-        // #3263: slug drift — cache exists, requested slug absent → use the MAX
-        // cached context_window, not the stale hardcoded last-resort.
         assert_eq!(
             codex_context_window_from_cache(CACHE, "gpt-6-codex-future"),
             Some(272_000)
@@ -587,44 +515,33 @@ mod codex_context_window_tests {
 
     #[test]
     fn cache_present_with_empty_slug_returns_max_of_cache() {
-        // #3263 Issue-1: the `None` (provider-default) path maps to "" and must
-        // never exact-match, so the helper yields the cache's max-of-cache.
         assert_eq!(codex_context_window_from_cache(CACHE, ""), Some(272_000));
     }
 
     #[test]
     fn blank_slug_entry_never_exact_matches_empty_model() {
-        // #3263 Fix-1: a cache containing a blank-slug (`"slug": ""`) entry must
-        // NOT let an empty `model` (`None` path) exact-match the blank entry's
-        // (smaller) window. The `!model.is_empty()` guard forces max-of-cache.
         const CACHE_WITH_BLANK_SLUG: &str = r#"{
             "models": [
                 { "slug": "", "context_window": 8000 },
                 { "slug": "gpt-5.5-codex", "context_window": 272000 }
             ]
         }"#;
-        // Empty model → MAX of cache (272000), NOT the blank-slug 8000.
         assert_eq!(
             codex_context_window_from_cache(CACHE_WITH_BLANK_SLUG, ""),
             Some(272_000)
         );
-        // Unknown slug → also MAX of cache, never the blank-slug small value.
         assert_eq!(
             codex_context_window_from_cache(CACHE_WITH_BLANK_SLUG, "gpt-x"),
             Some(272_000)
         );
-        // A real slug still exact-matches its own (non-max) window.
         assert_eq!(
             codex_context_window_from_cache(CACHE_WITH_BLANK_SLUG, "gpt-5.5-codex"),
             Some(272_000)
         );
     }
 
-    // ---- Pure helper: absent / empty / unparseable cache → None (constant) ----
-
     #[test]
     fn empty_or_unparseable_cache_returns_none() {
-        // Absent-equivalent shapes for every lookup form (slug AND None-as-"").
         assert_eq!(
             codex_context_window_from_cache(r#"{"models": []}"#, "anything"),
             None
@@ -639,38 +556,23 @@ mod codex_context_window_tests {
         assert_eq!(codex_context_window_from_cache("{}", ""), None);
     }
 
-    // ---- Resolve-level: constant is the last resort only when cache unusable ---
-
     #[test]
     fn resolve_falls_back_to_documented_constant_when_cache_unusable() {
-        // #3263 Issue-2: cache-absent must resolve to the documented last-resort
-        // for BOTH the no-model (`None`) path and a `Some(model)` path. We drive
-        // the *resolve-level* composition (`resolve_context_window_with`) with the
-        // None the cache reader yields on a missing/unparseable file, proving the
-        // constant is reached at the resolve level — not only via the pure helper.
-
-        // Sanity: the cache reader yields None for absent-equivalent inputs
-        // across both lookup forms (empty slug AND a real slug).
         assert_eq!(codex_context_window_from_cache("not json", ""), None);
         assert_eq!(
             codex_context_window_from_cache("not json", "gpt-5.5-codex"),
             None
         );
 
-        // Resolve-level: cache-absent (None) → the documented constant, for both
-        // the `None` (empty-slug) and `Some(model)` paths.
         assert_eq!(
             runtime::resolve_context_window_with(&ProviderKind::Codex, None),
             CODEX_FALLBACK_CONTEXT_WINDOW
         );
 
-        // And the constant the resolve-level fallback yields IS the provider
-        // default, so a present cache window would supersede it when non-None.
         assert_eq!(
             ProviderKind::Codex.default_context_window(),
             CODEX_FALLBACK_CONTEXT_WINDOW
         );
-        // A present cache window supersedes the constant at the resolve level.
         assert_eq!(
             runtime::resolve_context_window_with(&ProviderKind::Codex, Some(123_456)),
             123_456
@@ -679,16 +581,10 @@ mod codex_context_window_tests {
 
     #[test]
     fn resolve_is_cache_first_for_none_and_some_consistently() {
-        // #3263 Issue-1/Issue-2: whatever the real `~/.codex` cache yields for an
-        // empty slug (max-of-cache when present, else the constant), the `None`
-        // and "absent-model" `Some("")` resolve paths must agree — proving the
-        // None path is cache-first, not a hardcoded shortcut to the constant.
         let none_resolved = ProviderKind::Codex.resolve_context_window(None);
         let empty_resolved = ProviderKind::Codex.resolve_context_window(Some(""));
         assert_eq!(none_resolved, empty_resolved);
 
-        // Whichever branch wins, the resolved window is a usable positive size
-        // (cache max-of-cache when present, else the constant) — never zero.
         assert!(none_resolved > 0);
     }
 }
@@ -718,8 +614,6 @@ mod cancel_token_tests {
         assert!(cancel_requested(Some(&token)));
     }
 
-    /// Free-form cancel labels classify into [`CancelSource`] so downstream
-    /// branches can distinguish timeout-vs-user-cancel without string parsing.
     #[test]
     fn cancel_source_classifies_known_labels() {
         assert_eq!(
@@ -751,7 +645,6 @@ mod cancel_token_tests {
             "publish_cancel should auto-classify into the enum"
         );
 
-        // Explicit kind setter overrides classification when called first.
         let token = CancelToken::new();
         token.set_cancel_source_kind(CancelSource::SessionTeardown);
         token.publish_cancel("explicit_stop");

@@ -3,7 +3,6 @@ use std::num::NonZeroU64;
 use super::Config;
 use crate::services::provider_hosting::RuntimeMode;
 
-/// Inspect every raw runtime, including shadowed providers and channels without usable IDs.
 pub(super) fn validate(config: &Config) -> anyhow::Result<()> {
     let providers = config.providers.values().filter_map(|p| p.runtime.clone());
     let channels = config
@@ -38,8 +37,6 @@ pub(super) fn validate(config: &Config) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Fixtures KE·ROOT tests reuse once KRX is its own crate (KRX-TS): the removed-runtime message, the hosting
-/// reset guard and the config builders. The unit tests below keep their own cases.
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support {
     use crate::config::{AgentChannelConfig, AgentDef, Config, ProviderConfig};
@@ -81,7 +78,6 @@ pub mod test_support {
 
     pub fn write_config(path: &std::path::Path, config: &Config) {
         let mut yaml = serde_yaml::to_value(config).unwrap();
-        // The config serializer omits targetless channel maps; validate their raw input too.
         for (index, agent) in config.agents.iter().enumerate() {
             let channels: std::collections::BTreeMap<_, _> = agent.channels.iter().collect();
             yaml["agents"][index]["channels"] = serde_yaml::to_value(channels).unwrap();

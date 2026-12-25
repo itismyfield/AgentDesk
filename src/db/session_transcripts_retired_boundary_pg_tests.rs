@@ -88,7 +88,6 @@ async fn clear_prompt_context_survives_upgrade_and_expires_at_the_next_legacy_cl
         ..entry("before-clear")
     };
     assert!(persist_turn_db(Some(&pool), cleared_turn).await?);
-    // The first version of the context writer stored the JSON without a generation tag.
     let mut tx = begin_channel_clear_boundary_tx(&pool).await?;
     lock_channel_transcript_clear_fence(&mut tx, CHANNEL).await?;
     sqlx::query(
@@ -107,7 +106,6 @@ async fn clear_prompt_context_survives_upgrade_and_expires_at_the_next_legacy_cl
         kind: RecentContextBoundaryKind::ContextSevered,
         previous_session: None,
     };
-    // The new process can pick up the pending reference even on a second boundary.
     for repeat in [false, true] {
         if repeat {
             record_recent_context_boundary(Some(&pool), CHANNEL, &fresh).await?;
@@ -129,7 +127,6 @@ async fn clear_prompt_context_survives_upgrade_and_expires_at_the_next_legacy_cl
     assert_eq!(pairs.len(), 1);
     assert_eq!(pairs[0].user_message, "fresh input");
 
-    // The pre-migration writer advances the fence while leaving the previous JSON in place.
     advance_legacy_boundary(begin_channel_clear_boundary_tx(&pool).await?, CHANNEL).await?;
     let (pairs, boundary) = fetch_recent_channel_prompt_context(&pool, CHANNEL, 3).await?;
     assert!(pairs.is_empty() && boundary.is_none());

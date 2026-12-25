@@ -31,8 +31,6 @@ use crate::services::observability::session_inventory::{
 use crate::services::provider::ProviderKind;
 use crate::utils::api::bad_request;
 
-// ── Query types ──────────────────────────────────────────────
-
 #[derive(Debug, Deserialize)]
 pub struct TimelineQuery {
     pub limit: Option<i64>,
@@ -47,22 +45,15 @@ pub struct StartAgentTurnBody {
     pub metadata: Option<serde_json::Value>,
     #[serde(default)]
     pub source: Option<String>,
-    /// Optional provider override: "claude" or "codex".
     #[serde(default)]
     pub provider: Option<String>,
-    /// Optional explicit channel override (Discord channel id or alias).
-    /// Takes precedence over `provider` when both are set.
     #[serde(default)]
     pub channel_id: Option<String>,
     pub dm_user_id: Option<Value>,
-    /// Accepted-input id the execution's receipt names; any source may send one.
     #[serde(default)]
     pub origin_id: Option<String>,
 }
 
-/// #3556 — turn-trigger handoff. Unlike `AgentMessageBody` (announce post),
-/// this reserves a headless turn on the target's cc/cdx mailbox and never posts
-/// an announce message, so the receiving agent is authoritatively woken.
 #[derive(Debug, Deserialize)]
 pub struct AgentHandoffBody {
     pub from_agent_id: String,
@@ -71,18 +62,14 @@ pub struct AgentHandoffBody {
     pub channel_kind: Option<String>,
     #[serde(default)]
     pub prefix: Option<bool>,
-    /// Reply-expectation contract appended to the handoff body. `Some(true)` →
-    /// 회신 필수, `Some(false)` → 회신 불필요, omitted → no contract (default).
     #[serde(default)]
     pub expect_reply: Option<bool>,
     #[serde(default)]
     pub source: Option<String>,
     #[serde(default)]
     pub metadata: Option<serde_json::Value>,
-    /// Accepted-input id the execution's receipt names, as on turn/start.
     #[serde(default)]
     pub origin_id: Option<String>,
-    /// A delegation reports back to the requester and mints an origin when none is supplied.
     #[serde(default)]
     pub delegation: Option<bool>,
     #[serde(default)]
@@ -131,9 +118,6 @@ pub(super) fn channel_override_is_allowed(
         .any(|channel| channel_identifier_matches(&channel, override_channel))
 }
 
-// ── Handlers ─────────────────────────────────────────────────
-
-/// GET /api/agents/diag/:identifier
 pub async fn agent_diag(
     State(state): State<AppState>,
     Path(identifier): Path<String>,
@@ -172,13 +156,6 @@ pub async fn agent_diag(
         .min()
         .map(|value| value.to_rfc3339());
 
-    // codex P2 — scope the watcher-state snapshot to *this* session's
-    // provider. The unscoped helper returns the FIRST registered provider
-    // that knows the channel, so when multiple providers share a Discord
-    // channel the diag would surface another runtime's state for the same
-    // channel (silently misleading). When the session row has no provider
-    // recorded, fall back to the unscoped lookup so we still report
-    // something useful instead of forcing a hard `null`.
     let session_provider_kind = session.provider.as_deref().and_then(ProviderKind::from_str);
     let watcher_snapshot = match (
         state.health_registry.as_ref(),
@@ -228,15 +205,12 @@ pub async fn agent_diag(
             "recorded_active_children": session.active_children,
             "oldest_child_spawned_at": oldest_child_spawned_at,
             "children": child_inventory,
-            // #1671 — observability fields lifted from the watcher-state
-            // endpoint. `null` when the registry/channel is unavailable.
             "relay_stall_state": relay_stall_state,
             "pending_queue_depth": pending_queue_depth,
         })),
     ))
 }
 
-/// GET /api/agents/:id/skills
 pub async fn agent_skills(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -266,7 +240,6 @@ pub async fn agent_skills(
         .map_err(|e| AppError::database(format!("query: {e}")))
 }
 
-/// GET /api/agents/:id/dispatched-sessions
 pub async fn agent_dispatched_sessions(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -294,7 +267,6 @@ pub(crate) struct AgentTurnResponse {
     turn_presence: Value,
 }
 
-/// GET /api/agents/:id/turn
 pub async fn agent_turn(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -315,7 +287,6 @@ pub async fn agent_turn(
     }
 }
 
-/// POST /api/agents/:id/turn/start
 pub async fn start_agent_turn(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -355,7 +326,6 @@ pub async fn start_agent_turn(
             return response;
         }
     };
-    // Checked on the metadata the turn stores, so a top-level origin is refused like a nested one.
     let declared = (body.source.as_deref(), metadata.as_ref());
     if let Some(refused) =
         super::agents_turn_deliver::refuse_decision_source(declared.0, declared.1)
@@ -382,12 +352,6 @@ pub async fn start_agent_turn(
         );
     }
 
-    // Security: this endpoint runs the turn as the path agent `:id`. Client
-    // metadata must not be able to rebind the turn to another agent's identity
-    // via the routine `agent_id` field (which `routine_metadata_role_binding`
-    // would otherwise honor with precedence), so reject a mismatch. The
-    // in-process routine executor does not go through this HTTP handler and
-    // sets its own server-trusted metadata.
     if let Some(metadata_agent_id) = metadata
         .as_ref()
         .and_then(|value| value.get("agent_id"))
@@ -620,7 +584,6 @@ mod stop;
 pub(crate) use stop::AgentTurnStopResponse;
 pub use stop::stop_agent_turn;
 
-/// GET /api/agents/:id/timeline?limit=30
 pub async fn agent_timeline(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -715,15 +678,6 @@ pub async fn agent_message(
     }
 }
 
-/// POST /api/agents/{id}/handoff
-/// #3556 — agent-to-agent turn-trigger handoff. Resolves the target's cc/cdx
-/// mailbox and reserves a headless turn directly on it. Unlike
-/// `/api/agents/{id}/message`, no announce message is posted: the turn is the
-/// authoritative effect, so success/failure carry turn semantics (200 started,
-/// 409 mailbox busy, 404 not found, 422 channel_kind unset, 503 unavailable).
-/// This is the "execution intent" counterpart to the announce-only "notify"
-/// path, and it cannot trip the #3576 announce-trigger double-run because it
-/// never lands a message on the cc channel.
 pub async fn agent_handoff(
     State(state): State<super::AppState>,
     axum::extract::Path(to_agent_id): axum::extract::Path<String>,
@@ -936,7 +890,6 @@ pub async fn agent_handoff(
         tracing::warn!(%error, "refused delegation keeps its record");
     }
     if let Some(route) = route {
-        // An unavailable start may have reached the owner before its response was lost.
         let settled = if never_started {
             route.rollback().await
         } else {

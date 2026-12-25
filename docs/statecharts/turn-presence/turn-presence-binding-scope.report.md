@@ -19,7 +19,7 @@ Paths are relative to `src/`.
 
 | Transition or predicate | Code location |
 |---|---|
-| `Runs` | `config/retired_providers.rs:16` `binding_runs` judges the binding's own `provider`, else its slot key, against the provider catalog. `:25` `channel_binding_stopped` holds when every binding of a channel is stopped. |
+| `Runs` | `config/retired_providers.rs:13` `binding_runs` judges the binding's own `provider`, else its slot key, against the provider catalog. `:21` `channel_binding_stopped` holds when every binding of a channel is stopped. |
 | `Runs` consumers | Boot warning `config/retired_providers.rs:46` from `bootstrap.rs:104`. Registered bindings `services/channel_roles.rs:43`. Presence binding fallback `services/discord/turn_presence/activity/unbound/live.rs:123`. DM default agent `services/discord/agentdesk_config.rs:230`. |
 | `Confirm` | `src/services/discord/runtime_bootstrap.rs` calls `confirm_at_boot` at startup. `src/services/discord/runtime_bootstrap/o_writer_host.rs` calls `confirm_turn_channels` at pane adoption. Both pass the confirmed channels to `turn_presence::supervisor::register`. |
 | `Supervised` | `services/discord/turn_presence/supervisor.rs:117` combines turn mode with `channel_binding_stopped` over the live config. `:109` `registered` feeds the worker spawn loop at `:357` and each tick at `:466`. `:406` `still_supervised` ends the observe (`:413`) and typing (`:424`) loops of a worker whose channel left the set. |

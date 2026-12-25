@@ -73,7 +73,6 @@ async fn herdr_health(config: &crate::config::Config, pool: &sqlx::PgPool) -> se
     body["herdr"].clone()
 }
 
-// Copied migrations keep their installation timestamps. A fresh run leaves a new ledger.
 async fn migration_run(pool: &sqlx::PgPool) -> String {
     sqlx::query_scalar(
         "SELECT md5(string_agg(version::text || ':' || extract(epoch FROM installed_on)::text,
@@ -85,7 +84,6 @@ async fn migration_run(pool: &sqlx::PgPool) -> String {
     .expect("read applied migration ledger")
 }
 
-// Exercise the server-owned boot boundaries in isolated children; neither installs global state in the parent.
 #[test]
 fn boot_entries_select_approved_hosts_pg() {
     const MCP_URL: &str = "http://127.0.0.1:0/mcp";
@@ -189,7 +187,6 @@ fn boot_entries_select_approved_hosts_pg() {
         .unwrap();
         let mut old_config = config(&root, "old.sock");
         if matches!(scenario, "first" | "unchanged" | "unchanged-not-durable") {
-            // The installed snapshot must keep the source shape used by existing equality consumers.
             let herdr = &mut old_config.session_hosts.herdr;
             herdr
                 .endpoints
@@ -498,7 +495,6 @@ fn boot_entries_select_approved_hosts_pg() {
     });
 }
 
-// SQL must include records that have no location, run on another node, or cannot be decoded.
 #[tokio::test]
 async fn migration_row_query_preserves_all_channel_records_pg() {
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;

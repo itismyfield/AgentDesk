@@ -1,4 +1,3 @@
-//! #5172 R1: the generated launch artifact is the oracle; no Claude/tmux starts.
 use super::*;
 
 const SETTING: &str = "context_compact_window_claude";
@@ -66,8 +65,6 @@ pub(super) fn assert_window(script: &str, expected: u64) {
     assert!(script.find(export.as_str()).unwrap() < script.find("exec ").unwrap());
 }
 
-/// #5935: an unset provider setting must still scrub the inherited window
-/// exactly once, but must not export an absolute one.
 pub(super) fn assert_no_window(script: &str) {
     let unset = format!("unset {WINDOW_ENV}\n");
     let export_prefix = format!("export {WINDOW_ENV}=");

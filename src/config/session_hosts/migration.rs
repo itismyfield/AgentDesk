@@ -1,5 +1,3 @@
-//! Chooses registry state before installation; migration failures never become boot errors.
-
 use std::collections::BTreeSet;
 
 use serde::Serialize;
@@ -201,7 +199,6 @@ fn blocks(row: &MigrationRow, old: &BootSessionHosts, new: &BootSessionHosts) ->
             let Some(location) = &record.location else {
                 return true;
             };
-            // A remote user_default socket stays logical, so the row's remote path cannot match it.
             let locator_matches = |boot: &BootSessionHosts, ep: &ChannelEndpoint| {
                 let logical = ep.socket_path.as_os_str().is_empty()
                     && boot
@@ -214,8 +211,6 @@ fn blocks(row: &MigrationRow, old: &BootSessionHosts, new: &BootSessionHosts) ->
                     && location.named_session == ep.herdr_session
             };
             let Some(endpoint) = new.channels.get(&row.channel) else {
-                // Only the mapping of a Bound local Claude execution may go: its first turn ends
-                // that execution and resumes its session on tmux, on the endpoint kept as it was.
                 let kept = old.channels.get(&row.channel).is_some_and(|approved| {
                     let was = old.config.herdr.endpoints.get(&approved.key);
                     let now = new.config.herdr.endpoints.get(&approved.key);
@@ -229,7 +224,6 @@ fn blocks(row: &MigrationRow, old: &BootSessionHosts, new: &BootSessionHosts) ->
             if old.local_node != new.local_node || !locator_matches(new, endpoint) {
                 return true;
             }
-            // A mirror can first approve a mapping for an execution already bound elsewhere.
             let remote = new
                 .local_node()
                 .is_some_and(|node| node != location.execution_node);

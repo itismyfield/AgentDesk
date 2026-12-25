@@ -34,7 +34,6 @@ fn app_with_peer_filter(dashboard_enabled: bool, root: &Path, mode: PeerFilterMo
 }
 
 fn request(method: Method, path: &str, peer: &str) -> Request<Body> {
-    // A fresh address-bar navigation has neither Origin nor Referer.
     let mut request = Request::builder()
         .method(method)
         .uri(path)
@@ -260,7 +259,6 @@ async fn full_profile_static_assets_preserve_cache_contract() {
     assert!(!response.headers().contains_key(header::CACHE_CONTROL));
 }
 
-// Protected in every profile, so a peer that passes the filter gets the auth 401.
 const PEER_PROBE_PATH: &str = "/api/sessions/example/force-kill";
 
 async fn peer_probe(app: &Router, peer: &str) -> (StatusCode, String) {
@@ -361,7 +359,6 @@ const PUBLIC_PEERS: [&str; 13] = [
     "[2606:4700::1111]",
     "[fec0::1]",
     "[::ffff:8.8.8.8]",
-    // IPv4-compatible, not mapped: stays IPv6, so it must not pass as loopback or Tailscale.
     "[::127.0.0.1]",
     "[::100.71.1.1]",
 ];
@@ -369,7 +366,6 @@ const PUBLIC_PEERS: [&str; 13] = [
 #[tokio::test]
 async fn tailnet_only_rejects_private_lan_and_public_peers() {
     let root = tempfile::tempdir().unwrap();
-    // The default is what an install gets without configuring the filter.
     let app = app_with_peer_filter(false, root.path(), PeerFilterMode::default());
     let (buffer, _guard) = capture_warnings();
     for peer in TRUSTED_PEERS {
@@ -386,7 +382,6 @@ async fn tailnet_only_rejects_private_lan_and_public_peers() {
     let warnings = peer_filter_warnings(&buffer);
     assert_eq!(warnings.len(), refused.len(), "{warnings:#?}");
     for (line, peer) in warnings.iter().zip(&refused) {
-        // Compare in display form: `::127.0.0.1` is logged as `::7f00:1`.
         let ip: std::net::IpAddr = peer.trim_matches(['[', ']']).parse().unwrap();
         assert!(line.contains(&format!("peer_ip={ip} ")), "{line}");
         assert!(line.contains("peer_class=outside"), "{line}");

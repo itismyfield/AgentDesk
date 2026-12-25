@@ -1,11 +1,8 @@
-//! Which failed sends of a queued hook request are sent again as the same request file.
-
 use std::fmt;
 use std::time::Duration;
 
 use crate::services::claude_tui::hook_server::HookEventKind;
 
-/// Pause before a failed transport is retried, so a receiver that is down is not spun on.
 const TRANSPORT_RETRY_BACKOFF: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Clone, PartialEq, Eq)]

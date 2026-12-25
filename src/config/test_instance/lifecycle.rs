@@ -80,13 +80,11 @@ fn admit(instance: &super::TestInstance) -> Result<HeldLease, String> {
     if flags < 0 {
         return Err(rejected());
     }
-    // Startup takes ownership once and closes it on rejection; it never unlocks the shared OFD.
     let inherited = unsafe { std::fs::File::from_raw_fd(witness.fd) };
     let metadata = inherited.metadata().map_err(|_| rejected())?;
     check_file(&metadata, &witness)?;
     let probe = open_control(instance)?;
     check_file(&probe.metadata().map_err(|_| rejected())?, &witness)?;
-    // An independent open must collide, and the inherited OFD must already own that lock.
     if unsafe { libc::flock(probe.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0
         || !matches!(
             std::io::Error::last_os_error().raw_os_error(),
@@ -108,7 +106,6 @@ fn admit(instance: &super::TestInstance) -> Result<HeldLease, String> {
         return Err(rejected());
     }
     set_cloexec(&inherited, flags)?;
-    // Admission runs before worker threads; auxiliary execs receive neither FD nor witness.
     unsafe { std::env::remove_var("AGENTDESK_TEST_LEASE") };
     let run = admit_run(instance, &witness)?;
     unsafe { std::env::remove_var("AGENTDESK_TEST_RUN") };
@@ -232,8 +229,6 @@ impl RunSnapshot {
         {
             return Err(rejected());
         }
-        // The retained FD pins this inode; the initial image digest and current mutation fence
-        // bind its bytes without hashing the executable again on every health request.
         peer::verify_current_image(&self.image).map_err(|_| rejected())?;
         let names = environment::CREDENTIALS;
         let directory = instance.root.join("credential");
@@ -464,7 +459,6 @@ pub fn dispatch_control(
         return Err(rejected());
     }
     write_control_ack(instance, &response)?;
-    // The acknowledgement precedes the signal; only the original owner can prove exit.
     snapshot.verify(instance)?;
     if unsafe { libc::raise(libc::SIGTERM) } != 0 {
         return Err(rejected());

@@ -64,8 +64,6 @@ fn existing_output_file_emits_start_offset_before_new_bytes() {
                 file.metadata().unwrap().len(),
                 (previous.len() + "DONE\n".len()) as u64
             );
-            // The reader must keep the descriptor it reported even when
-            // another producer replaces the pathname before the first read.
             std::fs::rename(&output_path, output_path.with_extension("captured")).unwrap();
             std::fs::write(&output_path, "FOREIGN\n").unwrap();
         },
