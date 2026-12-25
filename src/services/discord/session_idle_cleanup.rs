@@ -636,7 +636,7 @@ pub fn agy_delivery_idle(shared: &SharedData, channel: ChannelId) -> bool {
 async fn idle_agy_local(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
     use crate::services::provider::ProviderKind::Antigravity;
     use crate::services::turn_orchestrator::{
-        load_channel_pending_dispatch_marker_checked, load_channel_pending_queue_checked,
+        load_channel_pending_dispatch_marker_checked, read_channel_queue,
     };
     let mailbox_idle = match shared.mailbox_peek(channel) {
         Some(handle) => handle.try_snapshot().await.is_ok_and(|state| {
@@ -666,8 +666,8 @@ async fn idle_agy_local(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
             load_channel_pending_dispatch_marker_checked(&Antigravity, &shared.token_hash, channel),
             Ok(None)
         )
-        && load_channel_pending_queue_checked(&Antigravity, &shared.token_hash, channel)
-            .is_ok_and(|(items, _)| items.is_empty())
+        && read_channel_queue(&Antigravity, &shared.token_hash, channel)
+            .is_ok_and(|queue| queue.is_none_or(|queue| !queue.holds_input()))
 }
 
 #[cfg(all(test, unix))]
