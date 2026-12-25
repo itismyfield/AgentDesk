@@ -1281,14 +1281,15 @@ mod tests {
 
         let witnessed = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
-        let _outgoing = restart.then(|| boot(true));
+        let stop_probe = bot == Some(STOP_JOIN_PROBE);
+        let booted = restart || stop_probe;
+        let _outgoing = booted.then(|| boot(true));
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let provider = ProviderKind::Antigravity;
         let channel = ChannelId::new(833_900_001);
         let (completion_key, said) = completion.unzip();
         let original = MessageId::new(completion_key.unwrap_or(100_000_833_900_002));
-        let stop_probe = bot == Some(STOP_JOIN_PROBE);
         let answered = restart || completion_key.is_some();
         let said = said.unwrap_or(if answered { &["recovered answer"] } else { &[] });
         let user = serenity::UserId::new(833_900_003);
@@ -1339,7 +1340,7 @@ mod tests {
             data.restart.current_generation = generation;
             shared
         };
-        let mut shared = fixture(if restart { process_generation() } else { 2 });
+        let mut shared = fixture(if booted { process_generation() } else { 2 });
         let gate = ownership::gate(provider.as_str());
         let gateway = gate.acquired();
         let _enabled = bot.map(|id| {
