@@ -16,7 +16,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::{Entry, Record};
-use crate::domain::tool_summary::{class, text as safe_text, tool_key};
+use crate::domain::tool_summary::{class, plain_tool_summary, text as safe_text, tool_key};
 use crate::services::agy_acp::{
     dialect::Dialect,
     model::ModelOptions,
@@ -79,24 +79,33 @@ pub struct Tool {
     pub(crate) input: Map<String, Value>,
     pub(crate) observed_ms: Option<i64>,
     pub(crate) ended_ms: Option<i64>,
+    pub(crate) ended: Option<(usize, u64)>,
     pub(crate) recorded_status: Option<&'static str>,
 }
 
 impl Tool {
-    fn recorded_span(&self, id: &str, started_ms: Option<i64>) -> RecordedToolSpan {
+    fn recorded_span(&self, ordinal: usize, id: &str, started_ms: Option<i64>) -> RecordedToolSpan {
         let elapsed = |from: Option<i64>, to: Option<i64>| {
             to?.checked_sub(from?).filter(|elapsed| *elapsed >= 0)
         };
         RecordedToolSpan {
+            ordinal: Some(ordinal),
+            summary: plain_tool_summary(
+                self.card_name().unwrap_or_default(),
+                &self.summary_input(),
+                self.cwd.as_deref(),
+            ),
             call_id: id.into(),
             tool_name: class(self.card_name().unwrap_or("Tool").trim()),
             status: self.recorded_status.map(str::to_owned),
             offset_ms: elapsed(started_ms, self.observed_ms),
             exec_ms: elapsed(self.observed_ms, self.ended_ms).map(i64::unsigned_abs),
+            ended: self.ended,
+            exit_code: self.exit_code,
         }
     }
 
-    fn record_status(&mut self) {
+    fn record_status(&mut self, position: (usize, u64), observed_ms: Option<i64>) {
         self.recorded_status = match (self.recorded_status, self.status.as_deref()) {
             (_, Some("failed")) => Some("failed"),
             (Some(status @ ("failed" | "cancelled")), _) => Some(status),
@@ -106,6 +115,15 @@ impl Tool {
             (None, Some("pending")) => Some("pending"),
             (status, _) => status,
         };
+        if self.ended.is_none()
+            && matches!(
+                self.recorded_status,
+                Some("completed" | "failed" | "cancelled")
+            )
+        {
+            self.ended = Some(position);
+            self.ended_ms = observed_ms;
+        }
     }
 
     fn merge_stream(&mut self, call: &ToolCall<'_>, update: &Value) {
@@ -198,7 +216,7 @@ impl Tool {
         })
     }
 
-    fn card(&self, name: &str) -> String {
+    fn summary_input(&self) -> String {
         let location = self.locations.first().filter(|_| self.locations.len() == 1);
         let mut input = json!({
             "ServerName": self.mcp_server,
@@ -215,13 +233,17 @@ impl Tool {
         if let Some(fields) = input.as_object_mut() {
             fields.extend(self.input.clone());
         }
+        input.to_string()
+    }
+
+    fn card(&self, name: &str) -> String {
         let status = match self.status.as_deref() {
             Some("completed") => '✓',
             Some("failed") => '✗',
             Some("cancelled" | "canceled") => '·',
             _ => '?',
         };
-        render_activity_tool(name, &input.to_string(), self.cwd.as_deref(), status)
+        render_activity_tool(name, &self.summary_input(), self.cwd.as_deref(), status)
     }
 }
 
@@ -300,13 +322,30 @@ impl TurnOutput {
         }
         self.activity
             .iter()
-            .filter_map(|(_, activity)| {
+            .enumerate()
+            .filter_map(|(ordinal, (_, activity))| {
                 let Activity::Tool(id) = activity else {
                     return None;
                 };
-                Some(self.tools.get(id)?.recorded_span(id, started_ms))
+                Some(self.tools.get(id)?.recorded_span(ordinal, id, started_ms))
             })
             .collect()
+    }
+
+    pub(crate) fn recorded_thoughts(&self) -> Vec<usize> {
+        if self.dialect != Dialect::Agy {
+            return Vec::new();
+        }
+        let mut previous = None;
+        let mut thoughts = Vec::new();
+        for (ordinal, (offset, activity)) in self.activity.iter().enumerate() {
+            let block = matches!(activity, Activity::Thought(_)).then_some(offset);
+            if block.is_some() && block != previous {
+                thoughts.push(ordinal);
+            }
+            previous = block;
+        }
+        thoughts
     }
 
     pub(crate) fn token_usage(&self) -> Option<crate::domain::token_usage::TurnTokenUsage> {
@@ -575,9 +614,6 @@ impl TurnOutput {
                         return;
                     }
                 };
-                if tool_progress && !self.open_tools.contains(call.id) {
-                    tool.ended_ms = observed_ms;
-                }
                 if self.dialect.streams() {
                     let stream = ToolCall::from_update(data);
                     tool.merge(call, data);
@@ -585,7 +621,7 @@ impl TurnOutput {
                 } else {
                     tool.merge(call, data);
                     if !history {
-                        tool.record_status();
+                        tool.record_status((self.activity.len(), self.progress), observed_ms);
                     }
                 }
             }
