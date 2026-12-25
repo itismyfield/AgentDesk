@@ -468,6 +468,61 @@ async fn prompt_only_schedules_and_delivers_one_shot_verbatim_pg() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn prompt_without_a_schedule_is_delivered_once_pg() {
+    use crate::services::discord::test_fixtures::discord_http::MockDiscord;
+    let dir = tempfile::tempdir().unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    prompt_agent(&pool).await;
+    let state = conditional_state(pool.clone(), dir.path());
+    let store = super::helpers::routine_store(&state).unwrap();
+    let app = conditional_router(state);
+    let due = "2000-01-01T00:00:00Z";
+    for (prompt, timing) in [
+        ("omitted", json!({"next_due_at":due})),
+        (
+            "refused repeat",
+            json!({"next_due_at":due,"one_shot":false}),
+        ),
+        ("schedule cleared", json!({"schedule":"@every 10m"})),
+    ] {
+        let mut body = json!({"agent_id":"prompt-agent","prompt":prompt});
+        body.as_object_mut()
+            .unwrap()
+            .extend(timing.as_object().unwrap().clone());
+        let (status, created) = prompt_request(&app, &body).await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        if timing.get("schedule").is_some() {
+            let id = created["routine"]["id"].as_str().unwrap();
+            let (status, _, patched) = conditional_request(
+                &app,
+                "PATCH",
+                &format!("/api/routines/{id}"),
+                "100.64.0.1:1",
+                &json!({"schedule":null,"next_due_at":due}).to_string(),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{patched}");
+        }
+    }
+    let loader = RoutineScriptLoader::new().unwrap();
+    let mock = MockDiscord::start().await;
+    let port = PromptInputProbe::new(mock.http.clone(), ("claude", PROMPT_CLAUDE, false));
+    for _ in 0..2 {
+        run_due_tick(&store, &loader, Some(&port), None, 3, false)
+            .await
+            .unwrap();
+    }
+    let mut delivered: Vec<_> = (port.starts.lock().unwrap().iter())
+        .map(|input| input.prompt.clone())
+        .collect();
+    delivered.sort();
+    assert_eq!(delivered, ["omitted", "refused repeat", "schedule cleared"]);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn prompt_conflicting_fields_and_over_limit_leave_no_routine_pg() {
     let dir = tempfile::tempdir().unwrap();
     let db = TestPostgresDb::create().await;
@@ -558,6 +613,19 @@ async fn prompt_provider_channel_is_verified_and_thread_uses_that_parent_pg() {
     assert_eq!(persisted.len(), 1);
     assert_eq!(persisted[0]["provider"], "antigravity");
     assert!(persisted[0]["model"].is_null());
+    let peer = "100.64.0.1:1";
+    let (_, _, listed) = conditional_request(&app, "GET", "/api/automations", peer, "").await;
+    let path = format!("/api/routines/{id}");
+    let script = json!({"execution_mode":"script"}).to_string();
+    let (patched, _, _) = conditional_request(&app, "PATCH", &path, peer, &script).await;
+    assert_eq!(
+        (&listed["items"][0]["channel_id"], patched),
+        (
+            &json!(PROMPT_AGY.to_string()),
+            StatusCode::UNPROCESSABLE_ENTITY
+        ),
+        "{listed}"
+    );
     let claimed = store.claim_run_now(id).await.unwrap().unwrap();
     let mock=MockDiscord::start_with(Arc::new(|method,path| {
         if *method == axum::http::Method::POST && path == format!("/api/v10/channels/{PROMPT_AGY}/threads") {
