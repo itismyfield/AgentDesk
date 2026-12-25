@@ -9,7 +9,7 @@ use tracing::Instrument;
 
 use super::execution_context::ExecutionContext;
 use super::terminal_handler::native_supply::{
-    native_completion::{RunFold, completion_scope},
+    native_completion::{RunFold, completion_scope, turn_role},
     native_terminal::{stamp, still_holds},
     source_binding::channel_attempt,
 };
@@ -17,7 +17,6 @@ use super::{ChannelId, SharedData};
 use crate::db::session_agent_resolution::{SessionAgentEvidence, resolve_session_agent_pg};
 use crate::domain::human_input::native_source::Source;
 use crate::logging::pg_census::path;
-use crate::services::discord::settings::resolve_role_binding;
 use crate::services::tui_o::shadow::capture::Fingerprint;
 use crate::services::tui_o::writer::input_facts::native::Observation;
 use crate::services::turn_orchestrator::native_settlement::AttemptId;
@@ -136,7 +135,16 @@ pub(super) fn observed(shared: &Arc<SharedData>, channel: u64, observed: &Observ
 
 async fn agent(shared: &SharedData, turn: &ExecutionContext) -> Option<String> {
     let channel = ChannelId::new(turn.channel_id);
-    let role = resolve_role_binding(channel, turn.channel_name.as_deref()).map(|r| r.role_id);
+    let name = turn.channel_name.as_deref();
+    let role = turn_role(
+        shared.pg_pool.as_ref(),
+        channel,
+        name,
+        turn.session_key.as_deref(),
+    )
+    .instrument(path("live_turn.agent"))
+    .await
+    .agent_id;
     let Some(pool) = &shared.pg_pool else {
         return role;
     };

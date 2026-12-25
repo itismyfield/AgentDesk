@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -226,9 +226,11 @@ fn jobs_in(
         .filter(move |(_, job)| job.scope == scope)
 }
 
+type MetricBatch = BTreeMap<String, String>;
+
 trait MaintenanceJobStore: Send + Sync {
     fn load(&self) -> BoxFuture<'_, Result<HashMap<String, String>, String>>;
-    fn upsert<'a>(&'a self, key: &'a str, value: &'a str) -> BoxFuture<'a, Result<(), String>>;
+    fn upsert<'a>(&'a self, metrics: &'a MetricBatch) -> BoxFuture<'a, Result<(), String>>;
 }
 
 impl MaintenanceJobStore for PgPool {
@@ -245,15 +247,29 @@ impl MaintenanceJobStore for PgPool {
         })
     }
 
-    fn upsert<'a>(&'a self, key: &'a str, value: &'a str) -> BoxFuture<'a, Result<(), String>> {
+    fn upsert<'a>(&'a self, metrics: &'a MetricBatch) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
+            let (keys, values): (Vec<_>, Vec<_>) = metrics
+                .iter()
+                .filter_map(|(key, value)| {
+                    if key.contains('\0') || value.contains('\0') {
+                        warn_write_failure([key], "PostgreSQL text cannot contain NUL");
+                        None
+                    } else {
+                        Some((key.as_str(), value.as_str()))
+                    }
+                })
+                .unzip();
+            if keys.is_empty() {
+                return Ok(());
+            }
             sqlx::query(
                 "INSERT INTO kv_meta (key, value)
-                 VALUES ($1, $2)
+                 SELECT * FROM UNNEST($1::text[], $2::text[])
                  ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
             )
-            .bind(key)
-            .bind(value)
+            .bind(keys)
+            .bind(values)
             .execute(self)
             .await
             .map(|_| ())
@@ -303,15 +319,17 @@ async fn run_scheduler_loop(
     let records = Records::load(store).await;
     let now = Utc::now();
     let mut next_runs = Vec::new();
+    let mut initial = MetricBatch::new();
     for (index, job) in jobs_in(table, scope) {
         let record = record_name(job, node);
         let last_run = records
             .number(&record, "last_run_ms")
             .and_then(datetime_from_millis);
         let next = startup_next_run(job, last_run, now, index);
-        write_metric(store, &record, "next_run_ms", &millis(next)).await;
+        initial.insert(kv_key(&record, "next_run_ms"), millis(next));
         next_runs.push((job, record, next));
     }
+    write_metrics(store, initial).await;
 
     let mut completed_runs = 0usize;
     loop {
@@ -323,7 +341,11 @@ async fn run_scheduler_loop(
             run_job_once(pg_pool, job, record, store).await;
             completed_runs = completed_runs.saturating_add(1);
             *next = add_duration(Utc::now(), job.every);
-            write_metric(store, record, "next_run_ms", &millis(*next)).await;
+            write_metrics(
+                store,
+                [(kv_key(record, "next_run_ms"), millis(*next))].into(),
+            )
+            .await;
             if max_completed_runs.is_some_and(|limit| completed_runs >= limit) {
                 return;
             }
@@ -355,8 +377,15 @@ async fn run_job_once(
         every_ms = duration_millis_i64(job.every),
         "maintenance job started"
     );
-    write_metric(store, record, "last_status", "running").await;
-    write_metric(store, record, "last_started_ms", &millis(Utc::now())).await;
+    write_metrics(
+        store,
+        [
+            (kv_key(record, "last_status"), "running".into()),
+            (kv_key(record, "last_started_ms"), millis(Utc::now())),
+        ]
+        .into(),
+    )
+    .await;
 
     let timeout = 10 * MINUTE;
     let result = tokio::time::timeout(timeout, (job.run)(pg_pool.clone()))
@@ -372,16 +401,21 @@ async fn run_job_once(
         let count = records.number(record, field).unwrap_or(0);
         count.saturating_add(1).to_string()
     };
-    write_metric(store, record, "run_count", &bumped("run_count")).await;
-    write_metric(store, record, "last_run_ms", &millis(Utc::now())).await;
-    write_metric(store, record, "last_duration_ms", &duration_ms.to_string()).await;
-
     let (outcome, message) = match result {
         Ok(()) => ("ok", String::new()),
         Err(error) => ("error", error.to_string()),
     };
-    write_metric(store, record, "last_status", outcome).await;
-    write_metric(store, record, "last_error", &message).await;
+    let mut completed = MetricBatch::from([
+        (kv_key(record, "run_count"), bumped("run_count")),
+        (kv_key(record, "last_run_ms"), millis(Utc::now())),
+        (kv_key(record, "last_duration_ms"), duration_ms.to_string()),
+        (kv_key(record, "last_status"), outcome.into()),
+        (kv_key(record, "last_error"), message.clone()),
+    ]);
+    if outcome == "error" {
+        completed.insert(kv_key(record, "failure_count"), bumped("failure_count"));
+    }
+    write_metrics(store, completed).await;
     if outcome == "ok" {
         tracing::info!(
             job = job.name,
@@ -390,16 +424,20 @@ async fn run_job_once(
             "maintenance job completed"
         );
     } else {
-        write_metric(store, record, "failure_count", &bumped("failure_count")).await;
         tracing::warn!(job = job.name, duration_ms, outcome, error = %message, "maintenance job completed");
     }
 }
 
-async fn write_metric(store: &dyn MaintenanceJobStore, record: &str, field: &str, value: &str) {
-    let key = kv_key(record, field);
-    if let Err(error) = store.upsert(&key, value).await {
-        tracing::warn!("[maintenance] failed to write {key}: {error}");
+async fn write_metrics(store: &dyn MaintenanceJobStore, metrics: MetricBatch) {
+    if !metrics.is_empty()
+        && let Err(error) = store.upsert(&metrics).await
+    {
+        warn_write_failure(metrics.keys(), &error);
     }
+}
+
+fn warn_write_failure(keys: impl std::fmt::Debug, error: &str) {
+    tracing::warn!(?keys, "[maintenance] failed to write job records: {error}");
 }
 
 fn startup_next_run(
@@ -578,9 +616,9 @@ mod registry_membership_tests {
             Box::pin(async { Ok(rows) })
         }
 
-        fn upsert<'a>(&'a self, key: &'a str, value: &'a str) -> BoxFuture<'a, Result<(), String>> {
+        fn upsert<'a>(&'a self, metrics: &'a MetricBatch) -> BoxFuture<'a, Result<(), String>> {
             let mut rows = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-            rows.insert(key.into(), value.into());
+            rows.extend(metrics.clone());
             Box::pin(async { Ok(()) })
         }
     }
@@ -616,6 +654,96 @@ mod registry_membership_tests {
             MAINTENANCE_IDLE_FALLBACK
         );
         assert_eq!(next_scheduler_delay(now, [now].into_iter()), Duration::ZERO);
+    }
+
+    #[tokio::test]
+    async fn maintenance_writes_one_statement_per_record_phase_pg() {
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        sqlx::raw_sql(
+            "CREATE TABLE maintenance_writes (id BIGSERIAL PRIMARY KEY, fields JSONB NOT NULL);
+             CREATE FUNCTION capture_maintenance_write() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+                 INSERT INTO maintenance_writes(fields)
+                 SELECT jsonb_object_agg(key, value) FROM kv_meta WHERE starts_with(key, 'maintenance_job:');
+                 RETURN NULL;
+             END; $$;
+             CREATE TRIGGER capture_maintenance_write AFTER INSERT ON kv_meta
+             FOR EACH STATEMENT EXECUTE FUNCTION capture_maintenance_write();",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let success = job("probe", DAY, 0, WorkerLocal, |pool| async move {
+            let running: String = sqlx::query_scalar("SELECT value FROM kv_meta WHERE key = $1")
+                .bind(kv_key("probe:node-a", "last_status"))
+                .fetch_one(&pool)
+                .await?;
+            assert_eq!(running, "running");
+            Ok(())
+        });
+        let deferred = || {
+            job("deferred", DAY, 60, WorkerLocal, |_| async {
+                panic!("not due")
+            })
+        };
+        let table = [success, deferred(), deferred()];
+        let record = record_name(&table[0], "node-a");
+        run_scheduler_loop(&pool, &table, WorkerLocal, "node-a", &pool, Some(1)).await;
+        let failure = job("probe", DAY, 0, WorkerLocal, |_| async {
+            anyhow::bail!("probe failure")
+        });
+        run_job_once(&pool, &failure, &record, &pool).await;
+        let bad_error = job("probe", DAY, 0, WorkerLocal, |_| async {
+            anyhow::bail!("probe\0failure")
+        });
+        run_job_once(&pool, &bad_error, &record, &pool).await;
+        run_job_once(&pool, &table[0], &record, &pool).await;
+
+        let states: Vec<serde_json::Value> =
+            sqlx::query_scalar("SELECT fields FROM maintenance_writes ORDER BY id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            states.len(),
+            10,
+            "boot + 3 scheduled + 4 failed + 2 successful writes"
+        );
+        let field = |i: usize, name: &str| states[i][kv_key(&record, name)].as_str();
+        let number = |i, name| field(i, name).unwrap().parse::<i64>().unwrap();
+        assert!(states[0][kv_key("deferred:node-a", "next_run_ms")].is_string());
+        assert!(number(0, "next_run_ms") > 0);
+        assert_eq!(field(0, "last_started_ms"), None);
+        assert_eq!(field(1, "last_status"), Some("running"));
+        assert!(number(1, "last_started_ms") > 0);
+        assert_eq!(field(1, "run_count"), None);
+        assert_eq!(field(2, "last_status"), Some("ok"));
+        assert_eq!(field(2, "last_error"), Some(""));
+        assert_eq!(number(2, "run_count"), 1);
+        assert!(number(2, "last_run_ms") > 0);
+        assert!(number(2, "last_duration_ms") >= 0);
+        assert_eq!(field(2, "failure_count"), None);
+        assert_eq!(field(2, "next_run_ms"), field(0, "next_run_ms"));
+        assert!(number(3, "next_run_ms") > number(0, "next_run_ms"));
+        assert_eq!(field(4, "last_status"), Some("running"));
+        assert_eq!(field(5, "last_status"), Some("error"));
+        assert_eq!(field(5, "last_error"), Some("probe failure"));
+        assert_eq!(number(5, "run_count"), 2);
+        assert_eq!(number(5, "failure_count"), 1);
+        assert_eq!(field(6, "last_status"), Some("running"));
+        assert_eq!(field(7, "last_status"), Some("error"));
+        assert_eq!(field(7, "last_error"), Some("probe failure"));
+        assert_eq!(number(7, "run_count"), 3);
+        assert_eq!(number(7, "failure_count"), 2);
+        assert_eq!(field(8, "last_status"), Some("running"));
+        assert_eq!(field(9, "last_status"), Some("ok"));
+        assert_eq!(field(9, "last_error"), Some(""));
+        assert_eq!(number(9, "run_count"), 4);
+        assert_eq!(number(9, "failure_count"), 2);
+        pool.close().await;
+        db.drop().await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -664,7 +792,10 @@ mod registry_membership_tests {
             let store = MemoryStore::default();
             let last_run = millis(Utc::now());
             let key = "maintenance_job:probe:last_run_ms";
-            store.upsert(key, &last_run).await.unwrap();
+            store
+                .upsert(&[(key.to_owned(), last_run)].into())
+                .await
+                .unwrap();
             let job = probe(scope);
             assert_eq!(boot(&job, scope, "node-a", &store).await, runs, "{scope:?}");
         }

@@ -11,7 +11,6 @@ use tower::ServiceExt;
 
 use super::*;
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::claude_tui::hook_registry::{self, RegistryKey};
 #[cfg(test)]
 use crate::services::claude_tui::hook_server::adoption_retry::deferred_adoption_count;
 use crate::services::claude_tui::hook_server::adoption_retry::reset_deferred_adoptions_for_tests;
@@ -289,9 +288,16 @@ fn session_lines(channel: u64, session: &str) -> Vec<u64> {
         .collect()
 }
 
-pub fn buffered(session: &str) -> usize {
-    let key = RegistryKey::new("claude", Some(session), None).unwrap();
-    hook_registry::global().buffered_len(&key)
+pub fn arrivals(
+    rx: &mut tokio::sync::broadcast::Receiver<HookEvent>,
+    a: &str,
+    b: &str,
+) -> (usize, usize, usize) {
+    let sessions: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+        .map(|event| event.session_id)
+        .collect();
+    let of = |session: &str| sessions.iter().filter(|seen| *seen == session).count();
+    (of(a), of(b), sessions.len())
 }
 
 pub fn drain(rx: &mut tokio::sync::broadcast::Receiver<HookEvent>) -> usize {
@@ -306,7 +312,6 @@ fn check_refused_until_durable(fault: &'static str) {
     ingress.pane(tmux, channel, &a);
     let fork = ingress.payload(&b, Some("fork"));
     let before = events(channel).len();
-    let base = buffered(&a);
     let mut rx = ingress.state.subscribe();
 
     APPEND_FAULT.with(|slot| slot.set(Some(fault)));
@@ -322,10 +327,7 @@ fn check_refused_until_durable(fault: &'static str) {
         "no line survives a failed {fault}"
     );
 
-    assert_eq!(
-        (buffered(&a) - base, buffered(&b), drain(&mut rx)),
-        (0, 0, 0)
-    );
+    assert_eq!(arrivals(&mut rx, &a, &b), (0, 0, 0));
     APPEND_FAULT.with(|slot| slot.set(None));
     let resend = ingress.claude_hook("SessionStart", &a, &fork, Some(&request_id));
     assert_eq!(resend, 202, "resend.status == 202");
@@ -335,19 +337,13 @@ fn check_refused_until_durable(fault: &'static str) {
         before + 1,
         "accepted adds exactly one log line"
     );
-    assert_eq!(
-        (buffered(&a) - base, buffered(&b), drain(&mut rx)),
-        (1, 0, 1)
-    );
+    assert_eq!(arrivals(&mut rx, &a, &b), (1, 0, 1));
     let logged = events(channel).len();
     let cached = ingress.claude_hook("SessionStart", &a, &fork, Some(&request_id));
     assert_ne!(cached, 409, "same pin never conflicts (409)");
     assert_eq!(cached, 202, "cached status == 202");
     assert_eq!(events(channel).len(), logged);
-    assert_eq!(
-        (buffered(&a) - base, buffered(&b), drain(&mut rx)),
-        (1, 0, 0)
-    );
+    assert_eq!(arrivals(&mut rx, &a, &b), (0, 0, 0));
 }
 
 #[test]
@@ -363,7 +359,6 @@ fn a_refused_hook_has_no_effect_until_its_resend_is_acknowledged() {
     let (channel, tmux) = (7_410, "ingress-effects");
     let (a, b, request_id) = (uuid(), uuid(), uuid());
     ingress.pane(tmux, channel, &a);
-    let base = buffered(&a);
     let mut rx = ingress.state.subscribe();
     let clear = ingress.payload(&b, Some("clear"));
 
@@ -372,19 +367,15 @@ fn a_refused_hook_has_no_effect_until_its_resend_is_acknowledged() {
         ingress.claude_hook("SessionStart", &a, &clear, Some(&request_id)),
         425
     );
-    let refused = (buffered(&a) - base, buffered(&b), drain(&mut rx));
-    assert_eq!(
-        refused,
-        (0, 0, 0),
-        "refused hook reached registry or broadcast"
-    );
+    let refused = arrivals(&mut rx, &a, &b);
+    assert_eq!(refused, (0, 0, 0), "refused hook reached the broadcast");
 
     APPEND_FAULT.with(|slot| slot.set(None));
     assert_eq!(
         ingress.claude_hook("SessionStart", &a, &clear, Some(&request_id)),
         202
     );
-    let accepted = (buffered(&a) - base, buffered(&b), drain(&mut rx));
+    let accepted = arrivals(&mut rx, &a, &b);
     assert_eq!(accepted, (1, 0, 1), "accepted hook delivered exactly once");
 }
 
@@ -559,7 +550,7 @@ fn a_pane_whose_boot_registration_failed_stays_refused_after_discovery() {
     let uri = format!("/hooks/claude/SessionStart?session_id={a}");
     let (status, body) = ingress.send(&uri, &clear, Some(&request_id));
     assert_eq!(status, 425, "failed pane status == 425: {body}");
-    assert_eq!((buffered(&a), buffered(&b), drain(&mut rx)), (0, 0, 0));
+    assert_eq!(arrivals(&mut rx, &a, &b), (0, 0, 0));
     assert!(events(channel).is_empty());
 
     let registered =

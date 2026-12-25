@@ -8,7 +8,6 @@ use crate::services::claude_tui::transcript_tail::claude_transcript_line_timesta
 use crate::services::discord::adk_session::build_namespaced_session_key;
 use crate::services::discord::native_owners::ChannelOwner;
 use crate::services::discord::session_locator::channel_key;
-use crate::services::discord::settings::resolve_role_binding;
 use crate::services::discord::turn_finalizer::execution_context::ExecutionContext;
 use crate::services::discord::turn_finalizer::transcript_lines::{
     WatcherToolState, process_watcher_lines,
@@ -42,6 +41,7 @@ use super::native_terminal::{stamp as capture_stamp, still_holds};
 mod writer_completion;
 pub use writer_completion::{
     measure_completion, note_last_turn, post_terminal_idle, record_completion, record_effects,
+    turn_role,
 };
 
 pub(in crate::services::discord::turn_finalizer) fn classifier_refusal(
@@ -377,12 +377,18 @@ pub(in crate::services::discord::turn_finalizer) async fn persist_ticketless(
     let session_key = channel_key(shared, provider, channel, preferred)
         .await
         .ok_or("ticketless run session unavailable")?;
-    let binding = resolve_role_binding(ChannelId::new(channel), None);
+    let role = turn_role(
+        Some(pool),
+        ChannelId::new(channel),
+        None,
+        Some(&session_key),
+    )
+    .await;
     let entry = PersistSessionTranscript {
         turn_id: &turn_id,
         session_key: Some(&session_key),
         channel_id: Some(&channel.to_string()),
-        agent_id: binding.as_ref().map(|b| b.role_id.as_str()),
+        agent_id: role.agent_id.as_deref(),
         provider: Some(provider.as_str()),
         user_message: &input,
         assistant_message: &body,
@@ -576,7 +582,13 @@ impl CompletionPayload {
             .instrument(crate::logging::pg_census::path("native_completion.scope"))
             .await;
         let channel_text = turn.channel_id.to_string();
-        let binding = resolve_role_binding(channel, turn.channel_name.as_deref());
+        let name = turn.channel_name.as_deref();
+        let key = turn.session_key.as_deref();
+        let role = turn_role(shared.pg_pool.as_ref(), channel, name, key)
+            .instrument(crate::logging::pg_census::path(
+                "native_completion.transcript",
+            ))
+            .await;
         let friction = extract_api_friction_reports(&self.body);
         let body = if friction.reports.is_empty() {
             &self.body
@@ -591,7 +603,7 @@ impl CompletionPayload {
                 &self.events,
                 &turn_id,
                 &channel_text,
-                binding.as_ref().map(|b| b.role_id.as_str()),
+                role.agent_id.as_deref(),
             );
             if persist_native_completion_cas_db(
                 shared.pg_pool.as_ref(),
