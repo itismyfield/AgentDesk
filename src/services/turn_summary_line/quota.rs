@@ -445,7 +445,7 @@ impl Snapshot {
         self.statusline
             .as_ref()
             .map_or_else(Model::default, |record| Model {
-                name: record.model(),
+                name: record.model_id(),
                 effort: record.effort(),
                 fast: record.fast(),
             })

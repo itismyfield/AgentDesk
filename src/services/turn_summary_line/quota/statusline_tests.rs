@@ -174,23 +174,23 @@ fn model_effort_and_fast_are_read_without_quota() {
     let root = tempfile::tempdir().unwrap();
     let mut value = json!({
         "session_id": "session-a",
-        "model": {"display_name": " Opus 5.5 ", "id": "claude-opus-5-5"},
+        "model": {"id": " claude-opus-5-5 "},
         "effort": {"level": "ultracode"},
         "fast_mode": true
     });
     record(root.path(), "session-a", &value, now());
     let snapshot = read(root.path(), "session-a", now()).unwrap();
-    assert_eq!(snapshot.model(), Some("Opus 5.5"));
+    assert_eq!(snapshot.model_id(), Some("claude-opus-5-5"));
     assert_eq!(snapshot.effort(), Some("ultra"));
     assert!(snapshot.fast());
     assert_eq!(snapshot.quota(now()), None);
 
-    value["model"]["display_name"] = json!("Opus\nfooter");
+    value["model"]["id"] = json!("claude\nfooter");
     value["effort"]["level"] = json!(" ");
     value["fast_mode"] = json!(null);
     record(root.path(), "session-a", &value, now());
     let snapshot = read(root.path(), "session-a", now()).unwrap();
-    assert_eq!(snapshot.model(), Some("claude-opus-5-5"));
+    assert_eq!(snapshot.model_id(), None);
     assert_eq!(snapshot.effort(), None);
     assert!(!snapshot.fast());
 }
