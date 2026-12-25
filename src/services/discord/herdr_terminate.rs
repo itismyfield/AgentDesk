@@ -740,7 +740,7 @@ async fn terminate_with_scope(
     let clearing = native_provider
         && pending_native_clear(&shared, channel, &row, record, turn.as_ref()).await?;
     #[cfg(unix)]
-    let mut turn = turn;
+    let mut settled = false;
     #[cfg(unix)]
     let native_claim = if native_provider && proof != ExplicitProof::Clear && !clearing {
         use super::native_owners::control::{self, Authority};
@@ -767,7 +767,7 @@ async fn terminate_with_scope(
                     if (owners.effects().drive)(&shared, &owner, &id).await != Ok(true) {
                         return Err(Refused("native turn is still settling".into()));
                     }
-                    turn = None;
+                    settled = true;
                     None
                 }
                 Ok(Authority::AlreadyRequested) => {
@@ -850,6 +850,8 @@ async fn terminate_with_scope(
         }
         return Err(error);
     }
+    #[cfg(unix)]
+    let turn = turn.filter(|_| !settled);
     #[cfg(unix)]
     let native_result = if native_provider {
         settle_owned_termination(&shared, channel, &row, record, turn.as_ref(), native_claim)
