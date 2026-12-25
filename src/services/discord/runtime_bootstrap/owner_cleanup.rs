@@ -248,6 +248,7 @@ async fn reconcile_one(
 mod tests {
     use super::*;
     use crate::services::cluster::intake_router_hook::owner_record::cleanup::tests::Fixture;
+    use crate::services::discord::krx_session_host_test_host::herdr_termination_rig as herdr;
     use crate::services::tui_o::{channel_policy::BootChannels, cutover};
 
     #[tokio::test(start_paused = true)]
@@ -552,41 +553,58 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn owner_cleanup_actual_periodic_pass_waits_busy_and_resumes_without_input_pg() {
-        if !cutover::test_override::isolated_binding_case(concat!(
+    #[test]
+    fn owner_cleanup_actual_periodic_pass_waits_busy_and_resumes_without_input_pg() {
+        use crate::services::discord::commands::control::execution_cleanup::tests::herdr_postlude::{
+            Selector, boot, bound,
+        };
+        use crate::services::discord::herdr_terminate::{
+            OperatorTerminate, TerminationResult, terminate_explicit_herdr,
+        };
+
+        let name = concat!(
             module_path!(),
             "::owner_cleanup_actual_periodic_pass_waits_busy_and_resumes_without_input_pg"
-        )) {
-            return;
-        }
-        let _root = crate::config::TestRuntimeRootGuard::new();
+        );
         let channel = 73369320;
-        let binding =
-            super::super::super::commands::control::execution_cleanup::tests::native(channel);
-        let owner = binding["owner"].as_str().unwrap().to_owned();
-        let (locked, held) = std::sync::mpsc::sync_channel(1);
-        let (allow, release) = std::sync::mpsc::channel();
-        let holder = std::thread::spawn(move || {
-            crate::services::session_host::with_tmux_source_authority(&owner, |_| {
-                locked.send(()).unwrap();
-                let _ = release.recv_timeout(crate::test_support::wait::WAIT_CAP);
-            })
+        let Some((rig, runtime)) = boot(name, channel, Selector::Absent) else {
+            return;
+        };
+        runtime.block_on(async {
+            let _root = crate::config::TestRuntimeRootGuard::new();
+            let (fx, shared, key, _switches) = bound(&rig, channel, Selector::Absent).await;
+            let request = OperatorTerminate {
+                session_key: key,
+                execution_nonce: herdr::EXECUTION.into(),
+            };
+            assert_eq!(
+                terminate_explicit_herdr(request, shared.clone(), &fx.pool).await,
+                TerminationResult::Retired
+            );
+            periodic_pass(&rig, &fx, &shared, channel).await;
         });
-        crate::test_support::wait::recv_within(&held, crate::test_support::wait::WAIT_CAP);
-        let fx = Fixture::with_native(channel, Some(binding)).await;
-        let config:crate::config::Config=serde_json::from_value(serde_json::json!({"server":{},"cluster":{"enabled":true,"instance_id":"mac-a","gateway_preferred_instance_id":"mac-b"},"agents":[{"id":"custody-agent","name":"owner","channels":{"claude":{"id":channel.to_string(),"runtime":"tui"}}}],"tui_o":{"writer":{"channels":[channel]}}})).unwrap();
+    }
+
+    async fn periodic_pass(
+        rig: &herdr::P11TerminationRig,
+        fx: &Fixture,
+        shared: &Arc<SharedData>,
+        channel: u64,
+    ) {
+        let config = serde_json::from_value(serde_json::json!({
+            "server": {},
+            "cluster": {"enabled": true, "instance_id": herdr::NODE, "gateway_preferred_instance_id": "mac-b"},
+            "agents": [{"id": "custody-agent", "name": "owner", "channels": {"claude": {"id": channel.to_string(), "runtime": "tui"}}}],
+            "tui_o": {"writer": {"channels": [channel]}}
+        })).unwrap();
         let _selection =
             cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
-        let shared = crate::services::discord::make_shared_data_for_tests_with_storage(Some(
-            fx.pool.clone(),
-        ));
         let pin = shared
             .session_transition_locks
             .lock(ChannelId::new(channel))
             .lock_owned()
             .await;
-        spawn(&shared, &ProviderKind::Claude);
+        spawn(shared, &ProviderKind::Claude);
         tokio::time::sleep(Duration::from_secs(15)).await;
         let busy = fx.row().await;
         assert!(matches!(
@@ -596,9 +614,12 @@ mod tests {
         assert!(busy.routing_cleanup_seen.is_some());
         let active:String=sqlx::query_scalar("SELECT owner_instance_id FROM intake_session_owners WHERE provider='claude' AND raw_channel_id=$1 AND status='active'").bind(channel.to_string()).fetch_one(&fx.pool).await.unwrap();
         assert_eq!(
-            active, "mac-a",
+            active,
+            herdr::NODE,
             "a responsive Busy operation must outlive the control deadline"
         );
+        assert_eq!(busy.routing_cleanup_attempts, 0);
+        rig.fail_next_process_read();
         drop(pin);
         let failed = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
@@ -612,10 +633,8 @@ mod tests {
             }
         })
         .await
-        .expect("the first physical normal end must fail without claiming success");
+        .expect("a failed retirement check must not claim success");
         assert_ne!(failed.routing_cleanup_state, "ended");
-        allow.send(()).unwrap();
-        crate::test_support::wait::join_within(holder, crate::test_support::wait::WAIT_CAP);
         tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 if fx.row().await.routing_cleanup_state == "ended" {
@@ -632,6 +651,7 @@ mod tests {
             failed.routing_cleanup.operation
         );
         assert!(ended.routing_cleanup_attempts > failed.routing_cleanup_attempts);
+        assert_eq!(rig.writes().len(), 1);
         tokio::time::timeout(Duration::from_secs(10),async{
             loop{
                 let target:Option<String>=sqlx::query_scalar("SELECT target_instance_id FROM intake_outbox WHERE channel_id=$1 AND routing_state='admitted' AND status='pending'").bind(channel.to_string()).fetch_optional(&fx.pool).await.unwrap();
