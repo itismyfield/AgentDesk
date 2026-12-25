@@ -570,6 +570,7 @@ struct SweepState {
     // Open barriers bound phase 2's durable write and every retry cursor.
     open_barriers: HashMap<ChannelId, RetainedBarrier>,
     phase1_read_through: HashMap<ChannelId, u64>,
+    fully_read_channels: HashSet<ChannelId>,
 }
 
 fn insert_retry_candidates<A: CatchUpDiscordApi + ?Sized>(
@@ -680,10 +681,14 @@ async fn prioritize_candidates<A: CatchUpDiscordApi + ?Sized>(
             } else {
                 false
             };
+            let announced = deps.announced(channel);
+            let read_through = scan_progress::read(deps.provider, channel);
+            let unread = boot_scan::holds_unread(announced, read_through, channel);
             let recent = [
+                announced,
+                read_through,
                 deps.shared.last_message_ids.get(&channel).map(|id| *id),
                 candidate.disk_checkpoint,
-                scan_progress::read(deps.provider, channel),
                 deps.shared
                     .catch_up_retry_pending
                     .get(&channel)
@@ -699,7 +704,8 @@ async fn prioritize_candidates<A: CatchUpDiscordApi + ?Sized>(
             .into_iter()
             .flatten()
             .max();
-            ((Reverse(busy), Reverse(recent), channel), candidate)
+            let rank = (Reverse(unread), Reverse(busy), Reverse(recent), channel);
+            (rank, candidate)
         }))
         .await;
     ranked.sort_unstable_by_key(|(key, _)| *key);
@@ -855,12 +861,10 @@ async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R:
         ) {
             continue;
         }
+        let announced = context.deps.announced(channel);
         if boot.is_some()
             && boot_scans.skips(
-                context
-                    .deps
-                    .gateway
-                    .and_then(|cache| boot_scan::gateway_last_message_id(cache, channel)),
+                announced,
                 scan_progress::read(provider, channel),
                 context.deps.retry_owed(channel),
             )
@@ -885,6 +889,16 @@ async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R:
             first.recent,
         )
         .await;
+        if let Some(announced) = announced
+            && state.fully_read_channels.contains(&channel)
+        {
+            scan_progress::advance(
+                provider,
+                channel,
+                announced,
+                scan_progress::Origin::ObservedFrontier,
+            );
+        }
         if let Some(retained) = state.open_barriers.get(&channel)
             && !retained.exhausted
         {
