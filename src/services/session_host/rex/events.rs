@@ -34,6 +34,7 @@ enum Heard {
 pub(super) struct Connection {
     child: Child,
     heard: Receiver<Heard>,
+    early: Option<String>,
     block: String,
     follows: bool,
 }
@@ -71,6 +72,7 @@ impl Connector {
         Ok(Connection {
             child,
             heard,
+            early: None,
             block: target.block.to_owned(),
             follows: false,
         })
@@ -79,13 +81,18 @@ impl Connector {
 
 impl OscRawConnector for Connector {
     fn connect(&mut self, deadline: Instant) -> Result<OscConnection, HostError> {
-        let connection = match self.opening.take() {
+        let mut connection = match self.opening.take() {
             Some(opening) => opening,
             None => Box::new(self.open()?),
         };
         loop {
             match connection.next(deadline) {
-                Ok(Heard::Line(_)) => {}
+                Ok(Heard::Line(line)) => {
+                    if connection.event(&line).is_some() {
+                        connection.early = Some(line);
+                        return Ok(OscConnection::Open(None, connection));
+                    }
+                }
                 Ok(Heard::Status(status)) => {
                     return Ok(match status? {
                         Some(status) => OscConnection::Open(status, connection),
@@ -120,7 +127,10 @@ impl OscRawConnection for Connection {
 }
 
 impl Connection {
-    fn next(&self, deadline: Instant) -> Result<Heard, HostError> {
+    fn next(&mut self, deadline: Instant) -> Result<Heard, HostError> {
+        if let Some(line) = self.early.take() {
+            return Ok(Heard::Line(line));
+        }
         let left = deadline.saturating_duration_since(Instant::now());
         self.heard.recv_timeout(left).map_err(|error| match error {
             RecvTimeoutError::Timeout => HostError::Timeout,
