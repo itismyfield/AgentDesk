@@ -921,7 +921,7 @@ pub(crate) mod recovery_tests {
         root: &std::path::Path,
         gate: &OwnershipGate,
         prompt: &crate::services::agy_acp::relay::output::RecordedPrompt,
-        pairs: usize,
+        (context_lost, pairs): (bool, usize),
     ) {
         use agy_delivery_tests::Effects;
 
@@ -960,18 +960,14 @@ pub(crate) mod recovery_tests {
                     .content
                     .contains(&format!("(최근 대화 {pairs}개를 읽어들였습니다)"))
             );
-            assert!(
-                footer
-                    .content
-                    .contains("이전 Antigravity 세션을 이어갈 수 없어")
-            );
-        } else {
-            assert!(
-                !footer
-                    .content
-                    .contains("이전 Antigravity 세션을 이어갈 수 없어")
-            );
         }
+        assert_eq!(
+            footer
+                .content
+                .matches("이전 Antigravity 세션을 이어갈 수 없어")
+                .count(),
+            usize::from(context_lost)
+        );
     }
 
     pub(crate) async fn check_recovered_delivery(

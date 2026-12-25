@@ -31,11 +31,18 @@ pub fn prompt_intent(key: TurnKey) -> Value {
     json!({"kind": "foreground_prompt", "destination": key.destination, "id": key.id, "nonce": key.nonce})
 }
 
-pub(in crate::services::agy_acp::relay) fn context_loss_intent(
+pub(in crate::services::agy_acp::relay) fn session_start_intent(
     key: TurnKey,
+    context_lost: bool,
     pairs: usize,
 ) -> Value {
-    let mut body = json!({"kind": "resume_context_lost", "destination": key.destination, "id": key.id, "nonce": key.nonce});
+    let kind = if context_lost {
+        "resume_context_lost"
+    } else {
+        "recent_context_restored"
+    };
+    let mut body =
+        json!({"kind": kind, "destination": key.destination, "id": key.id, "nonce": key.nonce});
     if pairs > 0 {
         body["recovery_pairs"] = json!(pairs);
     }
@@ -195,7 +202,7 @@ pub(in crate::services::agy_acp::relay) struct PromptReader {
     key: TurnKey,
     header: Header,
     intent: Option<(u64, u64, TurnKey)>,
-    context_loss: Option<(u64, u64, usize)>,
+    session_start: Option<(u64, u64, bool, usize)>,
     media_intent: Option<(u64, u64)>,
     recovered: bool,
     active: Option<(RecordedPrompt, Fold)>,
@@ -228,7 +235,7 @@ impl PromptReader {
                 key,
                 header: header.clone(),
                 intent: None,
-                context_loss: None,
+                session_start: None,
                 media_intent: None,
                 recovered: false,
                 active: None,
@@ -268,7 +275,9 @@ impl PromptReader {
                 Record::Intent { epoch, body }
                     if matches!(
                         body["kind"].as_str(),
-                        Some("resume_context_lost" | "foreground_prompt")
+                        Some(
+                            "resume_context_lost" | "recent_context_restored" | "foreground_prompt"
+                        )
                     ) =>
                 {
                     let Ok(owner) = serde_json::from_value::<TurnKey>(body.clone()) else {
@@ -281,14 +290,14 @@ impl PromptReader {
                         .as_u64()
                         .and_then(|value| usize::try_from(value).ok())
                         .unwrap_or_default();
-                    if body["kind"] == "resume_context_lost"
-                        && *body == context_loss_intent(owner, pairs)
+                    let context_lost = body["kind"] == "resume_context_lost";
+                    if *body == session_start_intent(owner, context_lost, pairs)
                         && reader
-                            .context_loss
-                            .replace((entry.span.start, *epoch, pairs))
+                            .session_start
+                            .replace((entry.span.start, *epoch, context_lost, pairs))
                             .is_some()
                     {
-                        return Err(invalid("duplicate agy resume context notice"));
+                        return Err(invalid("duplicate agy session start notice"));
                     }
                     if body["kind"] == "foreground_prompt"
                         && (*body == prompt_intent(owner)
@@ -325,8 +334,8 @@ impl PromptReader {
                         return Err(invalid("agy prompt lacks admission intent"));
                     };
                     let recovery = reader
-                        .context_loss
-                        .filter(|(marker, written, _)| *marker < start && *written == owner);
+                        .session_start
+                        .filter(|(marker, written, ..)| *marker < start && *written == owner);
                     if action.direction != Direction::Request
                         || action.rpc_id.as_ref() != Some(&id)
                         || method != "session/prompt"
@@ -353,8 +362,8 @@ impl PromptReader {
                     };
                     let mut prompt = RecordedPrompt {
                         compact: params["prompt"] == json!([{"type": "text", "text": "/compact"}]),
-                        context_lost: recovery.is_some(),
-                        recovery_pairs: recovery.map_or(0, |(_, _, pairs)| pairs),
+                        context_lost: recovery.is_some_and(|(_, _, lost, _)| lost),
+                        recovery_pairs: recovery.map_or(0, |(.., pairs)| pairs),
                         ..RecordedPrompt::begun(
                             (key, header.execution_nonce),
                             (conversation, session),

@@ -382,10 +382,20 @@ async fn drive(
         }
 
         let recovery_pairs = context_lost.then(|| fallback.as_ref().map_or(0, |(_, pairs)| *pairs));
-        if let Some(pairs) = recovery_pairs {
+        let restored_pairs = recovery_pairs.or_else(|| {
+            request
+                .cancel
+                .filter(|_| fresh && request.resume.is_none())?
+                .planned_recent_pairs()
+        });
+        if let Some(pairs) = restored_pairs {
             driver
                 .controller
-                .intent(output::context_loss_intent(request.key, pairs))
+                .intent(output::session_start_intent(
+                    request.key,
+                    context_lost,
+                    pairs,
+                ))
                 .await
                 .map_err(error)?;
         }
@@ -1839,7 +1849,7 @@ done"#,
                     dir.path(),
                     &gate,
                     &receipt,
-                    usize::from(fallback),
+                    (fallback, usize::from(fallback)),
                 )
                 .await;
 
@@ -1876,6 +1886,77 @@ done"#,
                     assert!(fresh_launch.try_recv().is_err());
                 }
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn only_a_new_session_reports_the_recent_pairs_it_was_given() {
+        const OLD: &str = "01234567-1234-4123-8123-0123456789ab";
+        const FRESH: &str = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+        for (resume, planned, reported) in
+            [(None, Some(3), 3), (None, None, 0), (Some(OLD), Some(3), 0)]
+        {
+            let root = tempfile::tempdir_in("/tmp").unwrap();
+            let relay = TestRelay::scripted(
+                root.path(),
+                r#"
+while IFS= read -r frame; do
+  case "$frame" in
+    *'"method":"initialize"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{}}}}}' ;;
+    *'"method":"session/resume"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{}}' ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"%s"}}\n' "$1" ;;
+    *'"method":"session/prompt"'*)
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"answer"}}}}\n' "$1"
+      printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}' ;;
+  esac
+done"#,
+                [resume.unwrap_or(FRESH).to_owned()],
+            );
+            let cancel = CancelToken::new();
+            crate::services::provider::session_prompt::arm(
+                &cancel,
+                None,
+                &crate::services::provider::ProviderKind::Antigravity,
+                relay.key.destination.get(),
+                "fixture-turn",
+                vec![],
+            );
+            if let Some(pairs) = planned {
+                cancel.plan_recent_pairs(pairs);
+            }
+            let gate = OwnershipGate::default();
+            let mut seen = Observation {
+                bound: resume.map(str::to_owned),
+                ..Observation::default()
+            };
+            await_within(
+                prompt_recorded(
+                    &relay.launch,
+                    RecordedRequest {
+                        resume,
+                        ..relay.request(Some(&cancel))
+                    },
+                    (&gate, gate.acquired()),
+                    &mut seen,
+                ),
+                WAIT_CAP,
+            )
+            .await
+            .unwrap();
+            let receipt =
+                output::recorded_prompt(relay.launch.dir(), relay.launch.header(), relay.key)
+                    .unwrap()
+                    .unwrap();
+            crate::services::tui_o::writer::agy_delivery::recovery_tests::check_resume_footer(
+                root.path(),
+                &gate,
+                &receipt,
+                (false, reported),
+            )
+            .await;
         }
     }
 
