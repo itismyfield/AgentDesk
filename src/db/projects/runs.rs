@@ -189,10 +189,10 @@ pub(super) async fn open(
 }
 
 impl Open {
-    pub fn view(self) -> ItemView {
-        let board = self.case.board();
+    pub fn view(mut self) -> ItemView {
+        self.item.eval = None;
         ItemView {
-            stages: self.case.stages(&board),
+            stages: self.case.stages(&self.case.board()),
             spent_usd: self.case.spent_usd(),
             paid_cap_usd: self.project.paid_cap_usd,
             depends_on: self.needs,
