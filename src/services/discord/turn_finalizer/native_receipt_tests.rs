@@ -5,6 +5,7 @@ use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::turn_finalizer::native_effects::port_for_tests;
 use crate::services::discord::turn_stop::codex_stop_delivery_test_support::Switch;
 use crate::services::discord::turn_stop::{CommandStop, begin_user_stop};
+use crate::services::tui_o::writer::actor::Owing;
 use crate::services::turn_orchestrator::native_settlement::{
     AttemptId, AttemptPhase, Disposition as ResultKind, EffectStep,
 };
@@ -821,6 +822,34 @@ async fn native_receipt_debt_survives_restart_without_holding_boot_pg() {
     db.drop().await;
 }
 
+fn tracked_writer(channel: u64) -> Owing {
+    use crate::services::tui_o::writer::host::{OwedView, process_readiness};
+    let owing = Owing::default();
+    process_readiness().track_owed_for_test(
+        channel,
+        OwedView {
+            published: owing.published.subscribe(),
+            demand: owing.demand.clone(),
+        },
+    );
+    owing
+}
+
+fn owes_nothing(owing: Owing) -> tokio::task::JoinHandle<()> {
+    use crate::services::tui_o::writer::actor::Undelivered;
+    tokio::spawn(async move {
+        loop {
+            if owing.demand.wanted() {
+                owing.published.send_replace(Some(Undelivered {
+                    asked: owing.demand.asked(),
+                    ..Undelivered::default()
+                }));
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+}
+
 #[tokio::test]
 async fn an_unfinished_turn_looks_its_session_up_once_and_an_idle_channel_never_pg() {
     use crate::server::routes::stats::memento_feedback_stats_pg_tests::count_statements;
@@ -861,12 +890,78 @@ async fn an_unfinished_turn_looks_its_session_up_once_and_an_idle_channel_never_
         let ((), statements) = count_statements(port.inner.retry()).await;
         (statements, rig.exists_reads() - before)
     };
+    let sessions = async |from: &str, to: &str| {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE {from} RENAME TO {to}"
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
+    };
     assert!(port.inner.retry_pending());
-    let (first, _) = checked().await;
-    assert!(first > 0, "a new execution's row is read");
+    sessions("sessions", "sessions_away").await;
+    let (failed, _) = checked().await;
+    assert!(failed > 0, "a new execution's row is asked for");
+    for tick in 1..=2 {
+        assert_eq!(checked().await, (0, 0), "unread row tick {tick}");
+    }
+    sessions("sessions_away", "sessions").await;
+    poll_within(
+        async || match checked().await {
+            (0, _) => Err("the row is not asked for again yet".to_owned()),
+            _ => Ok(()),
+        },
+        WAIT_CAP,
+        "a failed row read is retried",
+    )
+    .await
+    .unwrap();
     for tick in 1..=2 {
         assert_eq!(checked().await, (0, 1), "running tick {tick}");
     }
+
+    let writer = owes_nothing(tracked_writer(channel));
+    let snapshots = || {
+        let requests = rig.requests();
+        let snapshots = requests
+            .iter()
+            .filter(|request| request["method"] == "session.snapshot");
+        snapshots.count()
+    };
+    rig.answer("session.snapshot", json!({"type":"unavailable"}));
+    rig.exists(PROVIDER, false);
+    sessions("sessions", "sessions_away").await;
+    for attempt in 1..=2 {
+        let asked = snapshots();
+        poll_within(
+            async || match checked().await {
+                (0, 1) => Ok(()),
+                (0, 0) => Err("the exit is not checked again yet".to_owned()),
+                read => panic!("exit attempt {attempt} read {read:?}"),
+            },
+            WAIT_CAP,
+            "an unproven exit is checked again",
+        )
+        .await
+        .unwrap();
+        for tick in 1..=2 {
+            assert_eq!(checked().await, (0, 0), "attempt {attempt} tick {tick}");
+        }
+        poll_within(
+            async || {
+                (snapshots() > asked)
+                    .then_some(())
+                    .ok_or_else(|| "Herdr is not asked".to_owned())
+            },
+            WAIT_CAP,
+            "an unproven exit asks Herdr without its row being read again",
+        )
+        .await
+        .unwrap();
+    }
+    sessions("sessions_away", "sessions").await;
+    rig.exists(PROVIDER, true);
+    writer.abort();
 
     writeln!(transcript, "{CLOSE}").unwrap();
     native_poll(&mut capture, &shared).await;
@@ -874,6 +969,89 @@ async fn an_unfinished_turn_looks_its_session_up_once_and_an_idle_channel_never_
     reactions_drained(&owner).await;
     assert!(!port.inner.retry_pending(), "an idle channel is not timed");
     assert_eq!(checked().await, (0, 0), "an idle channel");
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn an_input_that_arrives_while_an_exit_waits_for_output_is_not_ended_with_it_pg() {
+    use super::native_redesign_red::{r3_context, r3_reserve_at};
+    use super::terminal::{hosted_row, install_next_execution};
+    use crate::db::dispatched_sessions::hosted_execution::{
+        HostedCasOutcome, HostedRecord, retire_pg,
+    };
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().canonicalize().unwrap();
+    let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared = r3_boot(&root, &authority, &pool, 1);
+    shared
+        .turn_view_reconciler
+        .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
+    let rig = HerdrRig::start();
+    let _registry = rig.registry_on_this_thread();
+    let channel = 940_000_000_009_055;
+    super::terminal::ended_fixture(&pool, &shared, &rig, channel, "running").await;
+    let (f, ended, owner) = effect_fixture_with_context(
+        &shared,
+        &root.join("runtime/arrival.json"),
+        channel,
+        channel + 1,
+        true,
+        target(rig.socket(), "fixture-pane", "running"),
+        Some(b2b_context(channel, channel + 1).stored()),
+    )
+    .await;
+    let capture = SupplyCapture::new(&f, &root.join("writer"), true);
+    let port = port_for_tests(channel, shared.clone(), capture.bindings.clone());
+    let owing = tracked_writer(channel);
+    port.inner.retry().await;
+
+    let row = hosted_row(&shared, &pool, channel).await;
+    let HostedRecord::Known(record) = &row.record else {
+        panic!("{row:?}")
+    };
+    assert_eq!(
+        retire_pg(&pool, &row, &record.owner, &record.execution_nonce).await,
+        Ok(HostedCasOutcome::Written)
+    );
+    install_next_execution(&shared, &pool, channel).await;
+    let mut source = f.ticket.source.clone().unwrap();
+    source.target["execution_nonce"] = "next-execution".into();
+    let context = r3_context(channel, channel + 2, "next input", &source);
+    let input = (channel + 2, "next input", context);
+    let (next, key) = r3_reserve_at(&shared, channel, input, "next", &source, true, true).await;
+    r3_keyed(&shared, channel, &next, &key).await;
+
+    let writer = owes_nothing(owing);
+    crate::services::tui_o::writer::host::drained(channel, WAIT_CAP)
+        .await
+        .unwrap();
+    poll_within(
+        async || {
+            port.inner.retry().await;
+            let state = owner.lock().await;
+            let settlement = state.settlement();
+            let phase = &settlement.attempt(&ended).unwrap().phase;
+            (settlement.native_control_ends(&ended) || !matches!(phase, AttemptPhase::Keyed { .. }))
+                .then_some(())
+                .ok_or_else(|| format!("{phase:?}"))
+        },
+        WAIT_CAP,
+        "the exited execution's own input ends",
+    )
+    .await
+    .unwrap();
+    let state = owner.lock().await;
+    let settlement = state.settlement();
+    let phase = &settlement.attempt(&next).unwrap().phase;
+    assert!(
+        matches!(phase, AttemptPhase::Keyed { .. }) && !settlement.native_control_ends(&next),
+        "the input that arrived meanwhile keeps running: {phase:?}"
+    );
+    drop(state);
+    writer.abort();
     pool.close().await;
     db.drop().await;
 }

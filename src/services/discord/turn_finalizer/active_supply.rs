@@ -22,6 +22,7 @@ use crate::services::tui_o::writer::{
         EvidencePort, NativePort, NoticeOwner, ReceiptReply, Snapshot, Terminal,
     },
     binding::BindingEvents,
+    host::no_debt,
     input_facts::native::terminal::Tail,
     input_facts::native::{
         Barrier as ObservedBarrier, Observation, Registration, registrations_fingerprint,
@@ -50,7 +51,7 @@ pub fn port(channel: u64, shared: Arc<SharedData>, bindings: Arc<dyn BindingEven
             channel,
             shared,
             bindings,
-            providers: Default::default(),
+            provider_row: Default::default(),
         }),
     }
 }
@@ -66,7 +67,7 @@ pub fn resume_at_boot(shared: Arc<SharedData>, channel: u64) {
         channel,
         shared,
         bindings: Arc::new(ChannelBindingLog::new(channel, provider)),
-        providers: Default::default(),
+        provider_row: Default::default(),
     };
     tokio::spawn(async move { port.progress().await });
 }
@@ -88,11 +89,17 @@ pub fn drain_agy_at_boot(shared: &Arc<SharedData>) {
     });
 }
 
+struct ProviderRow {
+    revision: u64,
+    host: HostedLookup,
+    target: Option<HerdrTarget>,
+}
+
 struct Port {
     channel: u64,
     shared: Arc<SharedData>,
     bindings: Arc<dyn BindingEvents>,
-    providers: tokio::sync::Mutex<BTreeMap<String, (u64, Option<HerdrTarget>)>>,
+    provider_row: Arc<tokio::sync::Mutex<Option<ProviderRow>>>,
 }
 
 impl Port {
@@ -267,7 +274,7 @@ pub async fn recover_ended(
     owner: &ChannelOwner,
     clear: Option<(&HostedLookup, Option<&AttemptId>)>,
 ) -> Result<Option<HashSet<AttemptId>>, String> {
-    recover_channel(shared, channel, owner, clear, false).await
+    recover_channel(shared, channel, owner, clear, None).await
 }
 
 fn active_herdr(
@@ -297,20 +304,14 @@ fn active_herdr(
         .collect()
 }
 
-async fn recover_exits(shared: &Arc<SharedData>, channel: ChannelId, owner: &ChannelOwner) {
-    if let Err(detail) = recover_channel(shared, channel, owner, None, true).await {
-        tracing::warn!(channel_id = channel.get(), %detail, "native execution recovery pending");
-    }
-}
-
 async fn recover_channel(
     shared: &Arc<SharedData>,
     channel: ChannelId,
     owner: &ChannelOwner,
     clear: Option<(&HostedLookup, Option<&AttemptId>)>,
-    observe_exit: bool,
+    observed: Option<&ProviderRow>,
 ) -> Result<Option<HashSet<AttemptId>>, String> {
-    if clear.is_none() {
+    if clear.is_none() && observed.is_none() {
         settle_switched(shared, channel).await?;
     }
     let mut deferred = HashSet::new();
@@ -319,12 +320,13 @@ async fn recover_channel(
     if settlement
         .clear_fence()
         .is_some_and(|clear| !clear.confirmed())
+        || observed.is_some_and(|row| row.revision != settlement.revision())
     {
         return Ok(None);
     }
     let provider = shared.provider.as_str();
     let mut candidates = settlement.held_recovery_candidates(provider);
-    let active = active_herdr(&state, provider, clear.is_none(), observe_exit);
+    let active = active_herdr(&state, provider, clear.is_none(), observed.is_some());
     if candidates.is_empty() && active.is_empty() {
         return Ok(Some(deferred));
     }
@@ -341,9 +343,10 @@ async fn recover_channel(
         .as_ref()
         .ok_or("native recovery database unavailable")?;
     let lookup;
-    let (host, protected) = match clear {
-        Some((host, episode)) => (host, episode.cloned()),
-        None => {
+    let (host, protected) = match (clear, observed) {
+        (Some((host, episode)), _) => (host, episode.cloned()),
+        (None, Some(row)) => (&row.host, None),
+        (None, None) => {
             lookup = canonical_host(shared, pool, channel).await;
             (&lookup, None)
         }
@@ -390,7 +393,7 @@ async fn recover_channel(
                 host.external().is_some()
                     || match host.state {
                         HostedState::Pending => true,
-                        HostedState::Bound => !observe_exit,
+                        HostedState::Bound => observed.is_none(),
                         HostedState::Retired => false,
                     }
             }) {
@@ -402,7 +405,6 @@ async fn recover_channel(
                 nonce: &nonce,
                 current,
                 attempts,
-                drain: observe_exit,
             };
             match exited.end(shared, pool, channel, owner).await {
                 Ok(ended) => {
@@ -412,6 +414,7 @@ async fn recover_channel(
                         candidates.push((id, group, false));
                     }
                 }
+                Err(detail) if observed.is_some() => return Err(detail),
                 Err(detail) => {
                     tracing::warn!(channel_id = channel.get(), execution_nonce = nonce, %detail, "native execution recovery pending");
                     deferred.extend(ids);
@@ -952,12 +955,7 @@ impl Port {
                 return;
             }
         };
-        if self.provider_exited(&owner).await {
-            let (shared, channel, owner) = (self.shared.clone(), self.channel, owner.clone());
-            tokio::spawn(async move {
-                recover_exits(&shared, ChannelId::new(channel), &owner).await;
-            });
-        }
+        self.observe_exit(&owner).await;
         if let Err(detail) = recover_terminated(&owner, &deferred).await {
             tracing::debug!(channel_id = self.channel, %detail, "native termination recovery pending");
         }
@@ -996,50 +994,92 @@ impl Port {
         }
     }
 
-    async fn provider_exited(&self, owner: &ChannelOwner) -> bool {
+    async fn observe_exit(&self, owner: &Owner) {
+        let Ok(mut seen) = self.provider_row.clone().try_lock_owned() else {
+            return;
+        };
         let (active, revision) = {
             let state = owner.lock().await;
             let active = active_herdr(&state, self.shared.provider.as_str(), true, true);
             (active, state.settlement().revision())
         };
-        let nonces: HashSet<_> = active
-            .iter()
-            .filter_map(|(_, ticket)| ticket.key.execution_nonce())
-            .collect();
-        let mut providers = self.providers.lock().await;
-        providers.retain(|nonce, _| nonces.contains(nonce.as_str()));
-        for nonce in nonces {
-            let known = providers
-                .get(nonce)
-                .is_some_and(|(at, target)| target.is_some() || *at == revision);
-            if !known {
-                let Some(pool) = self.shared.pg_pool.as_ref() else {
-                    return false;
-                };
-                let host = canonical_host(&self.shared, pool, ChannelId::new(self.channel)).await;
-                let target = match &host {
-                    HostedLookup::Unknown(_) => return false,
-                    HostedLookup::Found(row) => match &row.record {
-                        HostedRecord::Known(host) if host.execution_nonce != nonce => return true,
-                        HostedRecord::Known(host) if host.external().is_some() => None,
-                        HostedRecord::Known(host) => match host.state {
-                            HostedState::Pending => None,
-                            HostedState::Bound => herdr_endpoints().target(host),
-                            HostedState::Retired => return true,
-                        },
-                        _ => None,
-                    },
-                    _ => None,
-                };
-                providers.insert(nonce.into(), (revision, target));
-            }
-            let target = providers.get(nonce).and_then(|(_, target)| target.as_ref());
-            if target.is_some_and(|target| target.provider_absent() == Ok(true)) {
-                providers.remove(nonce);
-                return true;
-            }
+        if active.is_empty() {
+            return;
         }
-        false
+        let channel = ChannelId::new(self.channel);
+        if seen.as_ref().is_none_or(|row| row.revision != revision) {
+            let Some(pool) = self.shared.pg_pool.as_ref() else {
+                return;
+            };
+            let host = canonical_host(&self.shared, pool, channel).await;
+            let target = match &host {
+                HostedLookup::Found(row) => match &row.record {
+                    HostedRecord::Known(host) if host.state == HostedState::Bound => {
+                        herdr_endpoints().target(host)
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
+            *seen = Some(ProviderRow {
+                revision,
+                host,
+                target,
+            });
+        }
+        let Some(ProviderRow { host, target, .. }) = seen.as_ref() else {
+            return;
+        };
+        let (record, unread) = match host {
+            HostedLookup::Found(row) => match &row.record {
+                HostedRecord::Known(record) => (Some(record), record.state == HostedState::Pending),
+                _ => (None, false),
+            },
+            HostedLookup::Unknown(detail) => {
+                tracing::warn!(channel_id = self.channel, %detail, "native execution row unread");
+                (None, true)
+            }
+            _ => (None, false),
+        };
+        let ended = record.and_then(|record| {
+            active.into_iter().find(|(_, ticket)| {
+                ticket.key.execution_nonce().is_some_and(|nonce| {
+                    nonce != record.execution_nonce
+                        || record.external().is_none()
+                            && match record.state {
+                                HostedState::Pending => false,
+                                HostedState::Bound => target
+                                    .as_ref()
+                                    .is_some_and(|target| target.provider_absent() == Ok(true)),
+                                HostedState::Retired => true,
+                            }
+                })
+            })
+        });
+        if ended.is_none() && !unread {
+            return;
+        }
+        let (shared, owner) = (self.shared.clone(), owner.clone());
+        tokio::spawn(async move {
+            if let Some((_, ticket)) = ended {
+                if let Err(detail) = no_debt(channel.get(), ticket.source.as_ref()).await {
+                    tracing::debug!(channel_id = channel.get(), %detail, "ended execution output pending");
+                    return;
+                }
+                match recover_channel(&shared, channel, &owner, None, seen.as_ref()).await {
+                    Ok(None) => return,
+                    Ok(Some(_)) => {}
+                    Err(detail) => {
+                        tracing::warn!(channel_id = channel.get(), %detail, "native execution recovery pending");
+                        *seen = None;
+                    }
+                }
+            } else {
+                *seen = None;
+            }
+            drop((shared, owner));
+            tokio::time::sleep(TICKETLESS_RETRY).await;
+        });
     }
 
     async fn bind_clearing_turn(&self, owner: &ChannelOwner) {
