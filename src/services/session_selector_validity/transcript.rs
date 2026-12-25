@@ -194,6 +194,15 @@ pub fn agy_profile() -> Option<PathBuf> {
     })
 }
 
+pub fn agy_transcript(id: &str) -> std::io::Result<Option<(PathBuf, bool)>> {
+    let Some(path) = agy_profile().and_then(|root| session_files::transcript_path(&root, id))
+    else {
+        return Ok(None);
+    };
+    let evidence = transcript_evidence::inspect(&path, SystemTime::now())?;
+    Ok(evidence.map(|(_, _, expired)| (path, expired)))
+}
+
 #[derive(Clone, Copy)]
 enum ExpiryProvider {
     Claude,

@@ -76,19 +76,12 @@ async fn verify_hosted_target(
     let HostedRecord::Known(record) = &observed.record else {
         return Err("native hosted row unknown".into());
     };
-    let at = record
-        .location
-        .as_ref()
-        .ok_or("native hosted location missing")?;
     if !matches!(record.state, HostedState::Pending | HostedState::Bound)
         || record.expected.is_none()
         || record.owner.provider != shared.provider.as_str()
         || record.owner.discord_token_hash != shared.token_hash
         || record.owner.channel_id != key.channel_id.get().to_string()
-        || target["owner"] != record.owner.logical_key
-        || target["execution_nonce"] != record.execution_nonce
-        || target["root"] != at.socket_addr
-        || target["host"] != at.host
+        || !record.holds_target(&target)
     {
         return Err("native hosted target changed".into());
     }

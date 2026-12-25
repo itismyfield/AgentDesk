@@ -10,7 +10,8 @@ use super::super::model_catalog::{
     is_default_picker_value,
 };
 use super::super::settings::{
-    RoleBinding, load_last_session_path_async, resolve_role_binding, save_bot_settings,
+    RoleBinding, SettingsChannel, direct_role_binding, load_last_session_path_async,
+    resolve_role_binding, save_bot_settings,
 };
 use super::super::{Context, Error, SharedData, check_auth, check_owner};
 use super::model_ui::{
@@ -93,17 +94,7 @@ fn resolve_dispatch_role_model(
         .role_overrides
         .get(&channel_id)
         .map(|value| *value)?;
-    resolve_role_binding(override_channel, None).and_then(|binding| binding.model)
-}
-
-fn settings_role_binding(
-    channel: serenity::ChannelId,
-    channel_name: Option<&str>,
-) -> Option<RoleBinding> {
-    resolve_role_binding(channel, channel_name).or_else(|| {
-        let (parent, name) = inherited_settings_parent(channel)?;
-        resolve_role_binding(parent, name.as_deref())
-    })
+    direct_role_binding(override_channel, None).and_then(|binding| binding.model)
 }
 
 pub(in crate::services::discord) async fn effective_provider_for_channel(
@@ -124,8 +115,8 @@ pub(in crate::services::discord) async fn effective_provider_for_channel(
         .role_overrides
         .get(&channel_id)
         .map(|value| *value)
-        .and_then(|override_channel| resolve_role_binding(override_channel, None))
-        .or_else(|| resolve_role_binding(channel_id, channel_name))
+        .and_then(|override_channel| direct_role_binding(override_channel, None))
+        .or_else(|| resolve_role_binding(&SettingsChannel::of(channel_id, channel_name)))
         .and_then(|binding| binding.provider)
         .unwrap_or_else(|| provider.clone())
 }
@@ -207,7 +198,7 @@ async fn channel_launch_settings(
     channel: serenity::ChannelId,
 ) -> ChannelLaunchSettings {
     let (name, _) = effort::session_facts(shared, channel).await;
-    let binding = settings_role_binding(channel, name.as_deref());
+    let binding = resolve_role_binding(&SettingsChannel::of(channel, name.as_deref()));
     let dispatch = resolve_dispatch_role_model(shared, channel);
     launch_settings(shared, channel, binding.as_ref(), dispatch).await
 }
@@ -510,20 +501,23 @@ pub(in crate::services::discord) fn build_model_picker_action_rows(
     ]
 }
 
-pub(in crate::services::discord) fn build_model_picker_components_from_snapshot(
-    snapshot: &EffectiveModelSnapshot,
+pub(in crate::services::discord) async fn build_model_picker_components_from_snapshot(
+    snapshot: EffectiveModelSnapshot,
     target_channel_id: serenity::ChannelId,
-    provider: &ProviderKind,
-    pending_model: Option<&str>,
-) -> Vec<serenity::CreateActionRow> {
-    build_model_picker_action_rows(
-        target_channel_id,
-        provider,
-        pending_model,
-        snapshot.override_model.as_deref(),
-        &snapshot.default_model,
-        snapshot.default_source,
-    )
+    provider: ProviderKind,
+    pending_model: Option<String>,
+) -> Result<Vec<serenity::CreateActionRow>, tokio::task::JoinError> {
+    tokio::task::spawn_blocking(move || {
+        build_model_picker_action_rows(
+            target_channel_id,
+            &provider,
+            pending_model.as_deref(),
+            snapshot.override_model.as_deref(),
+            &snapshot.default_model,
+            snapshot.default_source,
+        )
+    })
+    .await
 }
 
 /// `/allowall` action; `status` reports the setting without changing it.

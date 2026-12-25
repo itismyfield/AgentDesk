@@ -405,13 +405,10 @@ async fn receipt_primary(
 
 fn primary_rows(f: &Fixture, close: bool) -> File {
     let mut transcript = File::create(&f.ticket.source.as_ref().unwrap().transcript).unwrap();
-    writeln!(
-        transcript,
-        "{}\n{}",
-        user("own", FRAME),
-        answer("answer", "the native answer")
-    )
-    .unwrap();
+    let mut reply = answer("answer", "the native answer");
+    reply["message"]["usage"] = json!({"input_tokens":7, "cache_creation_input_tokens":11,
+        "cache_read_input_tokens":13, "output_tokens":42});
+    writeln!(transcript, "{}\n{reply}", user("own", FRAME)).unwrap();
     if close {
         writeln!(transcript, "{CLOSE}").unwrap();
     }
@@ -427,6 +424,22 @@ async fn receipts(pool: &sqlx::PgPool, turn: TurnKey) -> Vec<(Vec<String>, Optio
         .fetch_all(pool)
         .await
         .unwrap()
+}
+
+async fn tokens(pool: &sqlx::PgPool, turn: TurnKey) -> [i64; 4] {
+    sqlx::query_scalar::<_, Vec<i64>>(
+        "SELECT ARRAY[input_tokens, cache_create_tokens, cache_read_tokens, output_tokens]::BIGINT[]
+         FROM turns WHERE turn_id = $1",
+    )
+    .bind(crate::db::turns::discord_turn_id(
+        turn.channel_id.get(),
+        turn.user_msg_id,
+    ))
+    .fetch_one(pool)
+    .await
+    .unwrap()
+    .try_into()
+    .unwrap()
 }
 
 fn settled_origins(turn: TurnKey, origin: &str) -> Vec<String> {
@@ -889,6 +902,7 @@ async fn native_result_settles_once_across_restart_without_a_row_pg() {
         assert_eq!(saved.len(), 1);
         saved[0].0.sort();
         assert_eq!(saved, vec![(expected.clone(), Some("completed".into()))]);
+        assert_eq!(tokens(&pool, turn).await, [7, 11, 13, 42]);
         pool.close().await;
         db.drop().await;
     }
@@ -1606,6 +1620,8 @@ fn codex_rollout(f: &Fixture) -> (u64, u64) {
             "started_at_ms":1_796_439_600_350_i64,"completed_at_ms":1_796_439_600_600_i64}}),
         json!({"type":"response_item","payload":{"type":"message","role":"assistant",
             "phase":"final_answer","content":[{"type":"output_text","text":"codex answer"}]}}),
+        json!({"type":"event_msg","payload":{"type":"token_count","info":{
+            "last_token_usage":{"input_tokens":20,"cached_input_tokens":13,"output_tokens":42}}}}),
         json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"one"}}),
     ] {
         writeln!(file, "{row}").unwrap();
@@ -1987,6 +2003,7 @@ async fn codex_native_completion_saves_the_answer_and_session_pg() {
         .await
         .unwrap();
     let saved = receipts(&pool, turn).await;
+    assert_eq!(tokens(&pool, turn).await, [7, 0, 13, 42]);
     let answers = sqlx::query_as::<_, (String, Value, Value)>(
         "SELECT assistant_message, events_json->0, jsonb_path_query_array(events_json, '$[*].model') FROM session_transcripts WHERE turn_id = $1",
     )
@@ -2013,5 +2030,51 @@ async fn codex_native_completion_saves_the_answer_and_session_pg() {
             vec![("codex answer".to_owned(), span, json!(["gpt-native"]))],
             Some(source.session_id.clone())
         )
+    );
+}
+
+#[tokio::test]
+async fn a_turn_finished_without_its_start_in_memory_keeps_its_tokens_pg() {
+    use crate::db::turns::{TurnTokenUsage, discord_turn_id};
+    use crate::services::discord::turn_finalizer::terminal_handler::native_supply::native_completion::finish_unowned;
+
+    let _runtime = crate::config::TestRuntimeRootGuard::new();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared = b2b_shared(Some(pool.clone()));
+    let channel = 8_556_001;
+    let mut turn = b2b_context(channel, channel + 1);
+    turn.logical_channel_id = Some(channel + 2);
+    turn.thread_id = Some(channel);
+    assert!(shared.turn_start_times.is_empty());
+    let usage = TurnTokenUsage {
+        input_tokens: 7,
+        cache_create_tokens: 11,
+        cache_read_tokens: 13,
+        output_tokens: 42,
+    };
+    let now = chrono::Utc::now();
+    finish_unowned(&shared, &turn, None, None, now, usage, "answer").await;
+    let stored = poll_within(
+        async || {
+            sqlx::query_as::<_, (Vec<i64>, Option<String>, bool)>(
+                "SELECT ARRAY[input_tokens, cache_create_tokens, cache_read_tokens, output_tokens]::BIGINT[],
+                        thread_id, duration_ms IS NOT NULL
+                 FROM turns WHERE turn_id = $1",
+            )
+            .bind(discord_turn_id(channel, channel + 1))
+            .fetch_one(&pool)
+            .await
+            .map_err(|error| error.to_string())
+        },
+        WAIT_CAP,
+        "restarted turn row",
+    )
+    .await;
+    pool.close().await;
+    db.drop().await;
+    assert_eq!(
+        stored.unwrap(),
+        (vec![7, 11, 13, 42], Some(channel.to_string()), true)
     );
 }
