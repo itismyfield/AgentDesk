@@ -2140,7 +2140,7 @@ fn codex_rollout(f: &Fixture) -> (u64, u64) {
         json!({"type":"event_msg","payload":{"type":"item_completed","turn_id":"one",
             "item":{"type":"CommandExecution","id":"command"},
             "started_at_ms":1_796_439_600_350_i64,"completed_at_ms":1_796_439_600_600_i64}}),
-        json!({"type":"response_item","payload":{"type":"message","role":"assistant",
+        json!({"type":"response_item","payload":{"type":"message","role":"assistant","id":"answer",
             "phase":"final_answer","content":[{"type":"output_text","text":"codex answer"}]}}),
         json!({"type":"event_msg","payload":{"type":"token_count","info":{
             "last_token_usage":{"input_tokens":20,"cached_input_tokens":13,"output_tokens":42}}}}),
