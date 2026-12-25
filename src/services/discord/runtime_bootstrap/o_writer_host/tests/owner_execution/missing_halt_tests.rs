@@ -486,7 +486,7 @@ async fn scenario(role: &str, wake: Wake) {
         assert!(reading.publish_if_current(|| ()).await.is_some());
     }
     let saved = root.path().join("source-kept");
-    let (store, era, source) = missing_store_with(root.path(), channel, |path| {
+    let (store, era, source) = missing_store_with(root.path(), channel, None, |path| {
         std::fs::hard_link(path, &saved).unwrap();
     });
     crate::services::tui_o::channel_policy::install(&config).unwrap();
