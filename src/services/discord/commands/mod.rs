@@ -61,8 +61,6 @@ pub(in crate::services::discord) use command_policy::{
 pub(in crate::services::discord) use super::model_catalog::{
     provider_supports_model_override, validate_model_input,
 };
-#[cfg(test)]
-pub(in crate::services::discord) use config::channel_model_and_effort;
 pub(super) use config::cmd_allowall;
 pub(in crate::services::discord) use config::provider_settings::ProviderSettingsExt;
 pub(in crate::services::discord) use config::{
@@ -72,6 +70,8 @@ pub(in crate::services::discord) use config::{
     model_picker_pending_to_override, parse_model_picker_custom_id, turn_launch_settings,
     update_channel_model_override,
 };
+#[cfg(test)]
+pub(in crate::services::discord) use config::{channel_model_and_effort, update_channel_effort};
 pub(in crate::services::discord) use control::clear_audit::ClearCommand;
 #[cfg(test)]
 pub(in crate::services::discord) use control::clear_channel_session_state;

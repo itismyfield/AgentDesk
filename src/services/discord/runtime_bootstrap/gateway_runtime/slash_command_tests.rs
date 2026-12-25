@@ -1305,6 +1305,73 @@ fn agy_model_and_effort_choices_come_from_the_recorded_opening() {
     });
 }
 
+const NEON_MEDIUM: &str = "gemini-4-neon-medium";
+
+async fn agy_launch_after_effort_low(data: &Data, channel: ChannelId) -> [Option<String>; 2] {
+    use crate::services::discord::commands::{channel_model_and_effort, update_channel_effort};
+    let (shared, provider) = (&data.shared, &data.provider);
+    update_channel_effort(shared, &data.token, channel, provider, "low")
+        .await
+        .unwrap();
+    channel_model_and_effort(shared, provider, channel)
+        .await
+        .into()
+}
+
+#[test]
+fn agy_graded_model_chosen_after_effort_wins_over_saved_and_parent_effort() {
+    use crate::services::discord::commands::channel_model_and_effort;
+    use crate::services::discord::model_picker_interaction::persist_model_picker_notice;
+
+    effort_fixture(async {
+        let data = data(ProviderKind::Antigravity);
+        let ids = ["gemini-4-neon-low", NEON_MEDIUM];
+        record_agy_models(41, "gemini-4-neon", &["gemini-4-neon"], &ids);
+        let [parent, thread] = [8109120, 8109121].map(ChannelId::new);
+        crate::services::channel_roles::config_projection::remember_thread_parent(thread, parent);
+        let low = Some("low".to_string());
+        assert_eq!(agy_launch_after_effort_low(&data, parent).await[1], low);
+        for _ in ["first pick", "same model again"] {
+            assert_eq!(agy_launch_after_effort_low(&data, thread).await[1], low);
+            let (shared, provider) = (&data.shared, &data.provider);
+            let model = Some(Some(NEON_MEDIUM.to_string()));
+            let notice = persist_model_picker_notice(shared, &data.token, thread, provider, model)
+                .await
+                .unwrap();
+            assert!(notice.contains("effort도 모델 이름의 등급"), "{notice}");
+            assert_eq!(
+                channel_model_and_effort(shared, provider, thread).await,
+                (Some(NEON_MEDIUM.into()), None)
+            );
+        }
+        let saved = crate::services::discord::settings::load_bot_settings(&data.token);
+        let levels = saved.channel_effort_levels;
+        assert_eq!(levels.get(&parent.to_string()), low.as_ref());
+        assert_eq!(levels.get(&thread.to_string()), None);
+    });
+}
+
+#[test]
+fn agy_effort_chosen_after_a_graded_model_wins() {
+    use crate::services::discord::commands::update_channel_model_override;
+
+    effort_fixture(async {
+        let data = data(ProviderKind::Antigravity);
+        let ids = ["gemini-4-neon-low", NEON_MEDIUM];
+        record_agy_models(41, "gemini-4-neon", &["gemini-4-neon"], &ids);
+        let channel = ChannelId::new(8109122);
+        let model = Some(NEON_MEDIUM.to_string());
+        update_channel_model_override(&data.shared, &data.token, channel, &data.provider, model)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            agy_launch_after_effort_low(&data, channel).await,
+            [NEON_MEDIUM, "low"].map(|value| Some(value.to_string()))
+        );
+    });
+}
+
 #[test]
 fn slow_thread_guidance_keeps_provider_name_within_the_shared_deadline() {
     isolated(async {
