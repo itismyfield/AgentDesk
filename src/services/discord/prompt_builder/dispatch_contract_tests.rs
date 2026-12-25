@@ -312,7 +312,7 @@ fn secretary_kind_preserves_plain_prompt_and_scopes_builtin_rules() {
         std::fs::write(&role, "Plain role.").unwrap();
         plain.prompt_file = role.display().to_string();
         let missing =
-            super::super::settings::resolve_role_binding(ChannelId::new(7_378_904), None).unwrap();
+            super::super::settings::direct_role_binding(ChannelId::new(7_378_904), None).unwrap();
         assert_eq!(missing.role_id, "secretary");
         assert!(!std::path::Path::new(&missing.prompt_file).is_file());
         let mut secretary = test_role_binding("secretary");

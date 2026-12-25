@@ -2771,6 +2771,82 @@ fn native_8261_completion_stores_the_run_session_as_channel_selector_pg() {
         });
 }
 
+#[tokio::test]
+async fn a_thread_turn_ends_as_its_parents_agent_unless_its_session_has_an_owner_pg() {
+    use crate::db::agents::insert_agent_channels_for_tests;
+    use crate::services::discord::turn_finalizer::terminal_handler::native_supply::native_completion::{
+        finish_unowned, turn_role,
+    };
+    use crate::services::observability::events::test_capture::capture_async;
+
+    let fixture = CompletionFixture::new().await;
+    let live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+    let parent = 1_489_000_000_010_926_100_u64;
+    let mut config = crate::config::Config::default();
+    config.agents = serde_json::from_value(json!([{
+        "id": "parent-agent", "name": "Parent", "provider": "claude",
+        "channels": {"claude": {"id": parent.to_string()}}
+    }]))
+    .unwrap();
+    crate::config_live_reload::install(config);
+    let pool = &fixture.pool;
+    insert_agent_channels_for_tests(pool, "parent-agent", None, None).await;
+    insert_agent_channels_for_tests(pool, "session-owner", None, None).await;
+    let shared =
+        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    for (thread, owner, expected, settings) in [
+        (parent + 1, None, "parent-agent", Some("parent-agent")),
+        (parent + 2, Some("session-owner"), "session-owner", None),
+    ] {
+        let channel = ChannelId::new(thread);
+        crate::services::channel_roles::config_projection::remember_thread_parent(
+            channel,
+            ChannelId::new(parent),
+        );
+        let key = format!("fixture-host:thread-{thread}");
+        sqlx::query(
+            "INSERT INTO sessions (session_key, agent_id, provider, status, identity_kind, discord_token_hash, channel_id)
+             VALUES ($1, $2, 'claude', 'idle', 'discord_channel', $3, $4)",
+        )
+        .bind(&key)
+        .bind(owner)
+        .bind(&shared.token_hash)
+        .bind(thread.to_string())
+        .execute(pool)
+        .await
+        .unwrap();
+        let mut run = b2b_context(thread, thread + 10);
+        run.session_key = Some(key.clone());
+        shared
+            .turn_start_times
+            .insert(channel, std::time::Instant::now());
+        let ended = finish_unowned(
+            &shared,
+            &run,
+            None,
+            None,
+            chrono::Utc::now(),
+            Default::default(),
+            "done",
+        );
+        let ((), events) = capture_async(ended).await;
+        let agents: Vec<_> = events
+            .iter()
+            .filter(|event| event.event_type == "agent_quality_event")
+            .map(|event| event.payload["agent_id"].as_str())
+            .collect();
+        assert_eq!(agents, [Some(expected)]);
+        let role = turn_role(Some(pool), channel, None, Some(&key)).await;
+        assert_eq!(
+            role.binding.map(|binding| binding.role_id).as_deref(),
+            settings
+        );
+    }
+    drop(shared);
+    drop(live);
+    fixture.close().await;
+}
+
 mod live_turn {
     use super::*;
     use crate::services::discord::turn_finalizer::live_turn::{changed, read};

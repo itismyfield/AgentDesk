@@ -140,7 +140,6 @@ pub mod services {
     pub mod session_host;
     pub mod session_identity_metadata;
     pub mod settings;
-    pub mod terminal_status_formatting;
     #[allow(dead_code)]
     pub mod termination_audit;
     pub mod tmux_common;
