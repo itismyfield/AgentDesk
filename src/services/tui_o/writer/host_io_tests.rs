@@ -85,9 +85,17 @@ pub struct Posts {
     records: Mutex<Vec<(u64, SeenMessage)>>,
     lost: Mutex<std::collections::VecDeque<bool>>,
     missing: Mutex<Vec<u64>>,
+    replies: Mutex<Vec<(u64, String, Option<u64>)>>,
 }
 
 impl Posts {
+    pub fn replies(&self, channel: u64) -> Vec<(String, Option<u64>)> {
+        let replies = locked(&self.replies);
+        let to = replies.iter().filter(|(c, ..)| *c == channel);
+        to.map(|(_, content, reply)| (content.clone(), *reply))
+            .collect()
+    }
+
     pub fn to(&self, channel: u64) -> Vec<String> {
         let posts = locked(&self.records);
         let to = posts.iter().filter(|(c, _)| *c == channel);
@@ -119,6 +127,21 @@ impl DiscordPort for Posts {
             return std::future::ready(PostOutcome::Uncertain("response lost".into()));
         }
         std::future::ready(PostOutcome::Created(receipt))
+    }
+
+    fn post_origin_reply(
+        &self,
+        channel: u64,
+        content: String,
+        origin: Option<
+            crate::services::cluster::intake_router_hook::owner_record::output::Artifact,
+        >,
+        reply_to: Option<u64>,
+        _nonce: Option<String>,
+        _: bool,
+    ) -> impl Future<Output = PostOutcome> + Send + 'static {
+        locked(&self.replies).push((channel, content.clone(), reply_to));
+        self.post_origin(channel, content, origin)
     }
 
     fn history_after(

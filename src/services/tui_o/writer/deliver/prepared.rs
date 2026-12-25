@@ -173,7 +173,13 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                     Step::LeaseBusy,
                 ));
             }
-            Reply::Unbound => return Ok(None),
+            Reply::Unbound(cause) => {
+                if can_reply && piece.unit_key.kind == UnitKind::Body && piece.index == 0 {
+                    tracing::info!(channel = self.channel, cause, range = ?coord.range,
+                        "[tui_o] reply unanchored");
+                }
+                return Ok(None);
+            }
             Reply::To {
                 binding,
                 record: false,

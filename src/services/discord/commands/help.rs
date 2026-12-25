@@ -58,9 +58,9 @@ fn session_command_scope(name: &str) -> Option<String> {
 fn provider_limits(provider: &ProviderKind) -> Option<&'static str> {
     match provider {
         ProviderKind::Claude | ProviderKind::Unsupported(_) => None,
-        ProviderKind::Codex => Some("Codex 채널에 없는 것: 자리를 비운 사이 요약"),
+        ProviderKind::Codex => Some("Codex 채널에 없는 것: 자리를 비운 사이 요약, 예약 글 안내"),
         ProviderKind::Antigravity => Some(
-            "Antigravity 채널에 없는 것: 빠른 모드, 하위 에이전트 카드, 백그라운드 완료 카드(끝날 때까지 턴이 이어짐), 자리를 비운 사이 요약, 터미널에서 직접 입력, 읽기 도구만 허용한 채널",
+            "Antigravity 채널에 없는 것: 빠른 모드, 하위 에이전트 카드, 백그라운드 완료 카드(끝날 때까지 턴이 이어짐), 자리를 비운 사이 요약, 예약 글 안내, 터미널에서 직접 입력, 읽기 도구만 허용한 채널",
         ),
     }
 }
