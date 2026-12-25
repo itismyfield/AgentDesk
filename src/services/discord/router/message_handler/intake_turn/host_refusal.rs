@@ -48,11 +48,7 @@ pub(super) async fn admitted_owner_uploads(
     tracing::warn!(channel_id = channel_id.get(), "{refusal}");
     let restore = super::super::super::super::admin_host_guard::return_intake_input;
     if queued_drain {
-        use super::super::super::intake_dispatch::QueuedTransitionBusyHandoff;
-        return Err(Box::new(QueuedTransitionBusyHandoff {
-            held_channel: None,
-            owned_uploads: uploads,
-        }));
+        return Err(hold_queued_uploads(uploads));
     }
     let notice = if *provider == ProviderKind::Antigravity
         && matches!(refusal, HerdrRefusal::ProviderUnsupported { .. })
@@ -103,4 +99,13 @@ pub(super) async fn restore_expiry_uploads(
         (uploads, None),
     )
     .await;
+}
+
+pub(super) fn hold_queued_uploads(uploads: PendingUploads) -> Error {
+    Box::new(
+        super::super::super::intake_dispatch::QueuedTransitionBusyHandoff {
+            held_channel: None,
+            owned_uploads: uploads,
+        },
+    )
 }

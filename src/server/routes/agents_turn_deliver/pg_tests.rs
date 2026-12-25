@@ -1599,7 +1599,7 @@ mod s1a {
             assert_eq!(answer.1["delivery"], "queued", "{}", answer.1);
             let token_hash = f.shared.queue_fixture_parts().1.to_string();
             let load = crate::services::turn_orchestrator::load_pending_queues;
-            let (restored, _) = load(&ProviderKind::Claude, &token_hash);
+            let restored = load(&ProviderKind::Claude, &token_hash);
             let restored = &restored[&ChannelId::new(f.channel)];
             let seen: Vec<_> = restored
                 .iter()

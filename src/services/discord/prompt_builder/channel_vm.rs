@@ -9,7 +9,6 @@ use crate::services::provider::ProviderKind;
 enum ChannelKind {
     Channel,
     Direct,
-    Thread,
 }
 
 pub struct ChannelContext {
@@ -26,11 +25,8 @@ impl ChannelContext {
         category: Option<&str>,
         provider: &ProviderKind,
         direct: bool,
-        thread: bool,
     ) -> Self {
-        let kind = if thread {
-            ChannelKind::Thread
-        } else if direct {
+        let kind = if direct {
             ChannelKind::Direct
         } else {
             ChannelKind::Channel
@@ -86,7 +82,6 @@ impl ChannelVm<'_> {
             .value("profile", Some(self.profile.to_owned()))
             .flag("channel.cards", !direct && cards)
             .flag("dm", direct)
-            .flag("thread", self.context.kind == ChannelKind::Thread)
             .flag("workspace.docs", self.docs)
             .rows(
                 "participants",

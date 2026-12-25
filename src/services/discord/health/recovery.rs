@@ -69,7 +69,6 @@ async fn apply_runtime_hard_stop_cleanup(
     provider: &ProviderKind,
     channel_id: ChannelId,
     finish: &discord::FinishTurnResult,
-    owned_role_override: Option<ChannelId>,
     stop_source: &'static str,
     kick_queue: bool,
 ) -> bool {
@@ -78,19 +77,7 @@ async fn apply_runtime_hard_stop_cleanup(
         discord::saturating_decrement_global_active(shared);
     }
 
-    discord::turn_finalizer::cleanup::kick_thread_parents_after_turn_release(
-        shared, provider, channel_id,
-    )
-    .await;
     shared.restart.recovering_channels.remove(&channel_id);
-
-    if !finish.has_pending {
-        discord::turn_finalizer::cleanup::remove_owned_role_override(
-            shared,
-            channel_id,
-            owned_role_override,
-        );
-    }
 
     let runtime_session_cleared = {
         let mut data = shared.core.lock().await;
@@ -582,11 +569,12 @@ mod post_cancel_drain_tests {
     }
 
     #[tokio::test]
-    async fn drain_restores_disk_queue_and_role_override() {
+    async fn drain_restores_disk_queue() {
         let _root = isolated_runtime_root();
         let shared = discord::make_shared_data_for_tests();
         let registry = HealthRegistry::new();
-        let (channel, alternate) = (ChannelId::new(6_038_701), ChannelId::new(6_038_702));
+        let channel = ChannelId::new(6_038_701);
+        let obsolete = ChannelId::new(6_038_702);
         let provider = ProviderKind::Claude;
         registry
             .register(provider.as_str().to_string(), shared.clone())
@@ -604,7 +592,7 @@ mod post_cancel_drain_tests {
             &shared.token_hash,
             channel,
             &[queued(6_038_703)],
-            Some(alternate.get()),
+            Some(obsolete.get()),
         )
         .unwrap();
         let result = schedule_pending_queue_drain_after_cancel(
@@ -615,9 +603,17 @@ mod post_cancel_drain_tests {
         )
         .await;
         assert_eq!(result.queue_depth_after, Some(1));
-        assert_eq!(
-            shared.dispatch.role_overrides.get(&channel).map(|v| *v),
-            Some(alternate)
-        );
+        let snapshot = shared.mailbox(channel).snapshot().await;
+        assert_eq!(snapshot.intervention_queue.len(), 1);
+        assert_eq!(snapshot.intervention_queue[0].message_id.get(), 6_038_703);
+        let (saved, stale) =
+            crate::services::turn_orchestrator::load_channel_pending_queue_for_tests(
+                &provider,
+                &shared.token_hash,
+                channel,
+            );
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].message_id.get(), 6_038_703);
+        assert_eq!(stale, None);
     }
 }

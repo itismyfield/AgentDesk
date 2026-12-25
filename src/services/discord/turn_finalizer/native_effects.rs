@@ -483,9 +483,7 @@ impl<'a> NativeEffectPorts<'a> {
     ) -> Result<(), String> {
         let channel = ChannelId::new(channel);
         let mailbox = self.shared.mailbox(channel);
-        let persistence = self
-            .shared
-            .queue_persistence_context(&self.shared.provider, channel);
+        let persistence = self.shared.queue_persistence_context(&self.shared.provider);
         mailbox.v2_ensure_channel(&persistence, channel).await?;
         mailbox
             .v2_request(move |slot| {
