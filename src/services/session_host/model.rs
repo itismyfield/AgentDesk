@@ -12,13 +12,6 @@ pub struct HostSessionRef<'a> {
 }
 
 impl<'a> HostSessionRef<'a> {
-    pub(crate) fn process(name: &'a str) -> Self {
-        Self {
-            kind: HostKind::Process,
-            name,
-        }
-    }
-
     pub fn herdr_pane(pane_id: &'a str) -> Self {
         Self {
             kind: HostKind::Herdr,

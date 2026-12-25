@@ -1,8 +1,6 @@
 //! Read-only host policy observations. These values grant no execution or teardown authority.
 
-use crate::services::session_host::{
-    HostKind, HostKindMarker, HostLiveness, read_host_kind_marker,
-};
+use crate::services::session_host::{HostKindMarker, read_host_kind_marker};
 
 /// A provider-auth login target: only the auth namespace with no other host's marker.
 pub fn auth_login_refusal(tmux_name: &str) -> Option<String> {
@@ -21,9 +19,4 @@ pub fn auth_login_refusal(tmux_name: &str) -> Option<String> {
 pub fn terminate_enabled() -> bool {
     crate::config_live_reload::current()
         .is_some_and(|config| config.runtime.herdr_terminate_enabled == Some(true))
-}
-
-pub fn historical_execution_liveness(name: &str) -> Option<HostLiveness> {
-    (read_host_kind_marker(name) == HostKindMarker::Known(HostKind::Process))
-        .then_some(HostLiveness::DeadOrAbsent)
 }

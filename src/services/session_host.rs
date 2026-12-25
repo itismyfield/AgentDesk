@@ -139,7 +139,7 @@ pub use model::{
     Osc7501Record, Osc7501State, Osc7577ResumeRecord, SettingApplied, SettingRequest, SubmitAck,
     TerminateOutcome,
 };
-pub use pane_state::{HostKindMarker, SessionPresence, read_host_kind_marker};
+pub use pane_state::{HostKindMarker, SessionPresence, read_host_kind_marker, stored_host_kind};
 pub use resolve::{HostWitness, SessionTargetEvidence};
 pub use session_record::session_record_witness;
 pub(crate) use source_fence::session_temp_prefix;
