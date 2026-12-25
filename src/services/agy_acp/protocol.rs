@@ -109,6 +109,10 @@ pub(crate) struct RecordedToolSpan {
     pub exit_code: Option<i64>,
 }
 
+pub(crate) fn tool_ended(status: Option<&str>) -> bool {
+    matches!(status, Some("completed" | "failed" | "cancelled"))
+}
+
 /// One `tool_call` / `tool_call_update` as merged so far.
 #[derive(Clone, Copy, Debug)]
 pub struct ToolCall<'a> {

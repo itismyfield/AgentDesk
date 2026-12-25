@@ -20,7 +20,7 @@ use crate::domain::tool_summary::{class, plain_tool_summary, text as safe_text, 
 use crate::services::agy_acp::{
     dialect::Dialect,
     model::ModelOptions,
-    protocol::{RecordedToolSpan, ToolCall, first_text, native_command_with_exit},
+    protocol::{RecordedToolSpan, ToolCall, first_text, native_command_with_exit, tool_ended},
     rpc::{self, Inbound},
     wire::{self, SessionUpdate},
 };
@@ -58,6 +58,13 @@ pub struct Location {
     pub line: Option<u64>,
 }
 
+#[derive(Debug)]
+pub(crate) struct ToolEnd {
+    position: (usize, u64),
+    observed_ms: Option<i64>,
+    exit_code: Option<i64>,
+}
+
 #[derive(Debug, Default)]
 pub struct Tool {
     pub(crate) images: Vec<crate::services::tui_o::writer::tool_images::ToolImage>,
@@ -78,8 +85,7 @@ pub struct Tool {
     pub steps_only: bool,
     pub(crate) input: Map<String, Value>,
     pub(crate) observed_ms: Option<i64>,
-    pub(crate) ended_ms: Option<i64>,
-    pub(crate) ended: Option<(usize, u64)>,
+    pub(crate) ended: Option<ToolEnd>,
     pub(crate) recorded_status: Option<&'static str>,
 }
 
@@ -88,6 +94,7 @@ impl Tool {
         let elapsed = |from: Option<i64>, to: Option<i64>| {
             to?.checked_sub(from?).filter(|elapsed| *elapsed >= 0)
         };
+        let ended = self.ended.as_ref();
         RecordedToolSpan {
             ordinal: Some(ordinal),
             summary: plain_tool_summary(
@@ -99,13 +106,15 @@ impl Tool {
             tool_name: class(self.card_name().unwrap_or("Tool").trim()),
             status: self.recorded_status.map(str::to_owned),
             offset_ms: elapsed(started_ms, self.observed_ms),
-            exec_ms: elapsed(self.observed_ms, self.ended_ms).map(i64::unsigned_abs),
-            ended: self.ended,
-            exit_code: self.exit_code,
+            exec_ms: elapsed(self.observed_ms, ended.and_then(|end| end.observed_ms))
+                .map(i64::unsigned_abs),
+            ended: ended.map(|end| end.position),
+            exit_code: ended.and_then(|end| end.exit_code),
         }
     }
 
     fn record_status(&mut self, position: (usize, u64), observed_ms: Option<i64>) {
+        let before = self.recorded_status;
         self.recorded_status = match (self.recorded_status, self.status.as_deref()) {
             (_, Some("failed")) => Some("failed"),
             (Some(status @ ("failed" | "cancelled")), _) => Some(status),
@@ -115,14 +124,18 @@ impl Tool {
             (None, Some("pending")) => Some("pending"),
             (status, _) => status,
         };
-        if self.ended.is_none()
-            && matches!(
-                self.recorded_status,
-                Some("completed" | "failed" | "cancelled")
-            )
+        if !tool_ended(self.recorded_status) {
+            return;
+        }
+        let end = self.ended.get_or_insert(ToolEnd {
+            position,
+            observed_ms,
+            exit_code: None,
+        });
+        if before != self.recorded_status
+            || (end.exit_code.is_none() && self.status.as_deref() == self.recorded_status)
         {
-            self.ended = Some(position);
-            self.ended_ms = observed_ms;
+            end.exit_code = self.exit_code;
         }
     }
 

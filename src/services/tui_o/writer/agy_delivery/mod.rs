@@ -38,6 +38,7 @@ use std::task::Poll;
 pub use plan::{DONE_FOOTER, Piece, Plan, hash, hash_echo};
 
 use crate::db::session_transcripts::{SessionTranscriptEvent, SessionTranscriptEventKind};
+use crate::services::agy_acp::protocol::tool_ended;
 use crate::services::tui_o::alarm::UnconfirmedPost;
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::payload::{echo_text, payload_sha256};
@@ -170,9 +171,9 @@ impl<'a> TranscriptMetadata<'a> {
                 status: span.status.clone(),
                 ..SessionTranscriptEvent::new(SessionTranscriptEventKind::ToolUse)
             };
-            let result = span.ended.map(|position| {
+            let result = tool_ended(span.status.as_deref()).then(|| {
                 (
-                    position,
+                    span.ended.unwrap_or((ordinal, u64::MAX)),
                     SessionTranscriptEvent {
                         kind: SessionTranscriptEventKind::ToolResult,
                         content: span
