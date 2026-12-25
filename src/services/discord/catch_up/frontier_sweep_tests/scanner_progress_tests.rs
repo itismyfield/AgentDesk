@@ -726,6 +726,100 @@ async fn restart_fetches_only_channels_whose_gateway_number_moved_or_is_missing(
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn restart_reads_dirty_channels_before_deferred_recent_and_recovers_each_input_once() {
+    for provider in [ProviderKind::Claude, ProviderKind::Codex] {
+        let [first, second, third] = [1, 2, 3].map(|n| ChannelId::new(8_620_500 + n));
+        let (fx, _, last) = settled_channels(provider, &[first, second, third]).await;
+        let (bot_first, bot_second, missed, late) = (id(3, 30), id(4, 40), id(5, 50), id(6, 20));
+        let api = StrictApi::new(&fx.shared)
+            .with_history(
+                first,
+                vec![own_reply(first, last), own_reply(first, bot_first)],
+            )
+            .with_history(
+                second,
+                vec![own_reply(second, last), own_reply(second, bot_second)],
+            )
+            .with_history(third, vec![own_reply(third, last), human(third, missed)])
+            .arriving_at(1, human(first, late));
+        let provider = fx.provider.clone();
+        *api.before_recent.lock().unwrap() = Some(Box::pin(async move {
+            assert_eq!(
+                progress::read(&provider, third),
+                Some(missed.get()),
+                "the third input must be committed before any phase2 fetch"
+            );
+        }));
+        let cache = gateway(
+            &[(first, Some(bot_first)), (second, Some(bot_second))],
+            &[(third, Some(missed))],
+        );
+        boot(&fx, &api, &cache).await;
+
+        let reads = api.fetch_log();
+        assert_eq!(
+            reads[..3]
+                .iter()
+                .map(|(channel, _, _)| *channel)
+                .collect::<Vec<_>>(),
+            [first, second, third]
+        );
+        assert!(
+            reads[..3]
+                .iter()
+                .all(|(_, request, _)| *request == after(last))
+        );
+        assert!(!reads[0].2.contains(&late.get()));
+        for channel in [first, second] {
+            assert!(
+                reads[3..].iter().any(|(ch, request, returned)| {
+                    *ch == channel
+                        && request.cursor.is_none()
+                        && (channel != first || returned.contains(&late.get()))
+                }),
+                "deferred phase2 missing for {channel}"
+            );
+            assert!(!fx.shared.channel_restart_recovery_pending(channel));
+        }
+        assert_eq!(accepted(&api), [missed.get(), late.get()]);
+        fx.sweep(&api).await;
+        assert_eq!(
+            accepted(&api),
+            [missed.get(), late.get()],
+            "both inputs are admitted only once"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn boot_uses_the_authenticated_ready_bot_without_an_extra_rest_lookup() {
+    let channel = ChannelId::new(8_620_504);
+    let (fx, _, last) = settled_channels(ProviderKind::Claude, &[channel]).await;
+    let fresh = id(3, 40);
+    let api = StrictApi::new(&fx.shared).with_history(
+        channel,
+        vec![own_reply(channel, last), human(channel, fresh)],
+    );
+    *api.before_scan.lock().unwrap() = Some(Box::pin(async {
+        panic!("an authenticated READY user must not require another GET current user");
+    }));
+    let cache = serenity::cache::Cache::new();
+    let mut ready: serenity::ReadyEvent = serde_json::from_value(serde_json::json!({
+        "v": 10,
+        "user": crate::services::discord::test_fixtures::discord_user_json(CURRENT_BOT_ID, "catch-up-bot", true),
+        "guilds": [],
+        "session_id": "catch-up-8620",
+        "resume_gateway_url": "wss://example.invalid",
+        "shard": [0, 1],
+        "application": {"id": CURRENT_BOT_ID.to_string(), "flags": 0}
+    })).unwrap();
+    cache.update(&mut ready);
+    boot(&fx, &api, &cache).await;
+    assert_eq!(accepted(&api), [fresh.get()]);
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn restart_rescans_when_progress_is_damaged_a_retry_is_owed_or_the_last_boot_failed() {
     let [damaged, owed, limited] = [1, 2, 3].map(|n| ChannelId::new(10_968_100 + n));
     let (mut fx, first, last) =
