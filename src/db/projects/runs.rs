@@ -21,6 +21,9 @@ use crate::domain::pipeline::{
 };
 use crate::utils::github_links::pull_request;
 
+mod active_seats;
+use active_seats::{Mate, limit_new_items};
+
 const TOKEN: &str = "token";
 pub const TOOL_HASH: &str = "tool_hash";
 
@@ -786,14 +789,6 @@ pub async fn home(by: impl PgExecutor<'_>, run: &Run) -> Result<(Value, String)>
     Ok(home.bind(run.pipeline_revision_id).fetch_one(by).await?)
 }
 
-#[derive(sqlx::FromRow)]
-struct Mate {
-    id: Uuid,
-    item_uid: Uuid,
-    project_id: String,
-    evaluation: bool,
-}
-
 async fn mates(conn: &mut PgConnection, lead: Uuid, most: u32) -> Result<Vec<Mate>> {
     let mates = sqlx::query_as(concat!(
         "SELECT r.id, r.item_uid, i.project_id, i.eval IS NOT NULL AS evaluation
@@ -830,52 +825,6 @@ pub async fn free(by: impl PgExecutor<'_>, seats: &Seats, run: &Run) -> Result<b
     .await?;
     let limit = seats.get(resource);
     Ok(limit.is_none_or(|limit| held < i64::from(*limit)))
-}
-
-async fn limit_new_items(
-    conn: &mut PgConnection,
-    caps: &BTreeMap<String, usize>,
-    mates: &[Mate],
-    runs: &mut Vec<Run>,
-) -> Result<()> {
-    if !runs.iter().any(|run| run.state == State::Reserved) {
-        return Ok(());
-    }
-    let projects: Vec<_> = caps.keys().cloned().collect();
-    let rows: Vec<(String, Json<Run>)> = sqlx::query_as(
-        "SELECT i.project_id, to_jsonb(r) || jsonb_build_object('input_digest', encode(r.input_digest, 'hex'))
-         FROM stage_runs r JOIN project_items i ON i.uid=r.item_uid
-         WHERE i.project_id=ANY($1) AND i.eval IS NULL AND r.state NOT IN ('reserved','settled')",
-    )
-    .bind(projects).fetch_all(conn).await?;
-    let mut occupied: HashMap<String, BTreeSet<Uuid>> = HashMap::new();
-    for (project, Json(run)) in rows {
-        if run.occupies_item_seat() {
-            occupied.entry(project).or_default().insert(run.item_uid);
-        }
-    }
-    runs.sort_by_key(|run| mates.iter().position(|mate| mate.id == run.id));
-    runs.retain(|run| {
-        if run.state != State::Reserved {
-            return true;
-        }
-        let Some(mate) = mates.iter().find(|mate| mate.id == run.id) else {
-            return false;
-        };
-        if mate.evaluation {
-            return true;
-        }
-        let Some(cap) = caps.get(&mate.project_id) else {
-            return false;
-        };
-        let active = occupied.entry(mate.project_id.clone()).or_default();
-        if active.len() >= *cap && !active.contains(&run.item_uid) {
-            return false;
-        }
-        active.insert(run.item_uid);
-        true
-    });
-    Ok(())
 }
 
 pub async fn consume(

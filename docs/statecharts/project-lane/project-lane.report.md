@@ -57,7 +57,7 @@ The separate PauseInit/PauseNext configuration uses two unclaimed reservations i
 |---|---|
 | PauseReserve | `src/services/project_engine/planner.rs:87-126,135-189,346-446`: shared active calculation, workspace node eligibility, and classification of newly reserved runs before the next item is planned. |
 | PauseToggle | `planner.rs:91-114,263-282`: live configuration, allow-listed nodes or online registry; actual standalone node only. `src/services/project_engine/tool.rs:66-79,129-144` shares the start-pause predicate. |
-| PauseAccept | `src/db/projects/runs.rs:835-878,881-997`: project lock and item revalidation, count accepted non-evaluation active items, admit only fresh reservations with a project seat, preserve resource lock and existing runs. `src/services/project_engine/agent.rs:177-191` does not start a thread when the claim returns empty. |
+| PauseAccept | `src/db/projects/runs/active_seats.rs:17-61` and `src/db/projects/runs.rs:830-951`: project lock and item revalidation, count accepted non-evaluation active items, admit only fresh reservations with a project seat, preserve resource lock and existing runs. `src/services/project_engine/agent.rs:177-191` does not start a thread when the claim returns empty. |
 | PauseFinish | Existing durable stage result/settlement; no change to termination or receipt proof. |
 
 Normal run: 36 generated / 16 distinct states, 0 remaining, exit 0. The mutation removing the claim-time project limit violates PauseCapacity (exit 12). Only those two configurations ran; STEP_RC=0. Lane resource locks, actual process liveness and per-provider execution are not simulated by this admission model.

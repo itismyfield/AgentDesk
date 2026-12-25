@@ -181,9 +181,10 @@ impl Runner {
         }
         let begun = log.metadata()?.len() > 0;
         log.set_len(begun.into())?;
-        let whole = opened
-            .iter()
-            .any(|(_, run)| run.agent().is_some() || run.started_at.is_some() && run.resource_held);
+        let whole = opened.iter().any(|(_, run)| {
+            run.agent().is_some()
+                || (run.state == State::Started || run.started_at.is_some()) && run.resource_held
+        });
         let mut runs = opened.iter().map(|(_, run)| run);
         let answer = if !whole && runs.all(|run| run.evidence["cancel"] == true) {
             Err((Outcome::Cancelled, "중단했습니다.".to_owned()))
