@@ -79,11 +79,13 @@ impl Runner {
             let nodes = config.workspaces.get(&workspace).map(|by| &by.nodes);
             let here = nodes.is_some_and(|nodes| nodes.is_empty() || nodes.contains(&self.node));
             let ours = run.node_id.is_some();
+            let deferred = run.check_after.is_some() && run.started_at.is_none();
+            let begins = !ours || deferred && run.evidence["cancel"] != true;
             let lock = run.batch_id.unwrap_or(run.id);
             if stopped
                 || !(ours || here)
                 || halted(&run)
-                || !ours && self.rests(config, &workspace, &run).await?
+                || begins && self.rests(config, &workspace, &run).await?
                 || !called.insert(lock)
             {
                 continue;
@@ -158,7 +160,8 @@ impl Runner {
         if opened.is_empty() {
             return Ok(());
         }
-        log.set_len(0)?;
+        let begun = log.metadata()?.len() > 0;
+        log.set_len(begun.into())?;
         let whole = opened.iter().any(|(_, run)| {
             run.agent().is_some() || run.state == State::Started && run.resource_held
         });
@@ -168,7 +171,8 @@ impl Runner {
         } else {
             let input = self.input(&opened, resumed).await?;
             let by = config.workspaces.get(workspace);
-            let mut fresh = opened.iter().filter(|(_, run)| run.state != State::Started);
+            let unstarted = |(_, run): &&(Open, Run)| !begun && run.started_at.is_none();
+            let mut fresh = opened.iter().filter(unstarted);
             let denied =
                 by.and_then(|by| fresh.find_map(|(open, run)| verify_landing(by, open, run).err()));
             match denied.map_or_else(
@@ -176,6 +180,7 @@ impl Runner {
                 |why| Err(anyhow::anyhow!(why)),
             ) {
                 Ok(command) => {
+                    (&log).write_all(b"\n")?;
                     let cancelled = self.cancelled.subscribe();
                     let stopped =
                         move || !whole && ids.iter().all(|id| cancelled.borrow().contains(id));
@@ -187,6 +192,13 @@ impl Runner {
         let said = std::fs::read(&path).unwrap_or_default();
         let said = String::from_utf8_lossy(&said);
         let said = safe_suffix(said.trim(), WHY_LIMIT);
+        let declined = |results: &Value| {
+            let mut runs = opened.iter();
+            runs.all(|(_, run)| results[run.id.to_string()]["started"] == false)
+        };
+        if answer.as_ref().is_ok_and(declined) {
+            log.set_len(0)?;
+        }
         let mut stored = Ok(());
         for (open, run) in &opened {
             let report = match &answer {
