@@ -941,34 +941,45 @@ NoPriorReceiptAfterHandoff ==
           /\ src.rows \subseteq {<<1, 1>>, <<2, 2>>}
           /\ <<2, 2>> \in src.rows => src.bound # {}
 
-HeldPhases == {"Keyed", "OutcomeCommitted"}
+HeldPhases == IF After THEN {"Keyed", "Receipted", "OutcomeCommitted"} ELSE {"Keyed", "OutcomeCommitted"}
 HeldRuns == {"old", "current"}
 
 HeldInit ==
     /\ BaseInit
-    /\ \E phases \in [HeldRuns -> HeldPhases] :
+    /\ \E phases \in [HeldRuns -> HeldPhases],
+          evidence \in IF After THEN {"Absent", "Silent", "Output", "Unreadable"} ELSE {"Absent"} :
          caseState = [initial |-> phases, phase |-> phases, held |-> HeldRuns,
                       terminal |-> {}, selector |-> "old", entry |-> "Idle",
-                      posted |-> {}, cleared |-> FALSE]
+                      evidence |-> evidence, queued |-> 0, posted |-> {}, cleared |-> FALSE]
 
 HeldEnter ==
     /\ caseState.entry = "Idle"
-    /\ \E via \in {"End", "Boot", "Clear"} :
+    /\ \E via \in IF After THEN {"End", "Boot", "Clear", "Restart"} ELSE {"End", "Boot", "Clear"} :
          caseState' = [caseState EXCEPT !.selector = "current", !.entry = via]
+
+HeldRestart(c) == c.entry = "Restart" /\ c.initial["old"] \in {"Keyed", "Receipted"}
+HeldSilent(c) == c.evidence \in {"Absent", "Silent"}
 
 HeldRecover(run) ==
     LET c == caseState IN
     /\ c.entry # "Idle"
     /\ run # c.selector
-    /\ c.phase[run] \in HeldPhases
-    /\ IF After
-       THEN caseState' = [c EXCEPT !.phase[run] = IF @ = "Keyed" THEN "OutcomeCommitted" ELSE "CleanupDone",
-                                   !.held = IF c.phase[run] = "Keyed" THEN @ ELSE @ \ {run},
-                                   !.terminal = IF c.phase[run] = "Keyed" THEN @ ELSE @ \cup {run}]
-       ELSE /\ c.entry = "Boot"
-            /\ c.phase[run] = "OutcomeCommitted"
-            /\ caseState' = [c EXCEPT !.posted = @ \cup {run}, !.phase[run] = "CleanupDone",
-                                       !.held = @ \ {run}, !.terminal = @ \cup {run}]
+    /\ c.phase[run] \in HeldPhases \cup {"Returning"}
+    /\ CASE HeldRestart(c) /\ c.phase[run] # "Returning" /\ HeldSilent(c) ->
+              caseState' = [c EXCEPT !.phase[run] = "Returning"]
+         [] HeldRestart(c) /\ (c.phase[run] = "Returning" \/ ~HeldSilent(c)) ->
+              caseState' = [c EXCEPT !.phase[run] = "CleanupDone", !.held = @ \ {run},
+                                     !.terminal = @ \cup {run},
+                                     !.queued = IF HeldSilent(c) THEN @ + 1 ELSE @,
+                                     !.posted = IF HeldSilent(c) THEN @ ELSE @ \cup {run}]
+         [] After /\ ~HeldRestart(c) ->
+              caseState' = [c EXCEPT !.phase[run] = IF @ = "Keyed" THEN "OutcomeCommitted" ELSE "CleanupDone",
+                                     !.held = IF c.phase[run] = "Keyed" THEN @ ELSE @ \ {run},
+                                     !.terminal = IF c.phase[run] = "Keyed" THEN @ ELSE @ \cup {run}]
+         [] OTHER -> /\ c.entry = "Boot"
+                     /\ c.phase[run] = "OutcomeCommitted"
+                     /\ caseState' = [c EXCEPT !.posted = @ \cup {run}, !.phase[run] = "CleanupDone",
+                                               !.held = @ \ {run}, !.terminal = @ \cup {run}]
 
 HeldRetire ==
     /\ caseState.phase["old"] = "CleanupDone"
@@ -994,9 +1005,14 @@ HeldProtectsCurrent ==
     /\ c.selector \in c.held
     /\ c.phase[c.selector] = c.initial[c.selector]
 
-HeldNoReinjection == caseState.held \cup caseState.terminal = HeldRuns
+HeldNoReinjection ==
+    LET c == caseState IN
+    /\ c.held \cup c.terminal = HeldRuns
+    /\ c.queued = IF HeldRestart(c) /\ HeldSilent(c) /\ "old" \in c.terminal THEN 1 ELSE 0
 
-HeldNoNewNotice == caseState.posted = {}
+HeldNoNewNotice ==
+    LET c == caseState IN
+       c.posted = IF HeldRestart(c) /\ ~HeldSilent(c) /\ "old" \in c.terminal THEN {"old"} ELSE {}
 
 EndedHeldEventuallyClears ==
     caseState.selector = "current" ~>

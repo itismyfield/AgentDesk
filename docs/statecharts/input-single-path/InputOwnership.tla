@@ -100,7 +100,8 @@ Init ==
     /\ \E s \in {<<"idle", "idle", "none">>, <<"idle", "busy", "relay">>,
                  <<"active", "busy", "ad">>, <<"active", "idle", "none">>} :
          mbx = s[1] /\ nat = s[2] /\ natOwner = s[3]
-    /\ old \in IF CX THEN {"none", "told", "untold"} ELSE {"none"}
+    /\ old \in IF Fix = "c" /\ Mut = "none" THEN {"none", "told", "untold", "returning"}
+              ELSE IF CX THEN {"none", "told", "untold"} ELSE {"none"}
     /\ inp = (IF old = "none" THEN "queued" ELSE "retained") /\ pend = FALSE /\ reader = FALSE
     \* In c the drive's observer finds the transcript as the live path does (account home, live
     \* binding), assumed present for an idle live pane; noObserver keeps the default-home lookup.
@@ -666,7 +667,7 @@ DriveFindsNothing ==
 \* Slice C's boot requeues an input an older binary retained before its resend ask went out, then
 \* wakes the owner (notice_tests). One whose ask went out stays retained; mutant requeueTold moves it.
 BootRequeues ==
-    /\ CX /\ inp = "retained" /\ (old = "untold" \/ Mut = "requeueTold")
+    /\ CX /\ inp = "retained" /\ (old \in {"untold", "returning"} \/ Mut = "requeueTold")
     /\ inp' = "queued" /\ wake' = TRUE
     /\ UNCHANGED <<mode, src, mbx, nat, natOwner, pend, reader, obsOk, route, plain, sentInto,
                    win, rcv, userRow, twin, claim, pastes, lp, op, screen, timer,
