@@ -16,7 +16,6 @@ export type ActivitySource = "idle" | "agentdesk";
 export interface Agent {
   id: string;
   name: string;
-  alias?: string | null;
   name_ko: string;
   name_ja?: string | null;
   name_zh?: string | null;
