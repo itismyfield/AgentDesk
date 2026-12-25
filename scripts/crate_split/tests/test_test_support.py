@@ -780,6 +780,30 @@ class Verify(unittest.TestCase):
             path.write_text(edit(path.read_text()))
         return self.fx.commit("convert")
 
+    def test_extract_queries_paths_once_per_commit(self):
+        bundle = self.fx.repo / verify.BUNDLES
+        bundle.write_text("[]\n")
+        (self.fx.repo / "README.md").write_text("unselected\n")
+        base = self.fx.commit("add bundles")
+        bundle.unlink()
+        crate_file = self.fx.repo / "crates/fixture.txt"
+        crate_file.parent.mkdir()
+        crate_file.write_text("head\n")
+        head = self.fx.commit("replace bundles with a crate")
+
+        common = {"Cargo.toml", "src/lib.rs", "src/core.rs", "src/app.rs", "src/decoy.rs",
+                  "scripts/crate_split/partition.json", verify.EXCLUDE}
+        for sha, extra, contents in ((base, verify.BUNDLES, "[]\n"), (head, "crates/fixture.txt", "head\n")):
+            with self.subTest(commit=sha):
+                dest = Path(self.tmp.name) / sha
+                dest.mkdir()
+                with mock.patch.object(subprocess, "run", wraps=subprocess.run) as run:
+                    verify.extract(self.fx.repo, sha, dest)
+                files = {path.relative_to(dest).as_posix() for path in dest.rglob("*") if path.is_file()}
+                self.assertEqual(files, common | {extra})
+                self.assertEqual((dest / extra).read_text(), contents)
+                self.assertEqual(sum("ls-tree" in call.args[0] for call in run.call_args_list), 1)
+
     def test_codemod_output_is_only_a_structural_pass_without_step_e(self):
         # krxts-3 P2-1: a-d alone never print the full PASS nor exit 0.
         rc, out = self.fx.verify(self.base, self.converted())
