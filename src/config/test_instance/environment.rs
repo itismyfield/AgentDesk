@@ -4,22 +4,25 @@ use std::process::Command;
 
 use serde_json::Value;
 
-use super::agy_cell::{self, AgyLogin};
 use super::slots;
 use super::{checked_path, current, json_path, json_text, rejected, requested, require_exact_keys};
 use crate::services::provider::ProviderKind;
 use crate::services::provider_auth_profile::{ProviderAuthOverlay, provider_credential_env_keys};
+
+const PROVIDERS: [&str; 2] = ["claude", "codex"];
+#[cfg(unix)]
+pub(super) const CREDENTIALS: &[&str] = &[
+    "claude_bot_token",
+    "codex_bot_token",
+    "command_bot_token",
+    "notify_bot_token",
+];
 
 #[derive(Debug)]
 pub struct Environment {
     api: String,
     claude_login: Option<ClaudeLogin>,
     codex_login: Option<CodexLogin>,
-    agy_login: Option<AgyLogin>,
-    #[cfg(unix)]
-    pub(super) credentials: &'static [&'static str],
-    #[cfg(unix)]
-    pub(super) provider_credentials: &'static [&'static str],
     pub(super) required: BTreeMap<String, String>,
     pub(super) flags: BTreeMap<String, String>,
 }
@@ -52,8 +55,6 @@ impl Environment {
         }
         let claude_login = ClaudeLogin::load(root, manifest)?;
         let codex_login = CodexLogin::load(root, manifest)?;
-        let agy_login = AgyLogin::load(root, manifest)?;
-        let profile = agy_cell::profile(manifest);
         let mut required = BTreeMap::new();
         for (key, path) in [
             ("HOME", root.join("home")),
@@ -96,24 +97,20 @@ impl Environment {
             .iter()
             .map(|v| ("AGENTDESK_CLAUDE_PATH", &v.cli));
         let codex = codex_login.iter().map(|v| ("AGENTDESK_CODEX_PATH", &v.cli));
-        let agy = agy_login.iter().map(|v| ("AGENTDESK_AGY_PATH", &v.cli));
-        for (key, cli) in claude.chain(codex).chain(agy) {
+        for (key, cli) in claude.chain(codex) {
             required.insert(key.into(), cli.to_string_lossy().into_owned());
         }
         let org = super::read_yaml(&root.join("config/org.yaml"))?;
         if org["provider_auth_profiles"]
             .as_object()
-            .is_none_or(|map| map.len() != profile.providers.len())
+            .is_none_or(|map| map.len() != PROVIDERS.len())
         {
             return Err(rejected("environment.org_profiles"));
         }
-        for &provider in profile.providers {
+        for provider in PROVIDERS {
             let profile = format!("test-{provider}");
             let def = &org["provider_auth_profiles"][&profile];
-            let home = match &agy_login {
-                Some(login) if provider == "antigravity" => login.home.clone(),
-                _ => home_at(root, provider)?,
-            };
+            let home = home_at(root, provider)?;
             if def["provider"] != provider
                 || def["home"] != home.to_string_lossy().as_ref()
                 || def["env"].as_object().is_none_or(|map| !map.is_empty())
@@ -141,20 +138,9 @@ impl Environment {
             api,
             claude_login,
             codex_login,
-            agy_login,
-            #[cfg(unix)]
-            credentials: profile.credentials,
-            #[cfg(unix)]
-            provider_credentials: profile.provider_credentials,
             required,
             flags,
         })
-    }
-
-    /// The agy profile never starts without a supervisor-verified identity run.
-    #[cfg(unix)]
-    pub(super) fn requires_verified_run(&self) -> bool {
-        self.agy_login.is_some()
     }
 
     pub(super) fn verify(&self) -> Result<(), String> {
@@ -287,13 +273,6 @@ pub fn provider_home(provider: &str) -> Result<Option<PathBuf>, String> {
     let Some(snapshot) = scope()? else {
         return Ok(None);
     };
-    if provider == "antigravity" {
-        let login = snapshot
-            .agy_login
-            .as_ref()
-            .ok_or_else(|| rejected("provider_home.agy"))?;
-        return Ok(Some(login.home.clone()));
-    }
     home_at(
         Path::new(&snapshot.required["AGENTDESK_ROOT_DIR"]),
         provider,
@@ -335,10 +314,10 @@ pub(crate) fn validate_overlay(
         return validate_provider_home(provider, &expected);
     }
     if let Some(login_env) = snapshot.login_env(provider) {
-        return match provider {
-            _ if *env == login_env => Ok(()),
-            "claude" => Err(rejected("validate_overlay.claude_env")),
-            _ => Err(rejected("validate_overlay.agy_env")),
+        return if *env == login_env {
+            Ok(())
+        } else {
+            Err(rejected("validate_overlay.claude_env"))
         };
     }
     if env.iter().any(|(key, value)| {
@@ -354,13 +333,10 @@ pub(crate) fn validate_overlay(
 }
 
 pub(crate) fn configure_version_probe(command: &mut Command, binary: &str) -> Result<(), String> {
-    configure_child_command(command)?;
-    if binary == "agy"
-        && let Some(home) = provider_home("antigravity")?
-    {
-        command.env("HOME", home);
+    if binary == "agy" {
+        provider_home("antigravity")?;
     }
-    Ok(())
+    configure_child_command(command)
 }
 
 pub fn configure_child_command(command: &mut Command) -> Result<(), String> {
@@ -374,23 +350,11 @@ pub fn configure_child_command(command: &mut Command) -> Result<(), String> {
                 .iter()
                 .any(|(key, value)| key == marker && value == "1")
         };
-        let agy = snapshot
-            .agy_login
-            .as_ref()
-            .filter(|_| marked(agy_cell::AGY_LOGIN_MARKER));
-        let api_key = match agy {
-            Some(login) => {
-                login.verify_no_mcp_servers()?;
-                login.api_key_env()?
-            }
-            None => None,
-        };
         let provider = snapshot
             .claude_login
             .as_ref()
             .filter(|_| marked("AGENTDESK_TEST_CLAUDE_LOGIN"))
-            .map(ClaudeLogin::provider_env)
-            .or_else(|| agy.map(AgyLogin::provider_env));
+            .map(ClaudeLogin::provider_env);
         if extras.iter().any(|(key, value)| {
             forbidden(&key.to_string_lossy())
                 || snapshot
@@ -417,10 +381,6 @@ pub fn configure_child_command(command: &mut Command) -> Result<(), String> {
             .env_remove("TMUX_PANE");
         if let Some(provider) = provider {
             command.envs(provider);
-        }
-        // Only the marked agy child receives the key; the dcserver env itself stays key-free.
-        if let Some((key, value)) = api_key {
-            command.env(key, value);
         }
     }
     Ok(())
@@ -452,7 +412,6 @@ impl Environment {
     fn login_env(&self, provider: &str) -> Option<BTreeMap<String, String>> {
         match provider {
             "claude" => self.claude_login.as_ref().map(ClaudeLogin::provider_env),
-            "antigravity" => self.agy_login.as_ref().map(AgyLogin::provider_env),
             _ => None,
         }
     }
@@ -561,18 +520,14 @@ pub fn resolve_profile(
     let Some(env) = snapshot.login_env(provider) else {
         return Ok(None);
     };
-    let (kind, check) = match provider {
-        "claude" => (ProviderKind::Claude, "resolve_profile.claude"),
-        _ => (ProviderKind::Antigravity, "resolve_profile.agy"),
-    };
     let profile_id = format!("test-{provider}");
     if selected != Some(profile_id.as_str()) {
-        return Err(rejected(check));
+        return Err(rejected("resolve_profile.claude"));
     }
-    let unset = provider_credential_env_keys(&kind);
+    let unset = provider_credential_env_keys(&ProviderKind::Claude);
     Ok(Some(ProviderAuthOverlay {
         profile_id,
-        provider: kind,
+        provider: ProviderKind::Claude,
         home,
         env,
         unset: unset.iter().map(|key| (*key).into()).collect(),
@@ -947,12 +902,10 @@ impl CodexLogin {
         let Some(value) = manifest.get("codex_login") else {
             return Ok(None);
         };
-        if !agy_cell::profile(manifest).providers.contains(&"codex")
-            || !require_exact_keys(
-                value,
-                &["mode", "account_slot", "login_home", "codex_home", "cli"],
-            )
-            || value["mode"] != slots::MODE
+        if !require_exact_keys(
+            value,
+            &["mode", "account_slot", "login_home", "codex_home", "cli"],
+        ) || value["mode"] != slots::MODE
         {
             return Err(rejected("codex_login.schema"));
         }

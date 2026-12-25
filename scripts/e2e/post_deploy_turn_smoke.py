@@ -160,10 +160,11 @@ def _judge(
 
     observed_cell = cell or (result or {}).get("cell") or (report or {}).get("cell", "")
     missing_excerpt = False
+    if ((observed_cell.endswith("-herdr") or scenario_id in cell_driver.CLEAR_TURN_SCENARIOS)
+            and sorted(_label(marker) for marker in markers) != ["AFTER_CLEAR", "T1", "T2"]):
+        findings.append("smoke requires T1, T2 and AFTER_CLEAR delivery counts")
     if observed_cell.endswith("-herdr"):
         log_part = "herdr=detail+CLI"
-        if sorted(_label(marker) for marker in markers) != ["AFTER_CLEAR", "T1", "T2"]:
-            findings.append("Herdr smoke requires T1, T2 and AFTER_CLEAR delivery counts")
         observations = (result or {}).get("herdr_observations")
         try:
             if not isinstance(observations, list) or len(observations) < 2:
@@ -179,6 +180,8 @@ def _judge(
                                                           channel=expected_channel, provider=provider)
         except (ValueError, TypeError, AttributeError, cell_driver.assertions.AssertionError) as error:
             findings.append(f"Herdr observation unavailable: {error}")
+    elif observed_cell.endswith("-acp"):
+        log_part = "log=not_applicable"
     elif log_counts is None:
         log_part = "log=unavailable"
         missing_excerpt = True
@@ -267,6 +270,8 @@ def cell_path(config_path: Path, cell: str, channel_id: str) -> str:
 
 
 def cell_endpoint(config_path: Path, cell: str, channel_id: str) -> str:
+    if cell_driver.cell_runtime(cell) != "herdr":
+        return ""
     endpoint = cell_herdr_endpoint(config_path, cell, channel_id)
     if not endpoint:
         raise SmokeConfigError("Herdr cell endpoint is not configured")
@@ -762,7 +767,7 @@ def main(argv: list[str] | None = None) -> int:
                                        args.cell if args.log_attempt else None) if run_id else ([], [])
     log_counts = None
     launch_options: list[str] = []
-    if args.log_excerpt and cell_driver.cell_runtime(args.cell) != "herdr":
+    if args.log_excerpt and cell_driver.cell_runtime(args.cell) not in {"herdr", "acp"}:
         try:
             with open(args.log_excerpt, encoding="utf-8", errors="replace") as handle:
                 log_counts = scan_log(
