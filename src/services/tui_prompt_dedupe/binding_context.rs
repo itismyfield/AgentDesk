@@ -281,7 +281,7 @@ pub(crate) fn context_names_execution(
 
 /// Whose context a provider's environment path names: this runtime's (checked as
 /// [`context_names_execution`]), or another runtime's, which this one never judges.
-pub(crate) fn context_of_env_path(env_path: &Path) -> Result<Option<BindingContext>, String> {
+pub fn context_of_env_path(env_path: &Path) -> Result<Option<BindingContext>, String> {
     let root = crate::config::runtime_root().ok_or("runtime root unavailable")?;
     let contexts = root.join("runtime/binding_contexts");
     let Ok(rest) = env_path.strip_prefix(&contexts) else {
