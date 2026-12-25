@@ -1,6 +1,10 @@
 import { lazy, Suspense, useState, type ReactNode } from "react";
 import { ChevronRight, FileText, MessageSquare } from "lucide-react";
 import type { RoutineRecord, RoutineRunRecord } from "../../api";
+import type { RoutineExecutionMode } from "../../api/routines";
+import type { Agent } from "../../types";
+import { Select } from "../../kit/free/select-clean";
+import { AgentExecutionNodeSelect } from "../agent-manager/AgentExecutionNodeSelect";
 import { Button } from "../../kit/free/button-clean";
 import { Loading, Skeleton } from "../../kit/free/skeleton-clean";
 import { StatusDot, toneText, type DotTone } from "../common/KitPrimitives";
@@ -32,12 +36,18 @@ const MarkdownContent = lazy(() => import("../common/MarkdownContent"));
 const DOT_TONE: Record<RoutineTone, DotTone> = { info: "info", success: "ok", warn: "warn", neutral: "neutral", danger: "err" };
 const focusRing = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--th-focus-ring,var(--accent))]";
 
-function RoutineRunResultPayload({ error, result, t }: { error: string | null; result: unknown | null; t: TFunction }) {
+function RoutineRunResultPayload({ error, result, wakeOnCheck, t }: { error: string | null; result: unknown | null; wakeOnCheck: boolean; t: TFunction }) {
   const hasError = Boolean(error?.trim());
   const errorText = hasError ? compactResultText(error ?? "", 520) : null;
   const summary = result === null || result === undefined ? null : summarizeRoutineRunResult(result);
   const visibleSummary = summary?.summary && summary.summary !== errorText ? summary.summary : null;
   if (!hasError && !summary) return null;
+  const rawPreview = wakeOnCheck && result && typeof result === "object"
+    && "reason" in result && result.reason === "check_not_met"
+    && "exitCode" in result && typeof result.exitCode === "number"
+    && "stderr" in result && typeof result.stderr === "string"
+    ? JSON.stringify({ reason: result.reason, exitCode: result.exitCode, stderr: result.stderr.slice(0, 1024) }, null, 2)
+    : summary?.rawPreview;
 
   return (
     <div className="mt-1 flex min-w-0 flex-col gap-1 text-xs leading-5 text-[var(--fg-dim)] [overflow-wrap:anywhere]">
@@ -65,16 +75,44 @@ function RoutineRunResultPayload({ error, result, t }: { error: string | null; r
           ) : null}
         </>
       ) : null}
-      {summary?.rawPreview ? (
+      {rawPreview ? (
         <details className="group">
           <summary className={cx("flex min-h-11 w-fit cursor-pointer items-center text-[var(--fg-muted)] select-none min-[900px]:min-h-7", focusRing)}>
             <ChevronRight size={14} aria-hidden className="mr-1 transition-transform group-open:rotate-90" />
             {t({ ko: "원본 보기", en: "Raw JSON", ja: "元JSON", zh: "原始 JSON" })}
           </summary>
-          <pre className="m-0 max-h-36 overflow-auto font-mono text-[11px] leading-5 break-words whitespace-pre-wrap">{summary.rawPreview}</pre>
+          <pre className="m-0 max-h-36 overflow-auto font-mono text-[11px] leading-5 break-words whitespace-pre-wrap">{rawPreview}</pre>
         </details>
       ) : null}
     </div>
+  );
+}
+
+function RoutineRunDiagnostics({ sections, t }: { sections: RoutineRunRecord["discord_log_sections"]; t: TFunction }) {
+  if (!sections || typeof sections !== "object" || Array.isArray(sections)) return null;
+  const entries = [
+    ["started", t({ ko: "시작", en: "Started", ja: "開始", zh: "开始" })],
+    ["js_inputs", t({ ko: "스크립트 입력", en: "Script inputs", ja: "スクリプト入力", zh: "脚本输入" })],
+    ["js_action", t({ ko: "스크립트 동작", en: "Script action", ja: "スクリプト動作", zh: "脚本动作" })],
+    ["outcome", t({ ko: "결과", en: "Outcome", ja: "結果", zh: "结果" })],
+  ].flatMap(([key, label]) => {
+    const text = sections[key];
+    return typeof text === "string" && text.trim() ? [{ key, label, text }] : [];
+  });
+  if (!entries.length) return null;
+  return (
+    <details className="group mt-1 text-xs text-[var(--fg-dim)]">
+      <summary className={cx("flex min-h-11 w-fit cursor-pointer items-center text-[var(--fg-muted)] select-none min-[900px]:min-h-7", focusRing)}>
+        <ChevronRight size={14} aria-hidden className="mr-1 transition-transform group-open:rotate-90" />
+        {t({ ko: "진단", en: "Diagnostics", ja: "診断", zh: "诊断" })}
+      </summary>
+      {entries.map(({ key, label, text }) => (
+        <div key={key} className="mt-2 min-w-0">
+          <h4 className="m-0 text-xs font-medium text-[var(--fg-muted)]">{label}</h4>
+          <pre className="m-0 max-h-36 overflow-auto font-mono text-[11px] leading-5 whitespace-pre-wrap [overflow-wrap:anywhere]">{text}</pre>
+        </div>
+      ))}
+    </details>
   );
 }
 
@@ -135,10 +173,13 @@ export interface RoutineDetailBodyProps {
   language: "ko" | "en" | "ja" | "zh";
   now: number;
   agentName?: string;
+  agent?: Agent;
+  modePending?: boolean;
+  onModeChange?: (mode: RoutineExecutionMode) => void;
   action?: ReactNode;
 }
 
-export function RoutineDetailBody({ routine, threadUrl, runs, runsLoading, runsError, t, localeTag, language, now, agentName, action }: RoutineDetailBodyProps) {
+export function RoutineDetailBody({ routine, threadUrl, runs, runsLoading, runsError, t, localeTag, language, now, agentName, agent, modePending, onModeChange, action }: RoutineDetailBodyProps) {
   const sourceUrl = normalizeDiscordMessageUrl(routine.source_message_url);
   const lastResult = runInputQueued(routine.last_run) ? runSummaryLabel(routine.last_run, t) : routine.last_result?.trim();
   const due = parseTime(routine.next_due_at);
@@ -146,6 +187,12 @@ export function RoutineDetailBody({ routine, threadUrl, runs, runsLoading, runsE
   const tone = statusTone(routine);
   const note = "m-0 text-[13px] leading-5 text-[var(--fg-muted)] [word-break:keep-all]";
   const runLabel = (run: Parameters<typeof runSummaryLabel>[0]) => runSummaryLabel(run, t)?.replace(/^(최근|Last|前回|最近)\s?/, "") ?? run?.status;
+  const modeLabel = t({ ko: "실행 방식", en: "Input target", ja: "入力先", zh: "输入目标" });
+  const modes: { value: RoutineExecutionMode; label: string }[] = [
+    { value: "channel", label: t({ ko: "채널", en: "Channel", ja: "チャンネル", zh: "频道" }) },
+    { value: "thread", label: t({ ko: "새 스레드", en: "New thread", ja: "新規スレッド", zh: "新帖子" }) },
+    ...(!routine.wake_on_check && !routine.one_shot ? [{ value: "script" as const, label: t({ ko: "스크립트만", en: "Script only", ja: "スクリプトのみ", zh: "仅脚本" }) }] : []),
+  ];
 
   return (
     <div className="flex min-w-0 flex-col gap-4" data-testid="routine-detail">
@@ -216,11 +263,26 @@ export function RoutineDetailBody({ routine, threadUrl, runs, runsLoading, runsE
         <dl className="m-0 grid grid-cols-1 gap-x-4 min-[360px]:grid-cols-2">
           <DetailField label={t({ ko: "최근 실행", en: "Last run", ja: "前回実行", zh: "上次运行" })} value={formatDateTime(routine.last_run_at, localeTag)} />
           <DetailField label={t({ ko: "담당", en: "Agent", ja: "担当", zh: "负责" })} value={agentName ?? routine.agent_id} />
-          <DetailField label={t({ ko: "실행 방식", en: "Input target", ja: "入力先", zh: "输入目标" })} value={routine.effective_execution_mode ?? "-"} />
+          {onModeChange ? (
+            <div className="min-w-0 py-1.5">
+              <dt className="text-xs leading-4 text-[var(--fg-muted)]">{modeLabel}</dt>
+              <dd className="m-0 mt-0.5">
+                <Select aria-label={modeLabel} value={routine.effective_execution_mode ?? null} options={modes} disabled={modePending}
+                  hint={t({ ko: "다음 실행부터 적용", en: "Applies from the next run", ja: "次回実行から適用", zh: "从下次运行起生效" })}
+                  onChange={(value) => { const mode = modes.find((option) => option.value === value); if (mode) onModeChange(mode.value); }} />
+              </dd>
+            </div>
+          ) : <DetailField label={modeLabel} value={routine.effective_execution_mode ?? "-"} />}
           {routine.pause_reason ? (
             <DetailField label={t({ ko: "멈춘 이유", en: "Why paused", ja: "停止理由", zh: "暂停原因" })} value={routine.pause_reason} />
           ) : null}
         </dl>
+        {agent && onModeChange ? (
+          <div className="flex min-w-0 flex-col gap-1.5 pt-2">
+            <AgentExecutionNodeSelect key={agent.id} agentId={agent.id} provider={(agent.cli_provider || (agent as { provider?: string }).provider)?.trim() || "claude"} tr={(ko, en) => t({ ko, en, ja: en, zh: en })} />
+            <p className={note}>{t({ ko: "이 에이전트의 모든 입력에 적용됩니다.", en: "Applies to all inputs for this agent.", ja: "このエージェントの全入力に適用されます。", zh: "适用于此智能体的所有输入。" })}</p>
+          </div>
+        ) : null}
         <details className="group">
           <summary className={cx("flex min-h-11 w-fit cursor-pointer select-none items-center rounded-[var(--r-sm)] text-[13px] font-medium text-[var(--fg-dim)] min-[900px]:min-h-8", focusRing)}>
             <ChevronRight size={14} aria-hidden className="mr-1 transition-transform group-open:rotate-90" />
@@ -262,7 +324,8 @@ export function RoutineDetailBody({ routine, threadUrl, runs, runsLoading, runsE
                     <StatusDot tone={DOT_TONE[runStatusTone(run.status)]} />{runLabel(run)}
                   </span>
                 </div>
-                <RoutineRunResultPayload error={run.error} result={run.result_json} t={t} />
+                <RoutineRunResultPayload error={run.error} result={run.result_json} wakeOnCheck={routine.wake_on_check} t={t} />
+                <RoutineRunDiagnostics sections={run.discord_log_sections} t={t} />
               </li>
             ))}
           </ul>

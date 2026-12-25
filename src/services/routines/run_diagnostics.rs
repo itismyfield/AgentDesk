@@ -77,6 +77,14 @@ pub async fn inputs(
         let source = trigger["source"].as_str().unwrap_or_default();
         let status = trigger["status"].as_str().unwrap_or("received");
         inputs.push_str(&format!("\ntrigger: {source} ({status})"));
+        if source == "check" {
+            inputs.push_str(&format!(
+                "\nexitCode: {}\nstdout: {}\nstderr: {}",
+                trigger["exitCode"],
+                sanitize_code_block(&super::trigger::diagnostic_output(trigger, true)),
+                sanitize_code_block(&super::trigger::diagnostic_output(trigger, false)),
+            ));
+        }
     }
     record(store, &claimed.run_id, "js_inputs", &inputs).await
 }

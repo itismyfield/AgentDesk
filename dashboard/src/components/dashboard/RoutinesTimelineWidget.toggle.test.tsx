@@ -6,6 +6,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RoutineRecord } from "../../api";
+import type { Agent } from "../../types";
 import { ToastProvider } from "../common/overlay/ToastProvider";
 import type { TFunction } from "./model";
 
@@ -17,6 +18,8 @@ const api = vi.hoisted(() => ({
   resumeRoutine: vi.fn(),
 }));
 vi.mock("../../api", () => api);
+const roster = vi.hoisted(() => ({ agents: null as Agent[] | null }));
+vi.mock("../../contexts/WorkspaceContext", () => ({ useWorkspaceAgents: () => roster.agents }));
 vi.mock("../../contexts/SettingsContext", () => ({ useSettings: () => ({ settings: { language: "ko" } }) }));
 
 import RoutinesPageView from "../RoutinesPageView";
@@ -65,6 +68,7 @@ describe("RoutinesTimelineWidget pause and resume", () => {
   const switchOf = (id: string) => container.querySelector<HTMLInputElement>(`[data-testid='routine-switch-${id}']`)!;
 
   beforeEach(async () => {
+    roster.agents = null;
     api.getRoutines.mockReset();
     api.getRoutineRuns.mockReset().mockResolvedValue([]);
     api.getDiscordChannelInfo.mockReset().mockResolvedValue({});
@@ -187,6 +191,7 @@ describe("RoutinesTimelineWidget pause and resume", () => {
     expect(api.getRoutineRuns).toHaveBeenCalledWith("early", 8);
     const dialog = document.querySelector("[role='dialog']")!;
     expect(dialog.textContent).toContain("일시정지");
+    expect(dialog.querySelector("[role='combobox'][aria-label='실행 방식']")).toBeNull();
     await click(dialog.querySelector<HTMLButtonElement>("button[aria-label='상세 닫기']")!);
     await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
     expect(day(early).getAttribute("aria-pressed")).toBe("true");
@@ -280,6 +285,103 @@ describe("RoutinesTimelineWidget pause and resume", () => {
     vi.useRealTimers();
   });
 
+  it("updates execution mode optimistically and rolls back a rejected PATCH", async () => {
+    const row = { ...routine("mode", "enabled"), execution_mode: "thread", effective_execution_mode: "thread" };
+    api.getRoutines.mockResolvedValue([row]);
+    const pending = deferred<Response>();
+    const fetchPatch = vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValueOnce(Response.json({ error: "mode unavailable" }, { status: 409 }));
+    vi.stubGlobal("fetch", fetchPatch);
+    await mount();
+    await act(async () => container.querySelector<HTMLButtonElement>("[data-row='mode']")!.click());
+    const mode = () => document.querySelector<HTMLButtonElement>("[role='combobox'][aria-label='실행 방식']")!;
+    const choose = async (label: string) => {
+      await act(async () => mode().click());
+      const option = [...document.querySelectorAll<HTMLElement>("[role='option']")].find((el) => el.textContent?.trim() === label)!;
+      await act(async () => option.click());
+      await flush();
+    };
+    expect(mode()).not.toBeNull();
+    expect(mode().textContent).toContain("새 스레드");
+    await choose("채널");
+    expect(fetchPatch).toHaveBeenCalledTimes(1);
+    expect(fetchPatch.mock.calls[0][0]).toBe("/api/routines/mode");
+    expect(fetchPatch.mock.calls[0][1]).toMatchObject({ method: "PATCH", body: '{"execution_mode":"channel"}' });
+    expect(mode().textContent).toContain("채널");
+    expect(mode().disabled).toBe(true);
+    expect(switchOf("mode").disabled).toBe(true);
+    const updated = { ...row, execution_mode: "channel", effective_execution_mode: "channel", execution_compatibility: "explicit" };
+    api.getRoutines.mockResolvedValue([updated]);
+    await act(async () => pending.resolve(Response.json({ routine: updated })));
+    await flush();
+    expect(mode().textContent).toContain("채널");
+    expect(mode().disabled).toBe(false);
+    await choose("새 스레드");
+    expect(fetchPatch).toHaveBeenCalledTimes(2);
+    expect(mode().textContent).toContain("채널");
+    expect(document.body.textContent).toContain("mode unavailable");
+  });
+
+  it("restricts script mode for wake and one-shot, and keeps detached and ended routines read-only", async () => {
+    const rows = [
+      { ...routine("once", "enabled"), one_shot: true },
+      { ...routine("wake", "enabled"), wake_on_check: true },
+      routine("detached", "detached"),
+      { ...routine("ended", "paused"), pause_reason: "completed" },
+    ].map((row) => ({ ...row, effective_execution_mode: "thread" }));
+    api.getRoutines.mockResolvedValue(rows);
+    await mount();
+    const mode = () => document.querySelector<HTMLButtonElement>("[role='combobox'][aria-label='실행 방식']");
+    for (const row of rows) {
+      await act(async () => container.querySelector<HTMLButtonElement>(`[data-row='${row.id}']`)!.click());
+      if (row.status === "enabled") {
+        expect(mode()).not.toBeNull();
+        await act(async () => mode()!.click());
+        const labels = [...document.querySelectorAll<HTMLElement>("[role='option']")].map((el) => el.textContent?.trim());
+        expect(labels).toEqual(["채널", "새 스레드"]);
+        await act(async () => mode()!.click());
+      } else {
+        expect(mode()).toBeNull();
+      }
+      await act(async () => document.querySelector<HTMLButtonElement>("[role='dialog'] button[aria-label='상세 닫기']")!.click());
+    }
+  });
+
+  it("edits the actual agent's shared execution node through the existing selector", async () => {
+    roster.agents = [{
+      id: "agent-fixture", role_id: "agent-role", name: "Fixture Agent", name_ko: "시험 에이전트",
+      cli_provider: "codex", avatar_emoji: "", personality: null, status: "idle",
+      stats_tasks_done: 0, stats_tokens: 0, created_at: 0,
+    }];
+    api.getRoutines.mockResolvedValue([{ ...routine("node", "enabled"), agent_id: "agent-role", effective_execution_mode: "thread" }]);
+    const fetchNode = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === "/api/cluster/nodes") return Response.json({ cluster: { enabled: true }, nodes: [
+        { instance_id: "fixture-node", hostname: "Fixture device", status: "online", effective_role: "worker", capabilities: {},
+          execution_readiness: { providers: { codex: { eligible: true, reasons: [] } } } },
+      ] });
+      if (url === "/api/agents/agent-fixture/execution-node") return init?.method === "PUT"
+        ? Response.json({ default_node_id: "fixture-node" })
+        : Response.json({ default_node_id: null, routing_enforced: true });
+      throw new Error(`Unexpected fixture request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchNode);
+    await mount();
+    await act(async () => container.querySelector<HTMLButtonElement>("[data-row='node']")!.click());
+    await flush();
+    const combo = document.querySelector<HTMLButtonElement>("[role='combobox'][aria-label='우선 실행 장비']")!;
+    expect(combo).not.toBeNull();
+    expect(document.querySelector("[data-testid='routine-detail']")!.textContent).toContain("이 에이전트의 모든 입력에 적용됩니다.");
+    await act(async () => combo.click());
+    const option = [...document.querySelectorAll<HTMLElement>("[role='option']")].find((el) => el.textContent?.includes("Fixture device"))!;
+    await act(async () => option.click());
+    const save = [...document.querySelectorAll<HTMLButtonElement>("[role='dialog'] button")].find((button) => button.textContent === "저장")!;
+    await act(async () => save.click());
+    await flush();
+    const writes = fetchNode.mock.calls.filter(([, init]) => init?.method === "PUT");
+    expect(writes).toHaveLength(1);
+    expect(writes[0][0]).toBe("/api/agents/agent-fixture/execution-node");
+    expect(writes[0][1]?.body).toBe('{"default_node_id":"fixture-node"}');
+  });
+
   it("shows historical results without exposing retired run placement", async () => {
     const row = routine("history", "enabled");
     api.getRoutines.mockResolvedValue([row]);
@@ -288,7 +390,8 @@ describe("RoutinesTimelineWidget pause and resume", () => {
         finished_at: null, error: null, result_json: { outcome_summary: "이전 실행 성공" },
         run_spec: { placement: { execution_instance_id: "historical-instance", fallback_reason: "placement_inactive" } } },
       { id: "current", routine_id: row.id, status: "failed", started_at: row.created_at,
-        finished_at: null, error: "현재 실행 실패", result_json: null },
+        finished_at: null, error: "현재 실행 실패", result_json: null,
+        discord_log_sections: { outcome: "diagnostic 4", js_action: "diagnostic 3", started: "diagnostic 1", js_inputs: "diagnostic 2", unexpected: "do not display" } },
     ]);
     await mount();
     await act(async () => container.querySelector<HTMLButtonElement>('[data-row="history"]')!.click());
@@ -300,6 +403,28 @@ describe("RoutinesTimelineWidget pause and resume", () => {
     expect(history).not.toContain("historical-instance");
     expect(history).not.toContain("실행 위치 미확인");
     expect(document.querySelector("[data-testid='routine-execution-node']")).toBeNull();
+    const diagnostics = [...document.querySelectorAll<HTMLDetailsElement>("[data-testid='routine-run-history'] details")].find((element) => element.querySelector("summary")?.textContent?.trim() === "진단")!;
+    expect(diagnostics?.open).toBe(false);
+    await act(async () => diagnostics.querySelector("summary")!.click());
+    expect([...diagnostics.querySelectorAll("pre")].map((entry) => entry.textContent)).toEqual(["diagnostic 1", "diagnostic 2", "diagnostic 3", "diagnostic 4"]);
+    expect(diagnostics.textContent).not.toContain("do not display");
+  });
+
+  it("shows the bounded stderr of an unmet wake check in the existing raw result", async () => {
+    const row = { ...routine("wake-output", "enabled"), wake_on_check: true };
+    const stderr = "x".repeat(900) + " end-of-stderr";
+    api.getRoutines.mockResolvedValue([row]);
+    api.getRoutineRuns.mockResolvedValue([{
+      id: "wake-run", routine_id: row.id, status: "skipped", started_at: row.created_at,
+      finished_at: null, error: null, result_json: { reason: "check_not_met", exitCode: 1, stderr },
+    }]);
+    await mount();
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-row="wake-output"]')!.click());
+    await flush();
+    const raw = document.querySelector<HTMLDetailsElement>("[data-testid='routine-run-history'] details")!;
+    expect(raw.open).toBe(false);
+    await act(async () => raw.querySelector("summary")!.click());
+    expect(JSON.parse(raw.querySelector("pre")!.textContent!)).toEqual({ reason: "check_not_met", exitCode: 1, stderr });
   });
 
   const enT: TFunction = (translations) => translations.en;

@@ -16,6 +16,25 @@ use crate::utils::format::safe_prefix;
 
 pub(super) const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 pub(super) const CHECK_OUTPUT_LIMIT: usize = 4096;
+const STDERR_LIMIT: usize = 1024;
+
+pub(super) fn diagnostic_output(result: &Value, stdout: bool) -> String {
+    let (key, truncated, limit) = if stdout {
+        ("stdout", "stdoutTruncated", CHECK_OUTPUT_LIMIT)
+    } else {
+        ("stderr", "stderrTruncated", STDERR_LIMIT)
+    };
+    let text = result[key].as_str().unwrap_or_default();
+    if result[truncated] == true || result["captureIncomplete"] == true || text.len() > limit {
+        return "[truncated output omitted]".into();
+    }
+    let masked = crate::utils::redact::redact_known_secrets(text);
+    let Some(masked) = crate::domain::tool_summary::safe_section(&masked) else {
+        return "[unsafe output omitted]".into();
+    };
+    safe_prefix(&masked, limit).to_owned()
+}
+
 pub(super) fn wake_action(
     script: &LoadedRoutineScript,
     input: Option<&Value>,
@@ -31,7 +50,10 @@ pub(super) fn wake_action(
         bail!("wake check terminated without an exit code");
     }
     if result["exitCode"] != 0 {
-        return RoutineAction::validate(json!({"action": "skip", "reason": "check_not_met"}));
+        return RoutineAction::validate(json!({
+            "action": "skip", "reason": "check_not_met",
+            "result": {"reason": "check_not_met", "exitCode": result["exitCode"], "stderr": diagnostic_output(&result, false)}
+        }));
     }
     let mut prompt = wake_prompt(&script.metadata)?.to_owned();
     let output = result["stdout"].as_str().unwrap_or_default();
@@ -64,11 +86,14 @@ pub(super) fn run_check(script: &LoadedRoutineScript, input: Option<&Value>) -> 
     let mut trigger = match check_output(script, input) {
         Ok(output) => {
             let stdout = String::from_utf8_lossy(&output.stdout.bytes);
+            let stderr = String::from_utf8_lossy(&output.stderr.bytes);
             json!({
                 "status": "exited", "exitCode": output.status.code(),
                 "stdout": safe_prefix(&stdout, CHECK_OUTPUT_LIMIT),
-                "stdoutTruncated": stdout.len() > CHECK_OUTPUT_LIMIT,
-                "stderr": safe_prefix(&String::from_utf8_lossy(&output.stderr.bytes), 1024),
+                "stdoutTruncated": output.stdout.dropped() != 0 || stdout.len() > CHECK_OUTPUT_LIMIT,
+                "stderr": safe_prefix(&stderr, STDERR_LIMIT),
+                "stderrTruncated": output.stderr.dropped() != 0 || stderr.len() > STDERR_LIMIT,
+                "captureIncomplete": output.capture_incomplete,
             })
         }
         Err(error) => {
