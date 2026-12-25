@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
@@ -17,8 +17,8 @@ use super::{
 use crate::config::WorkspaceConfig;
 use crate::domain::decision_options::AskOption;
 use crate::domain::pipeline::{
-    Candidate, Case, Definition, Desk, Executor, ItemStatus, Outcome, Owner, Plan, Run, Stage,
-    StageView, State, Tool,
+    Candidate, Case, Definition, Desk, Executor, Failure, ItemStatus, Outcome, Owner, Plan, Run,
+    Stage, StageView, State, Tool,
 };
 use crate::utils::github_links::pull_request;
 
@@ -775,17 +775,78 @@ pub async fn submit(
     actor: &str,
 ) -> Result<(bool, Plan)> {
     let uid = item_of(pool, id).await?;
-    change(pool, workspaces, uid, false, actor, |open| {
-        let run = open.case.runs.iter().find(|run| run.id == id);
-        let run = run.ok_or_else(|| missing("run", id))?;
-        let held = run.evidence[TOKEN].as_str();
-        if held != token || held.is_none() && run.owner == Owner::Server {
-            let rule = "이 실행을 맡은 쪽만 결과를 낼 수 있습니다.";
-            return Err(conflict("token_mismatch", rule));
-        }
-        Ok(open.case.settle(id, report)?)
-    })
-    .await
+    let mut tx = pool.begin().await?;
+    let mut open = open(&mut tx, uid, false, workspaces).await?;
+    let run = open.case.runs.iter().find(|run| run.id == id);
+    let run = run.ok_or_else(|| missing("run", id))?;
+    let held = run.evidence[TOKEN].as_str();
+    if held != token || held.is_none() && run.owner == Owner::Server {
+        let rule = "이 실행을 맡은 쪽만 결과를 낼 수 있습니다.";
+        return Err(conflict("token_mismatch", rule));
+    }
+    let checked = ci_evidence(&mut tx, &open, run, report).await?;
+    let report = checked.as_ref().unwrap_or(report);
+    let settle = |open: &mut Open| Ok(open.case.settle(id, report)?);
+    let changed = change_open(&mut tx, &mut open, actor, settle).await?;
+    tx.commit().await?;
+    close_down(pool, &open.project.id).await?;
+    Ok(changed)
+}
+
+async fn ci_evidence(
+    conn: &mut PgConnection,
+    open: &Open,
+    run: &Run,
+    report: &Value,
+) -> Result<Option<Value>> {
+    let measures = &report["measures"];
+    if run.executor.tool().map(String::as_str) != Some("ci_status")
+        || report["status"] != "ok"
+        || measures["required_failed"].as_u64().unwrap_or(0) == 0
+        || measures["ci_failure_evidence"]["complete"] != true
+    {
+        return Ok(None);
+    }
+    let mut checked = report.clone();
+    let evidence = &mut checked["measures"]["ci_failure_evidence"];
+    let Some(repo) = open.item.repo.as_deref().filter(|repo| !repo.is_empty()) else {
+        *evidence = Value::Null;
+        return Ok(Some(checked));
+    };
+    let failures = Vec::<Failure>::deserialize(&report["failures"]).unwrap_or_default();
+    let tests: BTreeSet<_> = failures.into_iter().flat_map(|by| by.tests).collect();
+    let given = evidence["observations"].as_array().into_iter().flatten();
+    let here = |by: &&Value| {
+        let named = by["repo"].as_str();
+        by["source"] == "main" && named.is_some_and(|name| name.eq_ignore_ascii_case(repo))
+    };
+    let mut observations: Vec<_> = given.filter(here).cloned().collect();
+    let seen: Vec<(String, Uuid, Uuid, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT DISTINCT ON (t.test) t.test, r.id, i.uid, r.settled_at
+         FROM stage_runs r JOIN project_items i ON i.uid = r.item_uid
+         CROSS JOIN LATERAL jsonb_array_elements(CASE jsonb_typeof(r.failures)
+             WHEN 'array' THEN r.failures ELSE '[]'::jsonb END) f
+         CROSS JOIN LATERAL jsonb_array_elements_text(CASE jsonb_typeof(f->'tests')
+             WHEN 'array' THEN f->'tests' ELSE '[]'::jsonb END) t(test)
+         WHERE LOWER(i.repo) = LOWER($1) AND i.uid <> $2 AND i.eval IS NULL
+           AND r.owner = 'server' AND r.outcome = 'failed' AND r.executor->>'tool' = 'ci_status'
+           AND r.executor->>'type' = 'tool' AND r.verdict->'report'->>'status' = 'ok'
+           AND jsonb_typeof(r.verdict->'report'->'measures'->'required_failed') = 'number'
+           AND r.verdict->'report'->'measures'->'required_failed' > '0'::jsonb
+           AND r.settled_at BETWEEN $4::TIMESTAMPTZ - INTERVAL '24 hours' AND $4
+           AND t.test = ANY($3) ORDER BY t.test, r.settled_at DESC",
+    )
+    .bind(repo)
+    .bind(run.item_uid)
+    .bind(tests.into_iter().collect::<Vec<_>>())
+    .bind(open.case.now)
+    .fetch_all(conn)
+    .await?;
+    observations.extend(seen.into_iter().map(|(test, id, item, at)| {
+        json!({"test": test, "repo": repo, "source": "item", "run_id": id, "item_uid": item, "failed_at": at})
+    }));
+    *evidence = json!({"complete": true, "repo": repo, "observations": observations});
+    Ok(Some(checked))
 }
 
 pub async fn choose(
