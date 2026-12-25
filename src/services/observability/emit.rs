@@ -5,8 +5,8 @@ use serde_json::{Map, Value, json};
 use super::events;
 use super::helpers::{normalize_string, queued_quality_event};
 use super::metrics;
-use super::pg_io::insert_turn_completion;
 use super::turn_lifecycle;
+use super::worker::store_turn_completion;
 use super::{
     AgentQualityEvent, CounterBucket, CounterDelta, CounterKey, InvariantViolation, QueuedEvent,
     QueuedQualityEvent, WorkerMessage, runtime,
@@ -107,7 +107,7 @@ pub async fn record_turn_completion(
         false,
         None,
     );
-    insert_turn_completion(
+    store_turn_completion(
         conn,
         queued_quality_event(&quality).as_ref(),
         finished.as_ref().map(|draft| &draft.queued),
