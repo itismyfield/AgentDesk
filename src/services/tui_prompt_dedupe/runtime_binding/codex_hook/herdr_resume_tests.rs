@@ -179,6 +179,60 @@ fn first_resumed_herdr_startup_hook_cannot_publish_the_resume_source() {
     assert_eq!(fixture.binding().relay_last_offset, Some(fixture.offset));
 }
 
+#[test]
+fn a_first_turn_binds_its_late_rollout_without_another_hook() {
+    use binding_events::BindingTarget;
+
+    let fixture = Fixture::new(false, false);
+    let events = || binding_events::binding_events_since(812812, 0).unwrap();
+    let unwritten = fixture.source.path.with_extension("unwritten");
+    std::fs::rename(&fixture.source.path, &unwritten).unwrap();
+    assert_eq!(
+        fixture.hook(&fixture.source),
+        IngressOutcome::Durable(DurableKind::Pending)
+    );
+    resolve_pending_codex_sources();
+    assert_eq!(events().len(), 1, "an unwritten rollout stays pending");
+
+    std::fs::rename(&unwritten, &fixture.source.path).unwrap();
+    resolve_pending_codex_sources();
+    resolve_pending_codex_sources();
+    let bound = events();
+    assert_eq!(bound.len(), 2);
+    assert!(
+        matches!(&bound[1].new, BindingTarget::Resolved { pending_seq: 1, source }
+        if *source == fixture.source)
+    );
+    assert_eq!(bound[1].cause, binding_events::BindingCause::Startup);
+    assert_eq!(
+        fixture.binding().output_path,
+        fixture.source.path.display().to_string()
+    );
+}
+
+#[test]
+fn replaced_execution_cannot_publish_a_late_rollout() {
+    let fixture = Fixture::new(false, false);
+    let unwritten = fixture.source.path.with_extension("unwritten");
+    std::fs::rename(&fixture.source.path, &unwritten).unwrap();
+    assert_eq!(
+        fixture.hook(&fixture.source),
+        IngressOutcome::Durable(DurableKind::Pending)
+    );
+    let pending = binding_events::binding_events_since(812812, 0).unwrap();
+    let logical = &fixture.context.tmux_session;
+    install_herdr_execution(logical, "later-nonce");
+    std::fs::rename(unwritten, &fixture.source.path).unwrap();
+    resolve_pending_codex_sources();
+    release_herdr_execution(logical, "later-nonce");
+    assert_eq!(
+        binding_events::binding_events_since(812812, 0).unwrap(),
+        pending
+    );
+    assert!(fixture.marker().is_none());
+    assert!(fixture.binding().output_path.is_empty());
+}
+
 /// Another test thread holding STATE or REVISIONS is not marker IO under this thread's binding
 /// publication; marker IO inside this thread's publication is rejected.
 #[test]
