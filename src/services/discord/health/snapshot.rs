@@ -242,8 +242,7 @@ async fn watcher_state_snapshot_for_shared(
         return None;
     }
 
-    let tmux_session_alive =
-        SessionEnrichment::probe_tmux_session_alive(authoritative_tmux_session.as_deref()).await;
+    let tmux_session_alive = None;
     let desynced = session.desynced;
     let relay_health = health_observation::channel_relay_health(
         provider_name,
@@ -349,7 +348,6 @@ async fn build_health_snapshot_inner(
                 health_observation::ChannelPass {
                     entry,
                     provider_kind: &provider_kind,
-                    deadline,
                 },
                 provider_probe.mailbox_snapshots.iter(),
                 health_observation::Sinks {

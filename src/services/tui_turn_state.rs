@@ -150,10 +150,7 @@ pub fn provider_runtime_has_structured_jsonl_turn_state(
     if !provider_has_jsonl {
         return false;
     }
-    !matches!(
-        runtime_kind,
-        Some(RuntimeHandoffKind::LegacyTmuxWrapper | RuntimeHandoffKind::ProcessBackend)
-    )
+    runtime_kind != Some(RuntimeHandoffKind::LegacyTmuxWrapper)
 }
 
 pub fn jsonl_ready_for_input(

@@ -86,7 +86,6 @@ impl Snapshot {
                 None | Some(RuntimeHandoffKind::LegacyTmuxWrapper) => true,
                 Some(RuntimeHandoffKind::ClaudeTui) => self.provider == ProviderKind::Claude,
                 Some(RuntimeHandoffKind::CodexTui) => self.provider == ProviderKind::Codex,
-                Some(RuntimeHandoffKind::ProcessBackend) => false,
             };
             let ended_marker = trace.marker == HostKindMarker::Absent
                 || absent == Scope::HistoricalInventory && trace.marker.names_a_session_host();
@@ -197,7 +196,6 @@ impl Snapshot {
             }
             if trace.process.is_some()
                 || !(trace.marker == HostKindMarker::Absent || trace.marker.names_a_session_host())
-                || matches!(trace.runtime, Ok(Some(RuntimeHandoffKind::ProcessBackend)))
             {
                 return hold("foreign_candidate_trace");
             }
