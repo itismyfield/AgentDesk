@@ -134,10 +134,10 @@ mod diagnostics {
             restored.write_text(mutant, encoding="utf-8")
             self.assertEqual(forbidden_ledger_files(ledger), [restored])
 
-    def test_only_the_direct_injection_ledger_reaches_the_keyless_writer(self):
+    def test_no_product_code_reaches_a_keyless_writer(self):
         callers = {
             path.relative_to(ROOT).as_posix()
             for path in product_files(ROOT / "src")
             if re.search(r"\bkeyless::", path.read_text()) and re.search(r"\bkeyless::", production(path))
         }
-        self.assertEqual(callers, {"src/services/tui_input/human_frame/history.rs"})
+        self.assertEqual(callers, set())

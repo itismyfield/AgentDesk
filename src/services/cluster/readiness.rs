@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::config::Config;
+use crate::db::intake_outbox::IntakeOutboxRow;
 use crate::domain::provider_auth_profile::ProviderAuthProfileDef;
 use crate::services::{platform, provider::ProviderKind, provider_auth, provider_auth_profile};
 
@@ -109,7 +110,7 @@ fn probe_is_fresh(probe: &ExecutionProbe, now: i64) -> bool {
 fn provider_reasons(
     evidence: Option<&ProviderEvidence>,
     provider: &str,
-    profile: &str,
+    profile: Option<&str>,
 ) -> Vec<String> {
     let Some(evidence) = evidence else {
         return vec!["provider_not_probed".into()];
@@ -125,7 +126,9 @@ fn provider_reasons(
         .iter()
         .find(|entry| entry.id == provider)
         .is_none_or(|entry| entry.auth.has_credential_detector());
-    if credentials_detectable && evidence.credential_profiles.get(profile) != Some(&true) {
+    if credentials_detectable
+        && profile.is_some_and(|id| evidence.credential_profiles.get(id) != Some(&true))
+    {
         reasons.push(
             if evidence.failure.as_deref() == Some("credential_probe_timeout") {
                 "provider_credential_probe_timeout"
@@ -149,7 +152,7 @@ pub async fn gateway_execution_reasons(provider: &ProviderKind) -> Vec<String> {
                 provider_reasons(
                     p.providers.get(provider.as_str()),
                     provider.as_str(),
-                    &profile,
+                    Some(&profile),
                 )
             })
     }) {
@@ -175,7 +178,7 @@ fn gateway_probe_reasons(
     profile: &str,
 ) -> Vec<String> {
     match result {
-        Ok(evidence) => provider_reasons(Some(&evidence), provider.as_str(), profile),
+        Ok(evidence) => provider_reasons(Some(&evidence), provider.as_str(), Some(profile)),
         Err(ProbeError::Timeout) => vec!["provider_probe_timeout".into()],
         Err(_) => vec!["execution_evidence_unavailable".into()],
     }
@@ -202,7 +205,7 @@ pub fn gateway_capable_peer<'a>(
         let ready = |capabilities: &Value| {
             let probe = published_probe(capabilities, now).ok()?;
             let evidence = probe.providers.get(provider.as_str());
-            Some(provider_reasons(evidence, provider.as_str(), &profile).is_empty())
+            Some(provider_reasons(evidence, provider.as_str(), Some(&profile)).is_empty())
         };
         let capabilities = &node["capabilities"];
         let current = holds_token(capabilities);
@@ -227,7 +230,7 @@ pub(crate) fn local_node() -> Value {
 pub(crate) fn evaluate(
     node: &Value,
     provider: &str,
-    auth_profile: &str,
+    auth_profile: Option<&str>,
     now: i64,
 ) -> ReadinessReport {
     let mut reasons: Vec<String> = Vec::new();
@@ -291,13 +294,26 @@ pub(crate) fn expected_auth_profile(provider: &str, channel: &str, agent: &str) 
         .unwrap_or_else(|| "default".into())
 }
 
-pub(crate) fn evaluate_declared(node: &Value, provider: &str, profile: &str) -> ReadinessReport {
+pub(crate) fn input_auth_profile(row: &IntakeOutboxRow) -> Option<String> {
+    let adopted = row
+        .routing_plan
+        .as_ref()
+        .and_then(|plan| plan.pointer("/home_proof/auth_profile"))
+        .is_some_and(Value::is_null);
+    (!adopted).then(|| expected_auth_profile(&row.provider, &row.channel_id, &row.agent_id))
+}
+
+pub(crate) fn evaluate_declared(
+    node: &Value,
+    provider: &str,
+    profile: Option<&str>,
+) -> ReadinessReport {
     placement_readiness(node, provider, profile, false)
 }
 pub(crate) fn placement_readiness(
     node: &Value,
     provider: &str,
-    profile: &str,
+    profile: Option<&str>,
     required: bool,
 ) -> ReadinessReport {
     let legacy = node
@@ -330,7 +346,7 @@ pub fn attach_diagnostics(node: &mut Value) {
         .flatten()
         .filter_map(Value::as_str)
         .map(|p| {
-            let report = evaluate(node, p, &expected_auth_profile(p, "", ""), now);
+            let report = evaluate(node, p, Some(&expected_auth_profile(p, "", "")), now);
             (p.to_owned(), with_forwarding(report, node))
         })
         .collect();

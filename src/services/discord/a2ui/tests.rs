@@ -372,3 +372,61 @@ fn modal_select_choices_reach_submission() {
     let (action, close) = card.activate(0, Some(&["1".to_owned()])).unwrap();
     assert!(action.is_some() && !close);
 }
+
+fn click_card_button(picker: Option<&str>, event: Value) -> Value {
+    let mut children = Vec::new();
+    let mut nodes = vec![
+        json!({"id":"go","component":"Button","child":"label","action":{"event":event}}),
+        json!({"id":"label","component":"Text","text":"Go"}),
+    ];
+    if let Some(kind) = picker {
+        for id in ["first", "second"] {
+            children.push(id);
+            nodes.push(json!({
+                "id":id,"component":kind,"variant":"multipleSelection","submitOnSelect":false,
+                "value":{"@path":format!("/{id}")},
+                "options":[{"label":"A","value":"a"},{"label":"B","value":"b"}]
+            }));
+        }
+    }
+    let button = children.len();
+    children.push("go");
+    nodes.push(json!({"id":"root","component":"Column","children":children}));
+    let mut card = Surface::publication(&json!({"version":"1.0","createSurface":{
+        "surfaceId":"survey","catalogId":super::OPENUI,"components":nodes,
+        "dataModel":{"first":[],"second":[],"topic":"food"}
+    }}))
+    .unwrap();
+    for index in 0..button {
+        let (action, _) = card
+            .activate(index, Some(&["a".into(), "b".into()]))
+            .unwrap();
+        assert!(action.is_none());
+        card = Surface::publication(&card.snapshot()).unwrap();
+    }
+    card.activate(button, None).unwrap().0.unwrap()["action"]["context"].clone()
+}
+
+#[test]
+fn button_defaults_to_saved_selections() {
+    for kind in ["ChoicePicker", "Select"] {
+        assert_eq!(
+            click_card_button(Some(kind), json!({"name":"go"})),
+            json!({"first":["a","b"],"second":["a","b"],"topic":"food"})
+        );
+    }
+}
+
+#[test]
+fn button_preserves_explicit_context() {
+    let event = json!({"name":"go","context":{"picked":{"@path":"/first"}}});
+    assert_eq!(
+        click_card_button(Some("Select"), event),
+        json!({"picked":["a","b"]})
+    );
+}
+
+#[test]
+fn button_without_picker_defaults_to_empty_context() {
+    assert_eq!(click_card_button(None, json!({"name":"go"})), json!({}));
+}

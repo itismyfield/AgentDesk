@@ -7,7 +7,6 @@ DESCRIPTIONS = {
     'AGENTDESK_BINDING_CONTEXT': 'Hook capture reads this value without consulting mutable markers.',
     'AGENTDESK_CATCH_UP_SCAN_PACE_MS': '`AGENTDESK_CATCH_UP_SCAN_PACE_MS` overrides the gap (0 disables — used by tests and by operators who want the old unthrottled behaviour).',
     'AGENTDESK_CODEX_DIRECT_TUI_HOOKS': 'Direct TUI hooks are on unless `AGENTDESK_CODEX_DIRECT_TUI_HOOKS` is "0", "false", "off" or "no".',
-    'AGENTDESK_CODEX_DIRECT_TUI_SOURCE_MODE': 'Validated once at startup; no active nonce or new launch reparses mutable env.',
     'AGENTDESK_CONFIG': '`$AGENTDESK_CONFIG` selects an explicit config path before the normal root search.',
     'AGENTDESK_E2E_CHANNEL_IDS': 'The HTTP route subtree is mounted only when `AGENTDESK_E2E_CONTROL=1` was present when dcserver started, and every operation is restricted to channel IDs captu…',
     'AGENTDESK_E2E_CONTROL': 'The HTTP route subtree is mounted only when `AGENTDESK_E2E_CONTROL=1` was present when dcserver started, and every operation is restricted to channel IDs captu…',

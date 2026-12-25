@@ -1,116 +1,67 @@
 use super::*;
 use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
-use crate::services::discord::adk_session;
 
-pub(super) fn resolve_channel_id(
-    adk_session_name: Option<&str>,
-    shared: &Arc<SharedData>,
-    channel_id: ChannelId,
-) -> Option<u64> {
-    adk_session_name
-        .and_then(adk_session::parse_thread_channel_id_from_name)
-        .or_else(|| {
-            shared
-                .dispatch
-                .thread_parents
-                .contains_key(&channel_id)
-                .then_some(channel_id.get())
-        })
-}
-
-/// Where a turn runs and the routing it owns. Nothing is written until its mailbox claim
-/// succeeds, so a turn that has not claimed cannot be taken for the channel's owner.
 pub(super) type Route = crate::services::turn_orchestrator::QueuedRoute;
+
+pub(super) enum Mismatch {
+    RejectFront,
+    KeepFront(String),
+}
 
 pub(super) async fn turn_binding(
     deps: &IntakeDeps<'_>,
-    route: Route,
+    (channel, route): (ChannelId, Route),
     parent: Option<&(ChannelId, Option<String>)>,
     (uploads, taken): (&mut PendingUploads, Option<(usize, bool)>),
-) -> Option<ResolvedThreadRoleBinding> {
+) -> Result<ResolvedThreadRoleBinding, Mismatch> {
     let shared = deps.shared;
-    let channel = route.target;
     let data = shared.core.lock().await;
     let name = data
         .sessions
         .get(&channel)
         .and_then(|s| s.channel_name.clone());
     drop(data);
-    let target = || resolve_thread_role_binding(channel, name.as_deref(), parent);
-    let Some(role) = route.role else {
-        return Some(target());
-    };
-    let alternate = direct_role_binding(role, None);
-    if crate::services::discord::e2e_control::is_e2e_channel(channel) {
-        let pinned = target();
-        let compatible = pinned
+    let binding = resolve_thread_role_binding(channel, name.as_deref(), parent);
+    let parent_matches = route
+        .parent
+        .map_or(Some(true), |id| parent.map(|(verified, _)| *verified == id));
+    let role_matches = route.role.map_or(Some(true), |id| {
+        if id != channel || binding.memory_channel_id(channel) != id {
+            return Some(false);
+        }
+        binding
             .role_binding
             .as_ref()
-            .zip(alternate.as_ref())
-            .is_some_and(|(a, b)| {
-                a.provider == b.provider
-                    && a.model == b.model
-                    && a.reasoning_effort == b.reasoning_effort
-            });
-        if !compatible {
-            if let Some((count, cleared)) = taken {
-                uploads.truncate(count);
-                let restore = crate::services::discord::admin_host_guard::return_intake_input;
-                restore(shared, channel, (std::mem::take(uploads), Some(cleared))).await;
-            }
-            let refusal = format!("dispatch role {role} conflicts with E2E channel {channel}");
-            tracing::warn!(channel_id = channel.get(), "{refusal}");
-            host_refusal::notify(deps.http, shared, (channel, channel), refusal).await;
-            return None;
-        }
-    }
-    Some(ResolvedThreadRoleBinding::direct(alternate))
-}
-
-/// The thread edge that points at `target` as read at resolve time.
-fn parent_of(shared: &SharedData, target: ChannelId) -> Option<ChannelId> {
-    (shared.dispatch.thread_parents.iter())
-        .filter(|edge| *edge.value() == target)
-        .map(|edge| *edge.key())
-        .min()
-}
-
-/// No routing decision: the channel's override as read at resolve time.
-fn inherited_role(shared: &SharedData, target: ChannelId) -> Option<ChannelId> {
-    shared.dispatch.role_overrides.get(&target).map(|v| *v)
-}
-
-/// Runs right after the claim: this turn's parent edge and override replace the channel's.
-/// A replaced parent loses its thread guard, so its queue is kicked like any edge release.
-pub(super) fn publish(route: &Route, shared: &Arc<SharedData>, provider: &ProviderKind) {
-    let mut replaced = Vec::new();
-    shared.dispatch.thread_parents.retain(|parent, thread| {
-        let remove = *thread == route.target && Some(*parent) != route.parent;
-        if remove {
-            replaced.push(*parent);
-        }
-        !remove
+            .zip(direct_role_binding(channel, None))
+            .map(|(selected, direct)| selected == &direct)
     });
-    if let Some(parent) = route.parent {
-        shared.dispatch.thread_parents.insert(parent, route.target);
+    let matches = [Some(route.target == channel), parent_matches, role_matches];
+    if matches == [Some(true); 3] {
+        return Ok(binding);
     }
-    use crate::services::discord::turn_finalizer::cleanup;
-    cleanup::kickoff_thread_parents_after_finalize(shared, provider, replaced);
-    match route.role {
-        Some(role) => _ = shared.dispatch.role_overrides.insert(route.target, role),
-        None => _ = shared.dispatch.role_overrides.remove(&route.target),
+    if let Some((count, cleared)) = taken {
+        let queued = uploads.split_off(count);
+        let original = std::mem::replace(uploads, queued);
+        crate::services::discord::admin_host_guard::return_intake_input(
+            shared,
+            channel,
+            (original, Some(cleared)),
+        )
+        .await;
     }
-}
-
-pub(super) fn resolve(shared: &SharedData, channel_id: ChannelId, queued: Option<Route>) -> Route {
-    // A replayed item keeps the route it resolved before it lost its claim.
-    match queued {
-        Some(queued) if queued.target == channel_id => queued,
-        _ => Route {
-            target: channel_id,
-            parent: parent_of(shared, channel_id),
-            role: inherited_role(shared, channel_id),
-        },
+    let reject = matches.contains(&Some(false))
+        && crate::services::discord::e2e_control::is_e2e_channel(channel);
+    let refusal = if reject {
+        format!("queued dispatch route conflicts with E2E channel {channel}")
+    } else {
+        format!("queued dispatch route does not match the settings for channel {channel}")
+    };
+    tracing::warn!(channel_id = channel.get(), "{refusal}");
+    if reject {
+        host_refusal::notify(deps.http, shared, (channel, channel), refusal).await;
+        Err(Mismatch::RejectFront)
+    } else {
+        Err(Mismatch::KeepFront(refusal))
     }
 }
 
@@ -201,6 +152,29 @@ mod route_claim_tests {
             let (shared, api) = runtime(channel, alternate, root.path(), pool).await;
             let _control = discord::e2e_control::TestControlGuard::set(true, [channel.get()]);
             let _rest = discord::shared_state::test_rest::install(api.http.clone());
+            let deps = IntakeDeps {
+                http: &api.http,
+                cache: None,
+                ctx_for_chained_dispatch: None,
+                shared: &shared,
+                token: "route-fixture",
+            };
+            let mut uploads = PendingUploads::default();
+            let uncertain = turn_binding(
+                &deps,
+                (
+                    channel,
+                    Route {
+                        target: channel,
+                        parent: Some(alternate),
+                        role: None,
+                    },
+                ),
+                None,
+                (&mut uploads, None),
+            )
+            .await;
+            assert!(matches!(uncertain, Err(Mismatch::KeepFront(_))));
             shared
                 .http
                 .cached_bot_token
@@ -296,7 +270,6 @@ mod route_claim_tests {
                 let core = shared.core.lock().await;
                 assert_eq!(core.sessions[&channel].pending_uploads, ["taken", "late"]);
                 assert!(core.sessions[&channel].cleared);
-                assert!(shared.dispatch.role_overrides.get(&channel).is_none());
             }
             assert!(
                 mailbox

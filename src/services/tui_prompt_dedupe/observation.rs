@@ -1,24 +1,6 @@
 use super::extract::{Decision, Observation, decide_observation};
 use super::*;
-use crate::services::tui_input::human_frame::{history, opens_inject};
-
-/// Codex entry for a live hook naming the native turn the input opens or steers.
-pub fn observe_codex_prompt_in_turn_at(
-    tmux_session_name: &str,
-    prompt: &str,
-    entry_id: Option<&str>,
-    native_turn: Option<&str>,
-    observed_at: DateTime<Utc>,
-) -> PromptObservation {
-    observe_inner(
-        "codex",
-        tmux_session_name,
-        &[prompt.to_string()],
-        (entry_id, None, native_turn),
-        observed_at,
-        None,
-    )
-}
+use crate::services::tui_input::human_frame::opens_inject;
 
 pub(super) type ObservationIds<'a> = (Option<&'a str>, Option<&'a str>, Option<&'a str>);
 
@@ -35,31 +17,9 @@ pub(super) fn observe_inner(
     let entry_id = entry_id.map(str::trim).filter(|value| !value.is_empty());
     let prompt_id = prompt_id.map(str::trim).filter(|id| !id.is_empty());
     let native_turn = native_turn.map(str::trim).filter(|turn| !turn.is_empty());
-    if provider == "codex"
-        && crate::services::tui_input::human_frame::history::append::pending_candidate(
-            &provider,
-            tmux_session_name,
-            prompts,
-            entry_id,
-        )
-    {
-        return PromptObservation::InjectedDeferred;
-    }
-    let append_row = provider == "codex"
-        && match history::observed_attempt(&provider, tmux_session_name, prompts, entry_id) {
-            history::ObservedAttempt::Known(id) => {
-                history::append::projection(&provider, tmux_session_name, &id)
-                    .is_some_and(|saved| saved.bound && saved.row.as_deref() == entry_id)
-            }
-            _ => false,
-        };
     let mut candidates = Vec::new();
     for prompt in prompts {
-        let prompt = if append_row {
-            prompt.as_str()
-        } else {
-            prompt.trim()
-        };
+        let prompt = prompt.trim();
         // #3527: skip AgentDesk's own `[User: … (ID: …)]` Discord-relay lines so a
         // re-observation (after the discord-originated ledger entry was consumed)
         // never publishes a spurious SSH-direct turn. Treated like other synthetic
@@ -67,8 +27,7 @@ pub(super) fn observe_inner(
         if prompt.is_empty() || is_synthetic_tui_user_prompt_for_provider(&provider, prompt) {
             continue;
         }
-        if !append_row
-            && is_discord_relayed_user_prompt(prompt)
+        if is_discord_relayed_user_prompt(prompt)
             && !is_user_prefixed_subagent_notification_machine_event(prompt)
         {
             continue;

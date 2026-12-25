@@ -32,7 +32,7 @@ use crate::services::turn_orchestrator::native_settlement::{
     AttemptId, AttemptPhase, Barrier, ChannelStore, Command, EffectCapture, EffectReason,
     NativeControlResult, Receipt, ReceiptKind, Refusal, StoreError,
 };
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::{future::Future, pin::Pin};
 
 #[path = "provider_exit.rs"]
@@ -172,12 +172,12 @@ async fn recover_channel(
     let active = settlement
         .attempts()
         .filter_map(|(id, input)| {
-            if !observe_exit
-                || !matches!(
-                    input.phase,
-                    AttemptPhase::Keyed { .. } | AttemptPhase::Receipted { .. }
-                )
-            {
+            let running = match input.phase {
+                AttemptPhase::Keyed { .. } => clear.is_none(),
+                AttemptPhase::Receipted { .. } => observe_exit,
+                _ => false,
+            };
+            if !running || settlement.native_control_ends(id) {
                 return None;
             }
             let attr = input.attribution.as_ref()?;
@@ -222,19 +222,10 @@ async fn recover_channel(
         }
     };
     match record {
-        Some((row, host)) if host.state != HostedState::Retired => {
+        Some((_, host)) if host.state != HostedState::Retired => {
             candidates.retain(|(_, group, _)| {
                 group.0.attempt.target.execution_nonce != host.execution_nonce
             });
-            if host.state == HostedState::Bound
-                && host.external().is_none()
-                && !active.is_empty()
-                && let Some((id, group)) =
-                    provider_exit::end_exited(shared, pool, channel, owner, row, host, active)
-                        .await?
-            {
-                candidates.push((id, group, false));
-            }
         }
         _ if clear.is_none() => {
             candidates.retain(|(id, group, _)| {
@@ -248,11 +239,53 @@ async fn recover_channel(
         }
         _ => {}
     }
+    if let Some((row, host)) = record {
+        let mut executions = BTreeMap::<String, Vec<(AttemptId, Ticket)>>::new();
+        for (id, ticket) in active {
+            if let Some(nonce) = ticket.key.execution_nonce().map(str::to_owned) {
+                executions.entry(nonce).or_default().push((id, ticket));
+            }
+        }
+        for (nonce, attempts) in executions {
+            let current = (host.execution_nonce == nonce).then_some((row, &**host));
+            if current.is_some_and(|(_, host)| {
+                host.external().is_some()
+                    || match host.state {
+                        HostedState::Pending => true,
+                        HostedState::Bound => !observe_exit,
+                        HostedState::Retired => false,
+                    }
+            }) {
+                continue;
+            }
+            let ids: HashSet<_> = attempts.iter().map(|(id, _)| id.clone()).collect();
+            candidates.retain(|(id, ..)| !ids.contains(id));
+            let exited = provider_exit::Exited {
+                nonce: &nonce,
+                current,
+                attempts,
+                drain: observe_exit,
+            };
+            match exited.end(shared, pool, channel, owner).await {
+                Ok(ended) => {
+                    deferred.extend(ids);
+                    for (id, group) in ended {
+                        deferred.remove(&id);
+                        candidates.push((id, group, false));
+                    }
+                }
+                Err(detail) => {
+                    tracing::warn!(channel_id = channel.get(), execution_nonce = nonce, %detail, "native execution recovery pending");
+                    deferred.extend(ids);
+                }
+            }
+        }
+    }
     if candidates.is_empty() {
         return Ok(Some(deferred));
     }
     let mailbox = shared.mailbox(channel);
-    let persistence = shared.queue_persistence_context(&shared.provider, channel);
+    let persistence = shared.queue_persistence_context(&shared.provider);
     mailbox.v2_ensure_channel(&persistence, channel).await?;
     let ended = mailbox
         .v2_request(move |slot| {

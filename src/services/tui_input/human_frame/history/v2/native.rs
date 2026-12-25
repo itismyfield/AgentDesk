@@ -152,6 +152,7 @@ impl Settlement {
     }
 }
 
+#[cfg(unix)]
 #[derive(Serialize)]
 struct BootRecord<'a> {
     namespace: &'a str,
@@ -232,22 +233,13 @@ impl RestoredRecord {
     }
 }
 
-/// Returns no work for historical envelopes; a v3 read must succeed before any boot deletion.
-pub fn boot_records(path: &Path, provider: &str) -> Result<Vec<Value>, String> {
-    reader::view(path, |s| {
-        s.map_or(Ok(vec![]), |s| boot_records_in(s, provider))
-    })?
-}
-
 #[cfg(unix)]
 pub fn legacy_activation_records(
     path: &Path,
     provider: &str,
 ) -> Result<Vec<RestoredRecord>, String> {
     let records = reader::view(path, |state| {
-        state.map_or(Ok(Vec::new()), |state| {
-            boot_records_for(state, provider, true)
-        })
+        state.map_or(Ok(Vec::new()), |state| activation_records(state, provider))
     })??;
     records
         .into_iter()
@@ -255,15 +247,8 @@ pub fn legacy_activation_records(
         .collect()
 }
 
-pub(super) fn boot_records_in(snapshot: &Snapshot, provider: &str) -> Result<Vec<Value>, String> {
-    boot_records_for(snapshot, provider, false)
-}
-
-fn boot_records_for(
-    snapshot: &Snapshot,
-    provider: &str,
-    include_complete: bool,
-) -> Result<Vec<Value>, String> {
+#[cfg(unix)]
+fn activation_records(snapshot: &Snapshot, provider: &str) -> Result<Vec<Value>, String> {
     let mut registrations = snapshot
         .live
         .iter()
@@ -286,31 +271,19 @@ fn boot_records_for(
             let settlement = registration.native_settlement.as_ref()?;
             let key_provider = registration.key.provider();
             let namespace_provider = registration.namespace.split_once('/').map(|(name, _)| name);
-            let must_validate = if include_complete {
-                key_provider == Some(provider)
-                    || namespace_provider == Some(provider)
-                    || key_provider.is_none()
-                    || namespace_provider.is_none()
-            } else {
-                key_provider == Some(provider) && !settlement.cleanup_complete
-            };
+            let must_validate = key_provider == Some(provider)
+                || namespace_provider == Some(provider)
+                || key_provider.is_none()
+                || namespace_provider.is_none();
             must_validate.then_some((registration, settlement, entry))
         })
         .map(|(registration, settlement, entry)| {
-            #[cfg(unix)]
-            if include_complete {
-                settlement.validate_for_activation(registration)?;
-            } else {
-                settlement.validate(registration)?;
-            }
-            #[cfg(not(unix))]
-            settlement.validate(registration)?;
-            if include_complete
-                && (registration.key.provider() != Some(provider)
-                    || registration
-                        .namespace
-                        .split_once('/')
-                        .is_none_or(|(name, token)| name != provider || token.is_empty()))
+            settlement.validate_for_activation(registration)?;
+            if registration.key.provider() != Some(provider)
+                || registration
+                    .namespace
+                    .split_once('/')
+                    .is_none_or(|(name, token)| name != provider || token.is_empty())
             {
                 return Err("native history namespace mismatch".into());
             }

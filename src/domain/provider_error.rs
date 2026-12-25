@@ -28,6 +28,8 @@ pub(crate) enum FailureCause {
     Limit,
     Model,
     Authentication,
+    Conversation,
+    Safety,
     Other,
 }
 
@@ -40,6 +42,7 @@ impl FailureCause {
             | "oauth_org_not_allowed"
             | "cloud_credential_error"
             | CODEX_UNAUTHORIZED => Self::Authentication,
+            _ if is_codex_safety_block(code) => Self::Safety,
             _ => Self::Other,
         }
     }
@@ -115,7 +118,7 @@ pub(crate) fn is_codex_quota_code(value: &str) -> bool {
     .any(|code| value.eq_ignore_ascii_case(code))
 }
 
-pub(crate) fn is_codex_safety_block(code: &str) -> bool {
+fn is_codex_safety_block(code: &str) -> bool {
     matches!(
         code,
         "cyberPolicy"

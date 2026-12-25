@@ -84,11 +84,11 @@ fn receive(stream: &mut TcpStream) -> String {
 }
 
 #[test]
-fn instance_api_and_monitoring_stay_on_receipt_endpoint() {
+fn instance_api_stays_on_receipt_endpoint() {
     let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
     if !child(concat!(
         module_path!(),
-        "::instance_api_and_monitoring_stay_on_receipt_endpoint"
+        "::instance_api_stays_on_receipt_endpoint"
     )) {
         return;
     }
@@ -178,39 +178,32 @@ fn instance_api_and_monitoring_stay_on_receipt_endpoint() {
         crate::cli::client::get_json_at(&endpoint, "/api/positive").unwrap(),
         json!({})
     );
-    let monitoring = "/api/channels/900004/monitoring";
+    let fixture = "/api/instance-fixture";
     let register = |key: &str, description: &str| {
         crate::cli::client::cmd_api(
             "POST",
-            monitoring,
+            fixture,
             Some(&json!({ "key": key, "description": description }).to_string()),
             None,
         )
     };
     register("instance-proof", "private registration").unwrap();
-    crate::cli::client::cmd_api(
-        "DELETE",
-        &format!("{monitoring}/instance-proof"),
-        None,
-        None,
-    )
-    .unwrap();
+    crate::cli::client::cmd_api("DELETE", &format!("{fixture}/instance-proof"), None, None)
+        .unwrap();
     assert!(crate::cli::client::get_json_at(&endpoint, "/api/redirect").is_err());
     assert!(register("redirect", "redirect").is_err());
     let requests =
         crate::test_support::wait::join_within(worker, crate::test_support::wait::WAIT_CAP);
     assert_eq!(requests.len(), 5);
     assert!(requests[0].starts_with("GET /api/positive HTTP/1.1"));
-    assert!(requests[1].starts_with("POST /api/channels/900004/monitoring HTTP/1.1"));
+    assert!(requests[1].starts_with("POST /api/instance-fixture HTTP/1.1"));
     let registration: Value =
         serde_json::from_str(requests[1].split_once("\r\n\r\n").unwrap().1).unwrap();
     assert_eq!(
         registration,
         json!({"key":"instance-proof", "description":"private registration"})
     );
-    assert!(
-        requests[2].starts_with("DELETE /api/channels/900004/monitoring/instance-proof HTTP/1.1")
-    );
+    assert!(requests[2].starts_with("DELETE /api/instance-fixture/instance-proof HTTP/1.1"));
     assert_eq!(escaped.load(std::sync::atomic::Ordering::SeqCst), 0);
     for target in [&foreign_url, "http://127.0.0.1:8791"] {
         assert!(crate::cli::client::get_json_at(target, "/api/negative").is_err());

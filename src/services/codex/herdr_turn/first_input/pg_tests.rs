@@ -446,7 +446,6 @@ fn test_instance_codex_herdr_exec_preserves_declared_environment() {
             let launchable = CodexHerdrLaunchable::from_parts_for_test(
                 binary.display().to_string(),
                 resolve_codex_binary_for_test(),
-                "legacy",
             );
             let herdr = prepare_codex_herdr_launch_for_test(
                 &prepared,

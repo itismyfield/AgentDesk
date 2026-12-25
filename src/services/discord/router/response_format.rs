@@ -111,9 +111,8 @@ pub(super) fn build_system_discord_context(
     category_name: Option<&str>,
     provider: &ProviderKind,
     direct: bool,
-    thread: bool,
 ) -> prompt_builder::ChannelContext {
-    prompt_builder::ChannelContext::new(channel_name, category_name, provider, direct, thread)
+    prompt_builder::ChannelContext::new(channel_name, category_name, provider, direct)
 }
 
 pub(super) fn wrap_user_prompt_with_author(

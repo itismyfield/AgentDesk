@@ -483,9 +483,7 @@ impl<'a> NativeEffectPorts<'a> {
     ) -> Result<(), String> {
         let channel = ChannelId::new(channel);
         let mailbox = self.shared.mailbox(channel);
-        let persistence = self
-            .shared
-            .queue_persistence_context(&self.shared.provider, channel);
+        let persistence = self.shared.queue_persistence_context(&self.shared.provider);
         mailbox.v2_ensure_channel(&persistence, channel).await?;
         mailbox
             .v2_request(move |slot| {
@@ -713,7 +711,7 @@ impl crate::services::discord::shared_state::ChannelOwners {
         &self,
         shared: &SharedData,
         delivery: &crate::services::turn_orchestrator::native_settlement::Delivery,
-    ) -> Result<Arc<ChannelOwner>, String> {
+    ) -> Result<(Arc<ChannelOwner>, bool), String> {
         use crate::services::turn_orchestrator::native_settlement::DeliveryEvent;
         let owner = self.channel(delivery.channel).await?;
         let mut store = owner.lock().await;
@@ -724,8 +722,9 @@ impl crate::services::discord::shared_state::ChannelOwners {
             .delivery_event(DeliveryEvent::Import(delivery.clone()))
             .await
             .map_err(|e| format!("{e:?}"))?;
+        let awaits_receipt = store.awaits_receipt(delivery);
         drop(store);
-        Ok(owner)
+        Ok((owner, awaits_receipt))
     }
 }
 
@@ -733,14 +732,16 @@ impl ChannelOwner {
     pub async fn receipt_committed(
         self: Arc<Self>,
         shared: &Arc<SharedData>,
-        delivery: crate::services::turn_orchestrator::native_settlement::Delivery,
+        unreceived: Option<crate::services::turn_orchestrator::native_settlement::Delivery>,
     ) -> Result<(), String> {
         use crate::services::turn_orchestrator::native_settlement::DeliveryEvent;
-        self.lock()
-            .await
-            .delivery_event(DeliveryEvent::Receipt(delivery))
-            .await
-            .map_err(|e| format!("{e:?}"))?;
+        if let Some(delivery) = unreceived {
+            self.lock()
+                .await
+                .delivery_event(DeliveryEvent::Receipt(delivery))
+                .await
+                .map_err(|e| format!("{e:?}"))?;
+        }
         let shared = shared.clone();
         tokio::spawn(async move {
             drain_reactions(&shared, &self).await;

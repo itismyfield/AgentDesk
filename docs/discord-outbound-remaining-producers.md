@@ -9,10 +9,6 @@ removed later (2026-11).
 
 ## Migrated in this slice
 
-- `monitoring_status`: status banner send/edit routes through
-  `outbound::delivery::deliver_outbound` with `preserve_inline_content`; only
-  the delete path remains direct because delete is not a send/edit operation in
-  the current shared contract.
 - `issue_announcements`: create/edit announcements use direct v3 envelopes and
   `OutboundOperation::Edit` where applicable.
 - `routines::discord_log`: routine summary send/edit uses direct v3 envelopes

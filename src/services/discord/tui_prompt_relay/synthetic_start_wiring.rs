@@ -71,6 +71,29 @@ pub(super) async fn post_suppressed_injection_note(
     }
 }
 
+#[cfg(unix)]
+async fn recorded_discord_input(
+    shared: &SharedData,
+    prompt: &ObservedTuiPrompt,
+    channel: ChannelId,
+) -> bool {
+    use crate::services::tui_input::human_frame::history::v2::native::frame_hashes;
+    let Some(owners) = shared.restart.native_channel_owners.get() else {
+        return false;
+    };
+    let owner = match owners.existing(channel.get()).await {
+        Ok(Some(owner)) if prompt.provider == "codex" => owner,
+        _ => return false,
+    };
+    let hashes = frame_hashes(&prompt.prompt);
+    let registrations = owner.lock().await.native_evidence_registrations();
+    registrations.iter().any(|sent| {
+        !sent.not_sent
+            && sent.ticket.key.owner() == Some(prompt.tmux_session_name.as_str())
+            && hashes.contains(&sent.frame_hash)
+    })
+}
+
 pub(super) async fn post_passive_prompt_notice(
     shared: &Arc<SharedData>,
     prompt: &ObservedTuiPrompt,
@@ -78,6 +101,10 @@ pub(super) async fn post_passive_prompt_notice(
     decision: &RelayObservedPromptInjectionDecision,
     event: Option<&super::super::task_notification_delivery::TaskCardEvent>,
 ) {
+    #[cfg(unix)]
+    if recorded_discord_input(shared, prompt, channel).await {
+        return;
+    }
     let status_only = matches!(
         decision.injected_class,
         InjectedPromptClass::TaskNotificationEvent
@@ -174,6 +201,10 @@ pub(super) async fn post_steer_echo(
     prompt: &ObservedTuiPrompt,
     channel_id: ChannelId,
 ) {
+    #[cfg(unix)]
+    if recorded_discord_input(shared, prompt, channel_id).await {
+        return;
+    }
     let Some(result) =
         task_notification_prompt::channel_provider_http(shared, &prompt.provider, channel_id).await
     else {

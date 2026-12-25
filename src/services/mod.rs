@@ -34,18 +34,18 @@ pub(crate) use adk_runtime::services::herdr_launch;
 pub use adk_runtime::services::mcp_config;
 pub use adk_runtime::services::memory;
 pub use adk_runtime::services::message_outbox;
-pub use adk_runtime::services::monitoring_store;
 pub(crate) use adk_runtime::services::tui_input;
 
 pub mod observability {
     // Named instead of a glob so the layer audit can follow each path to its owner.
     #[allow(unused_imports)]
     pub use adk_runtime::services::observability::{
-        AgentQualityEvent, InvariantSeverity, InvariantViolation, emit, emit_agent_quality_event,
-        emit_intake_latency_spans, emit_relay_delete, emit_relay_delete_result,
-        emit_turn_cancelled, emit_turn_finished, events, init_observability, metrics,
-        record_campaign_node_limit_near, record_cluster_event, record_idle_cleanup_preserved,
-        record_invariant_check, record_invariant_check_with_severity,
+        AgentQualityEvent, InvariantSeverity, InvariantViolation, RecordedTurnCompletion, emit,
+        emit_agent_quality_event, emit_intake_latency_spans, emit_relay_delete,
+        emit_relay_delete_result, emit_turn_cancelled, emit_turn_finished, events,
+        init_observability, metrics, record_campaign_node_limit_near, record_cluster_event,
+        record_idle_cleanup_preserved, record_invariant_check,
+        record_invariant_check_with_severity, record_turn_completion,
         report_relay_signal_threshold_crossings_pg, retention, session_inventory, turn_lifecycle,
     };
     #[cfg(any(test, feature = "test-support"))]

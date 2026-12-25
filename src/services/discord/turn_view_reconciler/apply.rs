@@ -354,9 +354,8 @@ impl TurnViewReconciler {
             )
             .await
         } else {
-            reaction_lifecycle::try_reaction_raw_with_shared_detailed(
+            reaction_lifecycle::try_reaction_raw_on_channel_detailed(
                 http,
-                shared,
                 target.channel_id,
                 target.message_id,
                 request,
@@ -371,6 +370,7 @@ impl TurnViewReconciler {
             channel_id = target.channel_id.get(),
             message = target.message_id.get(),
             target_kind = ?target.kind,
+            runtime_provider = shared.provider.as_str(),
             identity = identity.label,
             emoji = %emoji,
             add,

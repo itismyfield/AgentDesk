@@ -98,7 +98,6 @@ pub(in crate::services::discord) fn run_bot_build_slash_commands()
 -> Vec<poise::Command<Data, Error>> {
     let mut slash_commands = vec![
         commands::cmd_resume(),
-        commands::cmd_pwd(),
         commands::cmd_status(),
         commands::cmd_clear(),
         commands::cmd_stop(),

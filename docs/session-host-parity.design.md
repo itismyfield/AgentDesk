@@ -76,7 +76,7 @@
 | `/pwd`·`/system-prompt`·`/skill`·`/sidecar`·`/tool-call`·`/usage`·`/node`·`/help`·`/allowall`·`/cancel-queued` | 일반 handler | 직접 host 분기 없음 | 일반 handler | 일반 handler | 동일 계약 실물은 #8120에서 확인 | #8128 추적·#8123 | host 분기가 없다는 조사이지 E2E 통과 아님 |
 | 옛 `!shell`·`!start`·`!sessions`·`!machine-flip`·`!down`·`!meeting`·`!metrics`·`!receipt` | 폐지/교체 안내 | 동일 | 동일 | 동일 | **재구현하지 않음: 이미 main 충족** | #8128 전수 완료 항목 | `D=commands/command_policy.rs:80,88,90,91,92,93,96,99`, `text_commands.rs:76` |
 
-위 공통 명령 행의 실제 handler 좌표는 `commands/session.rs:142`(pwd), `system_prompt.rs:97`, `commands/skill.rs`, `sidecar.rs:10`, `tool_call.rs:180`, `receipt.rs:19`(usage), `node.rs:292`, `help.rs:83`, `config.rs:557`(allowall), `control.rs:715`(cancel-queued)다(모두 `src/services/discord/` 아래). slash 23개의 등록 위험 분류는 `commands/command_policy.rs`의 `SLASH_COMMAND_RISKS`, health/status/inflight/queue handler는 `commands/diagnostics/mod.rs:13,30,47,64`다. `/queue`·`/health` 자체 보고는 공통이며 reports의 host 상태 차이를 실제 소비하는 status/inflight 행과 구분한다.
+위 공통 명령 행의 실제 handler 좌표는 `commands/session.rs`(pwd), `system_prompt.rs:97`, `commands/skill.rs`, `sidecar.rs:10`, `tool_call.rs:180`, `receipt.rs:19`(usage), `node.rs:292`, `help.rs:83`, `config.rs:557`(allowall), `control.rs:715`(cancel-queued)다(모두 `src/services/discord/` 아래). slash 23개의 등록 위험 분류는 `commands/command_policy.rs`의 `SLASH_COMMAND_RISKS`, health/status/inflight/queue handler는 `commands/diagnostics/mod.rs:13,30,47,64`다. `/queue`·`/health` 자체 보고는 공통이며 reports의 host 상태 차이를 실제 소비하는 status/inflight 행과 구분한다.
 
 ### 입력 출처와 소유 경계
 
@@ -883,8 +883,8 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 | [당시 busy herdr L63](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/src/services/claude_tui/host_input/busy/herdr.rs#L63) | `prepare` | 관찰 → `capture_ansi` | 아니오 · H |
 | [당시 busy herdr L68](https://github.com/itismyfield/AgentDesk/blob/f7730305c88e98c3e8879ed352bd9e93346e7056/src/services/claude_tui/host_input/busy/herdr.rs#L68) | `prepare` | 관찰 → `capture_ansi` | 아니오 · H |
 | `src/services/claude_tui/host_input/busy/herdr.rs:118` | `send` | 입력 전 검사 → `HerdrTarget::pin` | 아니오 · H (키 송신 아님) |
-| `src/services/claude_tui/host_input/busy/herdr.rs:352` | `bound_source` | 관찰 → `execution_alive` | 아니오 · H |
-| `src/services/claude_tui/host_input/busy/herdr.rs:363` | `source_matches_before_key` | 관찰 → `execution_alive` | 아니오 · H |
+| `src/services/claude_tui/host_input/busy/herdr.rs:273` | `bound_source` | 관찰 → `alive` | 아니오 · H |
+| `src/services/claude_tui/host_input/busy/herdr.rs:284` | `source_matches_before_key` | 관찰 → `alive` | 아니오 · H |
 | `src/services/claude_tui/host_input/busy/herdr/observation.rs:6` | `read` | 관찰 → `execution_alive` | 아니오 · H |
 | `src/services/claude_tui/host_input/busy/herdr/observation.rs:10` | `read` | 관찰 → `present` | 아니오 · H |
 | `src/services/claude_tui/host_input/busy/herdr/observation.rs:34` | `read_host` | 관찰 → `execution_alive` | 아니오 · H |
@@ -1046,3 +1046,5 @@ git grep -nE 'new-session|has-session|kill-pane|send-keys|capture-pane|display-m
 <!-- doc-path-refs: removed src/config/session_hosts/migration/consent_holds_tests.rs src/config/session_hosts/migration/consent_returns_tests.rs src/services/discord/router/herdr_consent.rs src/services/discord/router/herdr_consent/return_input.rs src/services/discord/router/herdr_consent/return_input_tests.rs src/services/discord/router/herdr_consent/startup.rs -->
 
 <!-- doc-path-refs: removed src/services/discord/health/turn_deliver/inject/herdr.rs src/services/discord/health/turn_deliver/inject.rs -->
+
+<!-- doc-path-refs: removed src/services/discord/monitoring_status_inline_tests.rs -->

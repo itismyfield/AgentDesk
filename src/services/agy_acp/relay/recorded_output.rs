@@ -16,6 +16,7 @@ use crate::services::agy_acp::relay::{
 };
 use crate::services::agy_acp::{
     rpc::{self, Inbound},
+    turn_outcome::{INLINE_MEDIA, PromptBaseline, TurnFailure, prompt_failure},
     wire::{self, SessionUpdate},
 };
 use crate::services::tui_o::store::agy_delivery::{TurnKey, TurnLease, survey};
@@ -64,7 +65,8 @@ pub enum RecordedTerminal {
 
 pub struct RecordedPrompt {
     eligible: bool,
-    rpc_media: Option<String>,
+    rpc_error: Option<rpc::RpcError>,
+    pub(crate) failure: Option<TurnFailure>,
     pub(crate) followup: bool,
     pub(crate) compact: bool,
     pub conversation: Uuid,
@@ -89,7 +91,8 @@ impl RecordedPrompt {
     ) -> Self {
         Self {
             eligible: false,
-            rpc_media: None,
+            rpc_error: None,
+            failure: None,
             followup: false,
             compact: false,
             conversation,
@@ -116,24 +119,24 @@ impl RecordedPrompt {
         body
     }
 
-    pub(in crate::services::agy_acp::relay) fn recovery_intent(
-        &self,
-        baseline: Option<&crate::services::agy_acp::turn_outcome::PromptBaseline>,
-    ) -> Option<Value> {
-        use crate::services::agy_acp::turn_outcome::{INLINE_MEDIA, prompt_failure};
-        if !self.eligible {
-            return None;
-        }
-        let result = match &self.terminal.as_ref()?.1 {
-            RecordedTerminal::Stop(stop) => Ok(stop),
-            RecordedTerminal::Refused => Err(self.rpc_media.as_deref()?),
-            RecordedTerminal::Exited => return None,
+    fn classify(&mut self, baseline: Option<&PromptBaseline>) {
+        let result = match (&self.terminal, &self.rpc_error) {
+            (Some((_, RecordedTerminal::Stop(stop))), _) if !self.output.dialect.streams() => {
+                Ok(stop)
+            }
+            (Some((_, RecordedTerminal::Refused)), Some(error)) => Err(error),
+            _ => return,
         };
-        let failure = prompt_failure(baseline, result)?;
+        self.failure = prompt_failure(baseline, result, self.terminal_at);
+    }
+
+    fn recovery_intent(&self) -> Option<Value> {
+        let failure = self.failure.as_ref().filter(|_| self.eligible)?;
         if failure.code.as_deref() != Some(INLINE_MEDIA) || !failure.retryable {
             return None;
         }
-        Some(self.media_intent(result.is_ok()))
+        let stopped = matches!(self.terminal, Some((_, RecordedTerminal::Stop(_))));
+        Some(self.media_intent(stopped))
     }
 
     pub(crate) fn ownership(&self) -> (TurnKey, Uuid) {
@@ -429,7 +432,19 @@ impl PromptReader {
             reader.sealed = true;
         }
         reader.swap_output();
+        if let Some((prompt, _)) = &mut reader.active {
+            prompt.classify(None);
+        }
         Ok(reader)
+    }
+
+    pub(in crate::services::agy_acp::relay) fn classify(
+        &mut self,
+        baseline: Option<&PromptBaseline>,
+    ) -> Option<Value> {
+        let (prompt, _) = self.active.as_mut()?;
+        prompt.classify(baseline);
+        prompt.recovery_intent()
     }
 
     fn swap_output(&mut self) {
@@ -688,7 +703,7 @@ impl Fold {
                                     false,
                                 )
                                 .is_some();
-                                prompt.rpc_media = self.media.then_some(error.message);
+                                prompt.rpc_error = Some(error);
                                 RecordedTerminal::Refused
                             }
                         };

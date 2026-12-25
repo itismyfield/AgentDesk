@@ -264,7 +264,7 @@ fn secretary_kind_preserves_plain_prompt_and_scopes_builtin_rules() {
         for (file, body) in [
             (
                 "base-discord.md",
-                "base: {{channel_id}} {{#if dm}}dm{{else}}{{#if thread}}thread{{else}}channel{{/if}}{{/if}}",
+                "base: {{channel_id}} {{#if dm}}dm{{else}}channel{{/if}}",
             ),
             ("context-compression.md", "compression"),
             ("shared-agent-rules-index.md", "rules"),
@@ -345,9 +345,9 @@ fn secretary_kind_preserves_plain_prompt_and_scopes_builtin_rules() {
         );
         let inspection = PromptProfiles::inspection(full).with_human_origin(true);
         let lite = PromptProfiles::foreground(DispatchProfile::Lite).with_human_origin(true);
-        let build = |posted, parent, direct, thread, binding: &RoleBinding, profiles| {
+        let build = |posted, parent, direct, binding: &RoleBinding, profiles| {
             build_system_prompt_with_manifest(
-                ChannelContext::new(None, None, &ProviderKind::Claude, direct, thread),
+                ChannelContext::new(None, None, &ProviderKind::Claude, direct),
                 &[],
                 fixture.root().to_str().unwrap(),
                 ChannelId::new(posted),
@@ -371,14 +371,14 @@ fn secretary_kind_preserves_plain_prompt_and_scopes_builtin_rules() {
             Plain role.\n\n<adk:peers>\npeer: Secretary\n</adk:peers>\n\n\
             <adk:api>\napi\n</adk:api>";
         for profile in [human, unknown] {
-            let built = build(7_378_903, 7_378_903, false, false, &plain, profile);
+            let built = build(7_378_903, 7_378_903, false, &plain, profile);
             assert_eq!(built.system_prompt.as_bytes(), PLAIN_BEFORE.as_bytes());
         }
         assert_eq!(
             prompt_manifest_content_sha256(PLAIN_BEFORE),
             "2afb08209763d4349b6563022d98bd7aa0d7bcab2e345000ea084994193dc2db"
         );
-        let pre_reload = build(7_378_904, 7_378_904, false, false, &secretary, human);
+        let pre_reload = build(7_378_904, 7_378_904, false, &secretary, human);
         assert!(!pre_reload.system_prompt.contains("[Secretary Policy]"));
         assert!(pre_reload.system_prompt.contains("peer: Plain"));
 
@@ -395,7 +395,7 @@ fn secretary_kind_preserves_plain_prompt_and_scopes_builtin_rules() {
         );
 
         for profile in [human, unknown] {
-            let built = build(7_378_903, 7_378_903, false, false, &plain, profile);
+            let built = build(7_378_903, 7_378_903, false, &plain, profile);
             assert_eq!(built.system_prompt.as_bytes(), PLAIN_BEFORE.as_bytes());
         }
 
@@ -414,9 +414,9 @@ fn secretary_kind_preserves_plain_prompt_and_scopes_builtin_rules() {
                 <= 2_500
         );
 
-        let channel = |id| (id, id, false, false);
-        let thread = |id, parent| (id, parent, false, true);
-        let direct = |id| (id, id, true, false);
+        let channel = |id| (id, id, false);
+        let thread = |id, parent| (id, parent, false);
+        let direct = |id| (id, id, true);
         let main = channel(7_378_904);
         let worker_thread = thread(7_378_907, 7_378_904);
         let plain_role = (&plain, Some("Plain role."));
@@ -500,10 +500,10 @@ fn secretary_kind_preserves_plain_prompt_and_scopes_builtin_rules() {
             ("lite", main, secretary_role, lite, human_lite),
             ("inspection", main, secretary_role, inspection, machine_full),
         ] {
-            let (posted, parent, direct, thread) = location;
+            let (posted, parent, direct) = location;
             let (binding, role_text) = binding;
             let [policy, ack, delegation, peers] = expected;
-            let built = build(posted, parent, direct, thread, binding, profiles);
+            let built = build(posted, parent, direct, binding, profiles);
             let prompt = &built.system_prompt;
             assert!(!prompt.contains("Disk policy must not override"), "{name}");
             assert_eq!(
@@ -613,7 +613,7 @@ fn secretary_kind_preserves_plain_prompt_and_scopes_builtin_rules() {
                 .find(|layer| layer.layer_name == "secretary_policy")
                 .map(|layer| (layer.content_sha256.clone(), layer.full_content.clone()))
         };
-        let before_override = build(7_378_904, 7_378_904, false, false, &secretary, human);
+        let before_override = build(7_378_904, 7_378_904, false, &secretary, human);
         let config_dir = crate::runtime_layout::config_dir(fixture.root());
         std::fs::create_dir_all(&config_dir).unwrap();
         std::fs::write(
@@ -627,7 +627,7 @@ fn secretary_kind_preserves_plain_prompt_and_scopes_builtin_rules() {
         )
         .unwrap();
         for (posted, binding) in [(7_378_902, &plain), (7_378_904, &secretary)] {
-            let built = build(posted, posted, false, false, binding, human);
+            let built = build(posted, posted, false, binding, human);
             assert_eq!(
                 built
                     .system_prompt

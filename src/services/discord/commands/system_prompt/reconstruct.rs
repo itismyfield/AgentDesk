@@ -48,18 +48,12 @@ pub(super) async fn build(
         super::super::super::resolve_thread_parent(&ctx.serenity_context().http, channel).await
     };
     let is_thread = parent.is_some();
-    let role_channel = shared
-        .dispatch
-        .role_overrides
-        .get(&channel)
-        .map(|c| *c)
-        .unwrap_or(channel);
     let PromptBinding {
         role,
         profile,
         workspace,
         memory_channel,
-    } = prompt_binding(role_channel, name.as_deref(), parent.as_ref());
+    } = prompt_binding(channel, name.as_deref(), parent.as_ref());
     let path = super::super::current_working_dir(shared, channel)
         .await
         .or(workspace)
@@ -71,13 +65,7 @@ pub(super) async fn build(
         } else {
             None
         };
-    let context = ChannelContext::new(
-        name.as_deref(),
-        category.as_deref(),
-        provider,
-        is_dm,
-        is_thread,
-    );
+    let context = ChannelContext::new(name.as_deref(), category.as_deref(), provider, is_dm);
     let built = build_system_prompt_with_manifest(
         context,
         &shared.channel_roster(channel, ctx.author().id, &ctx.author().name),
