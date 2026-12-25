@@ -14,7 +14,6 @@ impl ChannelMailboxHandle {
             user_message_id,
             dispatch_lease: None,
             persistence,
-            consume_marker: true,
             reply,
         })
         .await
@@ -31,23 +30,6 @@ impl ChannelMailboxHandle {
             user_message_id,
             dispatch_lease: Some(dispatch_lease),
             persistence,
-            consume_marker: true,
-            reply,
-        })
-        .await
-        .unwrap_or(false)
-    }
-
-    pub async fn clear_pending_dispatch_reservation(
-        &self,
-        user_message_id: MessageId,
-        persistence: QueuePersistenceContext,
-    ) -> bool {
-        self.request(|reply| ChannelMailboxMsg::AbandonPendingDispatch {
-            user_message_id,
-            dispatch_lease: None,
-            persistence,
-            consume_marker: false,
             reply,
         })
         .await

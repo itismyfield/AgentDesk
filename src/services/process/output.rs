@@ -47,7 +47,7 @@ pub fn capture_group_output(
     cancelled: impl Fn() -> bool,
 ) -> io::Result<GroupOutput> {
     let mut capture = Capture::new(&mut child, limit);
-    let mut lifecycle = StreamChild::new(&child, None, None);
+    let mut lifecycle = StreamChild::new(&child);
     let deadline = Instant::now() + timeout;
     let (status, stop) = loop {
         if let Some(status) = lifecycle.try_wait(&mut child)? {

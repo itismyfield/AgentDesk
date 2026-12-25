@@ -12,7 +12,7 @@ pub(super) async fn absorb_and_claim(
     absorbed: &[MessageId],
     primary: MessageId,
 ) -> String {
-    merge_and_take(shared, provider, channel_id, absorbed, primary).await;
+    let _lease = merge_and_take(shared, provider, channel_id, absorbed, primary).await;
     let token = Arc::new(crate::services::provider::CancelToken::new());
     let turn_nonce = token
         .turn_nonce()
@@ -31,7 +31,7 @@ pub(super) async fn merge_and_take(
     channel_id: ChannelId,
     absorbed: &[MessageId],
     primary: MessageId,
-) {
+) -> Arc<crate::services::turn_orchestrator::DispatchLease> {
     for (index, message_id) in absorbed.iter().chain([&primary]).enumerate() {
         let mut intervention = queued_intervention(*message_id, index);
         intervention.merge_consecutive = true;
@@ -42,13 +42,14 @@ pub(super) async fn merge_and_take(
         ));
     }
     let taken = discord::mailbox_take_next_soft_intervention(shared, provider, channel_id).await;
-    let (head, _, _lease) = taken.into_intervention().expect("the merged head is taken");
+    let (head, _, lease) = taken.into_intervention().expect("the merged head is taken");
     let mut sources = absorbed.to_vec();
     sources.push(primary);
     assert_eq!(
         (head.message_id, head.source_message_ids),
         (primary, sources)
     );
+    lease.expect("a dequeued head carries its dispatch lease")
 }
 
 const ABSORBED: Option<EnqueueRefusalReason> = Some(EnqueueRefusalReason::AbsorbedByActiveTurn);

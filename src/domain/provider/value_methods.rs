@@ -1,7 +1,7 @@
 use super::{
-    ProviderCapabilities, ProviderCompactionAdapter, ProviderDefaultBehavior, ProviderDescriptor,
-    ProviderExecutionAdapter, ProviderKind, ProviderReadinessAdapter, derived_counterpart_ids,
-    provider_catalog,
+    Feature, ProviderCapabilities, ProviderCompactionAdapter, ProviderDefaultBehavior,
+    ProviderDescriptor, ProviderExecutionAdapter, ProviderKind, ProviderReadinessAdapter,
+    SessionFeatures, derived_counterpart_ids, provider_catalog,
 };
 
 impl ProviderKind {
@@ -49,8 +49,15 @@ impl ProviderKind {
         self.catalog_entry().map(|entry| entry.execution_adapter)
     }
 
+    pub fn session_feature<T>(&self, select: fn(&SessionFeatures) -> Feature<T>) -> Feature<T> {
+        let entry = self
+            .catalog_entry()
+            .ok_or("등록되지 않은 provider 채널입니다.")?;
+        select(&entry.session_features)
+    }
+
     pub fn compaction_adapter(&self) -> Option<ProviderCompactionAdapter> {
-        self.catalog_entry().map(|entry| entry.compaction_adapter)
+        self.session_feature(|f| f.compact).ok()
     }
 
     pub fn readiness_adapter(&self) -> Option<ProviderReadinessAdapter> {

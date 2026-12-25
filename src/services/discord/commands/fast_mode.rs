@@ -5,8 +5,7 @@ use super::super::{Context, Error, check_auth};
 use super::config::provider_settings::ProviderSettingsExt;
 use super::config::{
     channel_fast_mode_setting, effective_provider_for_channel,
-    fallback_channel_name_for_feature_toggle, native_fast_mode_supported,
-    session_toggle_reset_line, update_channel_fast_mode,
+    fallback_channel_name_for_feature_toggle, session_toggle_reset_line, update_channel_fast_mode,
 };
 
 fn build_fast_enabled_notice(provider: &ProviderKind, reset_pending: bool) -> String {
@@ -71,8 +70,8 @@ pub(in crate::services::discord) async fn cmd_fast(ctx: Context<'_>) -> Result<(
     )
     .await;
 
-    if !native_fast_mode_supported(&effective_provider) {
-        text_reply::say(ctx, "/fast is only available in Claude and Codex channels.").await?;
+    if let Err(reason) = effective_provider.session_feature(|f| f.fast) {
+        text_reply::say(ctx, reason).await?;
         return Ok(());
     }
 
@@ -106,7 +105,10 @@ pub(in crate::services::discord) async fn fast_save_notice(
         .check_settings_owner(effective_provider, channel_id)
         .await?;
     let endpoint = super::config::session_endpoint(shared, effective_provider, channel_id).await;
-    if matches!(effective_provider, ProviderKind::Claude) && endpoint.is_some() {
+    let method = effective_provider
+        .session_feature(|f| f.fast)
+        .map_err(std::io::Error::other)?;
+    if method == crate::domain::provider::TuiSetting::LiveTui && endpoint.is_some() {
         use super::tui_passthrough::herdr_settings;
         let store = settings_store_channel(channel_id, settings_channel).await;
         if !herdr_settings::dormant(shared, channel_id).await {

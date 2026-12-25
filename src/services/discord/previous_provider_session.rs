@@ -1,3 +1,4 @@
+use crate::domain::provider::SessionFile;
 use crate::services::session_host::{current_tmux_owner_marker, with_tmux_source_authority};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -311,16 +312,15 @@ fn execution_context(
 
 fn find_transcript(provider: &ProviderKind, id: &str, cwd: Option<&Path>) -> Option<PathBuf> {
     uuid::Uuid::parse_str(id).ok()?;
-    let path = match provider {
-        ProviderKind::Claude => {
+    let path = match provider.session_feature(|f| f.transcript).ok()? {
+        SessionFile::Projects => {
             crate::services::claude_tui::transcript_tail::claude_transcript_path(cwd?, id, None)
                 .ok()?
         }
-        ProviderKind::Codex => {
+        SessionFile::Rollouts => {
             crate::services::codex_tui::rollout_tail::find_rollout_by_session_id(id)?
         }
-        ProviderKind::Antigravity => session_files::transcript_path(&agy_profile()?, id)?,
-        ProviderKind::Unsupported(_) => return None,
+        SessionFile::Conversations => session_files::transcript_path(&agy_profile()?, id)?,
     };
     matching_transcript(provider, id, &path, None)
 }
@@ -334,16 +334,18 @@ fn matching_transcript(
     if !path.symlink_metadata().ok()?.is_file() {
         return None;
     }
-    let root = root.map(Path::to_owned).or_else(|| match provider {
-        ProviderKind::Claude => crate::services::claude_tui::transcript_tail::default_claude_home()
-            .map(|home| home.join("projects")),
-        ProviderKind::Codex => {
+    let method = provider.session_feature(|f| f.transcript).ok()?;
+    let root = root.map(Path::to_owned).or_else(|| match method {
+        SessionFile::Projects => {
+            crate::services::claude_tui::transcript_tail::default_claude_home()
+                .map(|home| home.join("projects"))
+        }
+        SessionFile::Rollouts => {
             crate::services::codex_tui::rollout_tail::default_codex_sessions_dir()
         }
-        ProviderKind::Antigravity => {
+        SessionFile::Conversations => {
             agy_profile().map(|profile| session_files::conversations_root(&profile))
         }
-        ProviderKind::Unsupported(_) => None,
     })?;
     let canonical_root = root.canonicalize().ok()?;
     let relative = path
@@ -358,18 +360,17 @@ fn matching_transcript(
     if !path.is_file() || crate::config::test_instance::environment::validate_path(&path).is_err() {
         return None;
     }
-    let matches = match provider {
-        ProviderKind::Claude => {
+    let matches = match method {
+        SessionFile::Projects => {
             path.file_stem().and_then(std::ffi::OsStr::to_str) == Some(id)
                 && path.extension().is_some_and(|ext| ext == "jsonl")
         }
-        ProviderKind::Codex => {
+        SessionFile::Rollouts => {
             crate::services::codex_tui::rollout_index::read_rollout_session_meta(&path)
                 .is_some_and(|meta| meta.id.as_deref() == Some(id) && !meta.is_subagent())
         }
-        ProviderKind::Antigravity => session_files::transcript_path(Path::new(""), id)
+        SessionFile::Conversations => session_files::transcript_path(Path::new(""), id)
             .is_some_and(|expected| path.ends_with(expected)),
-        ProviderKind::Unsupported(_) => false,
     };
     matches.then_some(path)
 }
