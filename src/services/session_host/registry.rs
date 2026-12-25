@@ -118,15 +118,19 @@ pub fn use_core_binary_for_test(socket: PathBuf, binary: PathBuf) {
     fakes.push((socket, binary));
 }
 
-#[cfg(all(unix, any(test, feature = "test-support")))]
-fn core_binary(_: &str, socket: &Path) -> Option<PathBuf> {
+#[cfg(any(test, feature = "test-support"))]
+fn fake_binary(socket: &Path) -> Option<PathBuf> {
     let fakes = BINARIES_FOR_TEST.lock().unwrap_or_else(|e| e.into_inner());
     let fake = fakes.iter().find(|(at, _)| at == socket);
     fake.map(|(_, binary)| binary.clone())
 }
 
-#[cfg(all(unix, not(any(test, feature = "test-support"))))]
-fn core_binary(name: &str, _: &Path) -> Option<PathBuf> {
+#[cfg(unix)]
+fn core_binary(name: &str, _socket: &Path) -> Option<PathBuf> {
+    #[cfg(any(test, feature = "test-support"))]
+    let fake = fake_binary(_socket)?;
+    #[cfg(any(test, feature = "test-support"))]
+    let name = fake.to_str()?;
     crate::services::platform::binary_resolver::resolve_binary_with_login_shell(name)
         .map(PathBuf::from)
 }
