@@ -78,7 +78,6 @@ async fn apply_runtime_hard_stop_cleanup(
     }
 
     shared.restart.recovering_channels.remove(&channel_id);
-    shared.turn_start_times.remove(&channel_id);
 
     let runtime_session_cleared = {
         let mut data = shared.core.lock().await;

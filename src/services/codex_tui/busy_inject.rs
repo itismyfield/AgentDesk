@@ -1,6 +1,3 @@
-//! Pastes one external human input into a running Codex composer with one Enter.
-//! Native steer or queue admission succeeds locally; later receipts identify the receiving turn.
-
 mod rollout;
 
 use std::path::Path;
@@ -13,7 +10,6 @@ pub use rollout::{
     records_activity, submitted,
 };
 
-/// Why nothing reached the pane; the caller may queue the input instead.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Veto {
     InvalidInput,
@@ -23,16 +19,13 @@ pub enum Veto {
     NotSteerable,
     NotBusy,
     TurnUnknown,
-    /// The rollout's open model turn is not the one the caller resolved.
     TurnChanged,
     TranscriptUnavailable,
     LoadFailed,
-    /// The injected-input ledger is full for this session.
     LedgerFull,
     AmbiguousIdenticalPending,
 }
 
-/// A paste was attempted, so the input may sit in the composer or be submitted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unconfirmed {
     PasteFailed,
@@ -42,7 +35,6 @@ pub enum Unconfirmed {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
     NotSent(Veto),
-    /// The paste and one Enter succeeded locally; the rollout is diagnostic only.
     Injected,
     Unconfirmed(Unconfirmed),
 }
@@ -53,19 +45,14 @@ pub struct Request<'a> {
     pub rollout: &'a Path,
     pub source: &'a str,
     pub author: &'a str,
-    /// The author's name as Discord shows it.
     pub name: &'a str,
     pub nonce: &'a str,
     pub text: &'a str,
-    /// The observed model turn; empty when an owned delivery could not identify one.
     pub target_turn: &'a str,
 }
 
-/// Where the observers learn that a nonce is ours before its record can reach them.
 pub trait Ledger {
-    /// Records the nonce before the paste; false refuses the paste.
     fn register(&self) -> bool;
-    /// Drops the record of a paste that never ran.
     fn withdraw(&self);
     fn message_id(&self) -> Option<u64> {
         None
@@ -223,7 +210,6 @@ pub(crate) fn inject_locked_with<P: PartialEq>(
     Ok(offset)
 }
 
-/// Native completion is receipt evidence; later response aliases cannot mint ownership.
 pub(crate) fn observe_native_record(
     path: &Path,
     start: u64,

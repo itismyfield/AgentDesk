@@ -1993,7 +1993,15 @@ mod native_redesign_red {
         assert!(old.lock().await.settlement().native_retry_pending());
         old.lock().await.ack_no_first_key(&not_sent).await.unwrap();
         assert!(!old.lock().await.settlement().native_retry_pending());
-        assert!(old.lock().await.settlement().input_not_sent(b + 1));
+        assert!(matches!(
+            old.lock()
+                .await
+                .settlement()
+                .attempt(&not_sent)
+                .unwrap()
+                .phase,
+            AttemptPhase::NotSent { .. }
+        ));
         drop(old);
 
         stop_shared(shared).await;
@@ -2209,7 +2217,6 @@ mod native_redesign_red {
                 state.provenance(&physical, ReceiptKind::Command, absorbed_row),
                 Provenance::Attempt(right.clone())
             );
-            assert!(!state.input_not_sent(b + 1));
             state.revision()
         };
         r3_poll(&mut right_writer, &shared).await;

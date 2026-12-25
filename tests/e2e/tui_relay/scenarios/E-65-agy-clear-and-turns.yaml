@@ -1,0 +1,41 @@
+id: E-65
+title: Antigravity 연속 턴 → !clear → 새 세션 턴, 턴마다 본문 정확히 1회
+agent_mode: real_live
+coverage_class: live
+cells: [antigravity-acp]
+isolation: required
+acceptance_criteria:
+  - T1·T2 are consecutive turns and each marker arrives exactly once
+  - "!clear goes through the normal Discord text-command path and is acknowledged"
+  - The first turn after !clear (AFTER_CLEAR) arrives exactly once (0 = withheld, 2+ = duplicate)
+notes: |
+  Post-deploy smoke scenario for the production adk-agy-e2e channel. Turn inputs
+  carry markers and the reset sends exactly !clear, through the same Discord path
+  an operator uses. Footer text and image input are outside this scenario.
+report_marker_counts:
+  - "[E2E:E65:{run_id}:T1]"
+  - "[E2E:E65:{run_id}:T2]"
+  - "[E2E:E65:{run_id}:AFTER_CLEAR]"
+steps:
+  - send_discord_prompt: "응답에 정확히 한 줄로 [E2E:E65:{run_id}:T1] 만 출력해줘."
+  - wait_for_discord_text: "[E2E:E65:{run_id}:T1]"
+    timeout_s: 60
+  - wait_idle_s: 2
+  - send_discord_prompt: "응답에 정확히 한 줄로 [E2E:E65:{run_id}:T2] 만 출력해줘."
+  - wait_for_discord_text: "[E2E:E65:{run_id}:T2]"
+    timeout_s: 60
+  - send_discord_prompt: "!clear"
+  - wait_for_raw_discord_text: "세션을 초기화했어요."
+    timeout_s: 20
+  - send_discord_prompt: "응답에 정확히 한 줄로 [E2E:E65:{run_id}:AFTER_CLEAR] 만 출력해줘."
+  - wait_for_discord_text: "[E2E:E65:{run_id}:AFTER_CLEAR]"
+    timeout_s: 60
+assertions:
+  - text_present: "[E2E:E65:{run_id}:T1]"
+  - text_present: "[E2E:E65:{run_id}:T2]"
+  - text_present: "[E2E:E65:{run_id}:AFTER_CLEAR]"
+  - no_duplicate_marker: "[E2E:E65:{run_id}:T1]"
+  - no_duplicate_marker: "[E2E:E65:{run_id}:T2]"
+  - no_duplicate_marker: "[E2E:E65:{run_id}:AFTER_CLEAR]"
+  - no_duplicate_content: true
+  - no_unexpected_operational_alerts: {allow: []}

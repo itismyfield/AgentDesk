@@ -201,7 +201,7 @@ fn not_sent_sibling_never_contests_the_absorbed_attempts_receipt() {
         settlement.provenance(&source(1), ReceiptKind::User, 20),
         Provenance::Attempt(id("b"))
     );
-    assert!(!settlement.input_not_sent(1));
+    assert!(settlement.committed.inputs[&1].sent());
     run(&mut settlement, "b", executed(20)).unwrap();
     for command in [MarkKeyed, executed(20)] {
         assert!(matches!(
@@ -627,7 +627,8 @@ fn one_input_result_survives_compression_and_the_floor_refuses_old_evidence() {
         plan(&mut settlement, &key, input, input).unwrap();
         run(&mut settlement, &key, MarkNotSent).unwrap();
     }
-    assert!(settlement.input_not_sent(4));
+    let refused = &settlement.committed.inputs[&4];
+    assert!(refused.not_sent && !refused.sent());
 
     plan(&mut settlement, "a", 21, 42).unwrap();
     plan(&mut settlement, "b", 21, 43).unwrap();
@@ -646,7 +647,7 @@ fn one_input_result_survives_compression_and_the_floor_refuses_old_evidence() {
     settle_to_retired(&mut settlement, "d", 1, 50);
     durable(&mut settlement, close(1)).unwrap();
     assert!(settlement.attempt(&id("d")).is_none());
-    assert!(!settlement.input_not_sent(22));
+    assert!(settlement.committed.inputs[&22].sent());
 
     plan(&mut settlement, "e", 23, 52).unwrap();
     assert_eq!(
@@ -666,7 +667,7 @@ fn provider_error_only_turn_settles_and_frees_the_channel() {
     finish(&mut settlement, "x", executed(20));
     durable(&mut settlement, close(1)).unwrap();
 
-    assert!(!settlement.input_not_sent(1));
+    assert_eq!(plan(&mut settlement, "again", 1, 3), Err(BelowFloor));
     plan(&mut settlement, "y", 2, 2).unwrap();
 }
 
@@ -1573,7 +1574,12 @@ mod store {
         let replay = store.with_first_key(EPOCH, &m, &key, &item, |_, _, _| ());
         assert!(replay.await.is_err());
         assert_eq!(store.settlement().revision(), 2);
-        assert!(!store.settlement().input_not_sent(42));
+        assert!(
+            store
+                .settlement()
+                .attempts()
+                .all(|(_, attempt)| !matches!(attempt.phase, AttemptPhase::NotSent { .. }))
+        );
     }
 }
 

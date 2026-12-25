@@ -710,13 +710,6 @@ impl ChannelSettlement {
         matches
     }
 
-    pub fn input_not_sent(&self, input: u64) -> bool {
-        let Some(record) = self.committed.inputs.get(&input) else {
-            return false;
-        };
-        record.not_sent && !record.sent() && record.no_key == record.planned
-    }
-
     pub fn provenance(&self, source: &SourceId, kind: ReceiptKind, row: u64) -> Provenance {
         if let Some(owner) = self.committed.rows.get(&(source.clone(), kind, row)) {
             return Provenance::Attempt(owner.clone());

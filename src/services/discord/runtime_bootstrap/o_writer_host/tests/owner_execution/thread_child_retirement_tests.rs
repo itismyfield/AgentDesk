@@ -313,6 +313,141 @@ async fn thread_child_writer_owing_output_refuses_retirement_and_keeps_writer_an
 }
 
 #[tokio::test]
+async fn thread_without_a_session_row_is_not_rewatched_until_its_first_input_pg() {
+    if !cutover::test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::thread_without_a_session_row_is_not_rewatched_until_its_first_input_pg"
+    )) {
+        return;
+    }
+    use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
+    use crate::services::dispatched_sessions::hosted_cleanup::thread_gc::gc_stale_thread_sessions_pg;
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let (parent, child) = (73_369_671, 733_696_720_000_001_u64);
+    booted(root.path(), parent, child);
+    let (_registry, shared) = runtime(&pool, ProviderKind::Claude, parent, "gateway").await;
+    let api = discord_mock::DiscordMockState::new();
+    api.allow_channel(parent);
+    api.allow_channel(child);
+    let (proxy, gateway, _server) = discord_mock::start(api).await;
+    let ctx = discord_mock::serenity_context(proxy, gateway).await;
+    assert!(shared.http.cached_serenity_ctx.set(ctx).is_ok());
+    crate::services::tui_o::ownership::gate("claude").acquired();
+    super::super::super::super::owner_execution::prepare(&ProviderKind::Claude, Some(&pool)).await;
+    assert!(hosted(&shared, child).await);
+    let ready = host::process_readiness();
+    let collect = || gc_stale_thread_sessions_pg(&pool, &host::ChildStores);
+
+    sqlx::query("INSERT INTO sessions (session_key, provider, status, channel_id) VALUES ('running','claude','turn_active',$1)")
+        .bind(child.to_string()).execute(&pool).await.unwrap();
+    collect().await;
+    assert!(host::channel_accepts(child));
+    sqlx::query("DELETE FROM sessions")
+        .execute(&pool)
+        .await
+        .unwrap();
+    collect().await;
+    assert!(!ready.is_hosted(child));
+    assert!(host::channel_accepts(parent));
+
+    let _restart = cutover::test_override::force_boot(
+        BootChannels::reboot_from_store_for_test(
+            &super::thread_child_tests::config(parent),
+            root.path(),
+        )
+        .unwrap(),
+    );
+    refresh(&shared).await;
+    assert!(!ready.is_hosted(child));
+
+    for_input_placement("claude", child).await;
+    super::super::super::super::owner_execution::prepare(&ProviderKind::Claude, Some(&pool)).await;
+    assert!(hosted(&shared, child).await);
+    collect().await;
+    assert!(host::channel_accepts(child));
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn first_thread_start_keeps_its_rowless_store_watched_pg() {
+    if cutover::test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::first_thread_start_keeps_its_rowless_store_watched_pg"
+    )) {
+        rowless_thread_start(false).await;
+    }
+}
+
+#[tokio::test]
+async fn thread_start_is_served_after_its_rowless_store_retired_pg() {
+    if cutover::test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::thread_start_is_served_after_its_rowless_store_retired_pg"
+    )) {
+        rowless_thread_start(true).await;
+    }
+}
+
+async fn rowless_thread_start(retired: bool) {
+    use crate::services::discord::health::ThreadTurnRuntime;
+    use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
+    use crate::services::dispatched_sessions::hosted_cleanup::thread_gc::gc_stale_thread_sessions_pg;
+    use poise::serenity_prelude::ChannelId;
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let (parent, child) = (73_369_681, 733_696_820_000_001_u64);
+    booted(root.path(), parent, child);
+    let (registry, shared) = runtime(&pool, ProviderKind::Claude, parent, "gateway").await;
+    shared.restart.reconcile_done.store(true, Ordering::Release);
+    let api = discord_mock::DiscordMockState::new();
+    api.allow_guild_channel(parent, "routine");
+    api.add_thread(child, parent);
+    let (proxy, gateway, _server) = discord_mock::start(api).await;
+    let ctx = discord_mock::serenity_context(proxy, gateway).await;
+    assert!(shared.http.cached_serenity_ctx.set(ctx).is_ok());
+    crate::services::tui_o::ownership::gate("claude").acquired();
+    let prepare =
+        || super::super::super::super::owner_execution::prepare(&ProviderKind::Claude, Some(&pool));
+    prepare().await;
+    assert!(hosted(&shared, child).await);
+    let collect = || gc_stale_thread_sessions_pg(&pool, &host::ChildStores);
+    if retired {
+        collect().await;
+        assert!(!host::process_readiness().is_hosted(child));
+    }
+
+    let mut last = None;
+    let served = async {
+        loop {
+            match ThreadTurnRuntime::startable(
+                &registry,
+                ChannelId::new(parent),
+                &ProviderKind::Claude,
+                ChannelId::new(child),
+            )
+            .await
+            {
+                Ok(thread) => return thread,
+                Err(error) => last = Some(error),
+            }
+            prepare().await;
+            refresh(&shared).await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let thread = tokio::time::timeout(Duration::from_secs(12), served).await;
+    let thread = thread.unwrap_or_else(|_| panic!("thread start stays refused: {last:?}"));
+
+    collect().await;
+    assert!(host::channel_accepts(child));
+    assert_eq!(thread.check_ready().await, Ok(()));
+    pool.close().await;
+}
+
+#[tokio::test]
 async fn retained_routine_thread_resumes_its_reply_once_pg() {
     if cutover::test_override::isolated_binding_case(concat!(
         module_path!(),

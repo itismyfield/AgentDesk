@@ -516,9 +516,6 @@ async fn start_reserved_headless_turn_admitted(
         adk_session_key.as_deref(),
     )
     .await;
-    shared
-        .turn_start_times
-        .insert(channel_id, std::time::Instant::now());
     log_session_strategy_diagnostic(
         channel_id,
         &provider,
@@ -733,6 +730,17 @@ async fn start_reserved_headless_turn_admitted(
             prompt.to_string()
         },
     );
+    #[cfg(unix)]
+    {
+        turn.agent_id = crate::services::discord::turn_finalizer::terminal_handler::native_supply::native_completion::turn_role(
+            shared.pg_pool.as_ref(),
+            channel_id,
+            channel_name.as_deref(),
+            adk_session_key.as_deref(),
+        )
+        .await
+        .agent_id;
+    }
     turn.channel_name = channel_name.clone();
     turn.session_id = session_id.clone();
     turn.tmux_session_name = tmux_session_name

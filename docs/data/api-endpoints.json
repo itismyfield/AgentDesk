@@ -4300,7 +4300,7 @@
   },
   {
     "category": "ops",
-    "description": "Report one Claude or Codex profile from a direct loopback collector or with the server bearer token. Tokenless remote, forwarded, or browser requests are unauthorized. Send provider, profile_id, observed_at_millis and either captured_at_millis with windows or available=false. Returns 204 on acceptance or replay.",
+    "description": "Report one Claude or Codex profile from a direct loopback collector or with the server bearer token. Tokenless remote, forwarded, or browser requests are unauthorized. Send provider, profile_id, observed_at_millis and either captured_at_millis with windows or available=false. A measurement may name its account in source_profile_id; a different source replaces the stored one. Returns 204 on acceptance or replay.",
     "method": "POST",
     "path": "/api/rate-limits/ingest",
     "subcategory": "analytics"
