@@ -15,6 +15,12 @@ pub fn link_preview_flags(agent_channel: Option<ChannelId>) -> MessageFlags {
     }
 }
 
+#[derive(Debug, serde::Deserialize)]
+pub struct ArchivedPublicPage {
+    pub threads: Vec<serenity::GuildChannel>,
+    pub has_more: bool,
+}
+
 pub fn text_message(agent_channel: Option<ChannelId>) -> CreateMessage {
     CreateMessage::new().flags(link_preview_flags(agent_channel))
 }

@@ -244,6 +244,7 @@ producer가 이 조각부터 있다. 위 절들의 "producer 없음", "비활성
 |---|---|---|
 | PostBegin → PostFinish / PostRejected | `src/services/discord/decisions/publication.rs` `publish` | INSERT에 이긴 호출만 POST한다. 응답 유실은 `posting`으로 남는다 |
 | Reconcile | `publication.rs` `reconcile` | 포럼의 활성·보관 글에서 request marker와 작성 봇이 같은 starter만 편입한다. 새 POST는 없다 |
+| WithdrawUnposted → `new` | `publication.rs` `reconcile` → `requests::withdraw_unposted` | 활성·보관 글을 질문 시각까지 모두 읽었는데 marker가 없고 앞서 끝까지 읽은 대조에서도 없었을 때만 게시 원장 행을 지운다. 닫힌 질문과 다 읽지 못한 회차는 `posting`에 남는다. 다음 점검이 PostBegin으로 다시 게시한다 |
 | ChoiceCommit · ChoiceOne | `decisions/discussion.rs` `select`, `src/db/decisions/discussion.rs` `admit` | 요청 행을 잠그고 event를 INSERT한다. 첫 선택만 남는다 |
 | Opinion · NoDuplicateOpinion · NoClosedAdmission | `decisions/discussion.rs` `record`·`classify`·`admit` | source message ID의 UNIQUE가 재관측을 한 입력으로 묶는다 |
 | Scan · CursorCoversAll | `decisions/discussion.rs` `catch_up`, `src/db/decisions/discussion.rs` `scanned` | 읽은 글을 모두 기록한 뒤에만 cursor를 올린다 |
