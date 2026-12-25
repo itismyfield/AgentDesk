@@ -771,6 +771,210 @@ async fn holds_follow_the_referenced_release_not_the_reason_text_pg() {
 }
 
 #[tokio::test]
+async fn impossible_holds_ask_once_before_any_work_can_begin_pg() {
+    use crate::db::projects::runs;
+    use uuid::Uuid;
+
+    let site = Site::open().await;
+    site.umbrella().await;
+    site.coord().await;
+    let mut definition = pipeline("checked");
+    definition["stages"].as_array_mut().unwrap().push(json!({
+        "id":"extra","name":"별도 작업","run":{"tool":"write"},"outputs":{"extra":"data"}
+    }));
+    site.done(
+        "PUT",
+        "/projects/code/pipeline",
+        json!({"definition":definition,"expected_revision":1,"reason":"병렬 단계"}),
+    )
+    .await;
+    for id in ["prerequisite", "next", "choice", "second", "late"] {
+        site.add(id).await;
+    }
+    let ask = site.done("POST", "/projects/code/items/choice/ask", json!({
+        "stage":"make","question":"고르세요","options":[{"key":"go","label":"진행"},{"key":"other","label":"다른 방법"}]
+    })).await;
+    let request = "00000000-0000-0000-0000-000000000007";
+    sqlx::query("INSERT INTO decision_requests (request_id, requester_agent_id, logical_channel_id,
+        target_channel_id, request_ref,idempotency_key,payload_sha256,capability_sha256,title,context,stage_run_id)
+        VALUES ($1,'lab-agent','1','1','D1','k','p','c','고르세요','',$2)")
+        .bind(request.parse::<Uuid>().unwrap())
+        .bind(ask["run"]["id"].as_str().unwrap().parse::<Uuid>().unwrap())
+        .execute(&site.pool).await.unwrap();
+    site.sql(
+        "INSERT INTO decision_options(request_id,ordinal,label,option_key,detail) VALUES
+        ('00000000-0000-0000-0000-000000000007',1,'진행','go',''),
+        ('00000000-0000-0000-0000-000000000007',2,'다른 방법','other','')",
+    )
+    .await;
+    let before = site.item("prerequisite").await;
+    let released = json!({"kind":"item_released","uid":before["uid"]});
+    let decision = json!({"kind":"decision","request_id":request,"option":"go"});
+    let hold = async |id: &str, condition: Value| {
+        let item = site.item(id).await;
+        site.send(
+            "PUT",
+            &format!("/projects/code/items/{id}/waiting"),
+            json!({
+                "waiting":{"reason":"blocked","text":"원래 이유","condition":condition},
+                "expected_item_revision":item["revision"]
+            }),
+        )
+        .await
+    };
+    assert!(hold("next", released.clone()).await.status.is_success());
+    assert!(hold("second", decision.clone()).await.status.is_success());
+    site.done(
+        "POST",
+        "/projects/code/items",
+        json!({
+            "id":"delayed","title":"선행 미완료","depends_on":["choice"]
+        }),
+    )
+    .await;
+    assert!(hold("delayed", released.clone()).await.status.is_success());
+    site.done(
+        "POST",
+        "/projects/code/items/prerequisite/actions",
+        json!({"action":"cancel","reason":"취소"}),
+    )
+    .await;
+    site.sql(
+        "INSERT INTO decision_input_events(event_id,kind,source_key,origin,requester_agent_id,
+        logical_channel_id,actor_user_id,text_sha256,request_id,option_ordinals)
+        VALUES(gen_random_uuid(),'selection','s','o','lab-agent','1','1','t',
+               '00000000-0000-0000-0000-000000000007','{2}')",
+    )
+    .await;
+    assert!(
+        runs::choose(
+            &site.pool,
+            &site.config.workspaces,
+            ask["run"]["id"].as_str().unwrap().parse().unwrap(),
+            "other",
+            None,
+            "person"
+        )
+        .await
+        .unwrap()
+        .0
+    );
+    for condition in [released, decision] {
+        hold("late", condition)
+            .await
+            .refused(422, "waiting_condition_invalid");
+    }
+    let seat = runs::Seat {
+        seat: true,
+        load: &|_, _, _| Ok(0),
+        ..runs::NO_SEAT
+    };
+    let delayed = site.item("delayed").await;
+    let delayed_uid = delayed["uid"].as_str().unwrap().parse().unwrap();
+    assert!(
+        runs::plan(
+            &site.pool,
+            &site.config.workspaces,
+            delayed_uid,
+            seat,
+            "server"
+        )
+        .await
+        .unwrap()
+        .1
+        .is_empty()
+    );
+    assert!(!site.item("delayed").await["waiting"]["condition"].is_null());
+
+    for id in ["next", "second"] {
+        let item = site.item(id).await;
+        let uid = item["uid"].as_str().unwrap().parse().unwrap();
+        let claim = format!("/projects/code/items/{id}/runs");
+        if id == "second" {
+            site.send("POST", &claim, json!({"stage":"make"}))
+                .await
+                .refused(409, "stage_not_ready");
+        }
+        for _ in 0..2 {
+            let (_, started) = runs::plan(&site.pool, &site.config.workspaces, uid, seat, "server")
+                .await
+                .unwrap();
+            assert!(started.is_empty());
+            let shown = site.item(id).await;
+            assert!(shown["waiting"].is_null());
+            let listed = site.get("/project-runs").await;
+            let ours: Vec<_> = listed["runs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|run| run["item_uid"] == item["uid"])
+                .collect();
+            assert_eq!(ours.len(), 1);
+            let question = ours[0];
+            assert_eq!(
+                (question["kind"].as_str(), question["state"].as_str()),
+                (Some("ask"), Some("reserved"))
+            );
+            assert!(
+                question["input"]["ask"]["question"]
+                    .as_str()
+                    .unwrap()
+                    .contains("원래 이유")
+            );
+        }
+        site.send("POST", &claim, json!({"stage":"make"}))
+            .await
+            .refused(409, "stage_not_ready");
+        let listed = site.get("/project-runs").await;
+        let question = listed["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|run| run["item_uid"] == item["uid"])
+            .unwrap();
+        assert!(
+            runs::choose(
+                &site.pool,
+                &site.config.workspaces,
+                question["id"].as_str().unwrap().parse().unwrap(),
+                "go",
+                None,
+                "person"
+            )
+            .await
+            .unwrap()
+            .0
+        );
+        site.done("POST", &claim, json!({"stage":"make"})).await;
+    }
+    site.finish("choice", "make", json!({"status":"ok","outputs":{"doc":1}}))
+        .await;
+    site.finish(
+        "choice",
+        "check",
+        json!({"status":"ok","measures":{"score":9}}),
+    )
+    .await;
+    assert!(
+        runs::plan(
+            &site.pool,
+            &site.config.workspaces,
+            delayed_uid,
+            seat,
+            "server"
+        )
+        .await
+        .unwrap()
+        .1
+        .is_empty()
+    );
+    let delayed = site.item("delayed").await;
+    assert!(delayed["waiting"].is_null());
+    assert_eq!(delayed["status"], "needs_decision");
+    site.close().await;
+}
+
+#[tokio::test]
 async fn board_stage_follows_each_engine_transition_pg() {
     let site = Site::open().await;
     site.project("code", "checked").await;

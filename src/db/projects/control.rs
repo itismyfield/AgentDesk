@@ -232,10 +232,60 @@ pub async fn repin<'a>(
     actor: &str,
     reason: &str,
 ) -> Result<Plan> {
+    repin_with_scope(
+        pool,
+        workspaces,
+        (project, item),
+        redo,
+        actor,
+        reason,
+        false,
+    )
+    .await
+}
+
+pub async fn repin_synced(
+    conn: &mut PgConnection,
+    workspaces: &Workspaces,
+    at: (&str, &str),
+    redo: Option<&Action>,
+    actor: &str,
+    reason: &str,
+) -> Result<Plan> {
+    repin_with_scope(conn, workspaces, at, redo, actor, reason, true).await
+}
+
+async fn repin_with_scope<'a>(
+    pool: impl Acquire<'a, Database = Postgres>,
+    workspaces: &Workspaces,
+    (project, item): (&str, &str),
+    redo: Option<&Action>,
+    actor: &str,
+    reason: &str,
+    synced: bool,
+) -> Result<Plan> {
     let mut tx = pool.begin().await?;
     let project = lock(&mut tx, project).await?;
-    project.graph_editable(&mut tx).await?;
+    project.editable()?;
+    if !synced {
+        project.graph_editable(&mut tx).await?;
+    }
     let uid = items::uid(&mut tx, &project.id, item).await?;
+    if synced {
+        let working: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM stage_runs WHERE item_uid = $1
+                AND executor->>'type' = 'agent' AND state <> 'settled')",
+        )
+        .bind(uid)
+        .fetch_one(&mut *tx)
+        .await?;
+        if working {
+            return Err(conflict(
+                "project_session_live",
+                "이 일감의 작업이나 리뷰가 끝난 뒤 다시 고정합니다.",
+            ));
+        }
+    }
     if let Some(redo) = redo {
         let mut open = open(&mut tx, uid, true, workspaces).await?;
         open.notes.push(("item_action", json!(redo)));
