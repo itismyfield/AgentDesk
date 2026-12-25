@@ -5,6 +5,7 @@ use super::output::{Activity, RenderedActivity, SessionOutput, StopReason, TurnO
 use super::{Action, Direction, Header, Prefix, Record, Relay};
 use crate::services::agy_acp::{rpc, wire};
 use crate::services::tui_o::writer::agy_delivery::hash;
+use crate::services::turn_summary_line::Outcome;
 
 pub(super) static READ_BYTES: std::sync::Mutex<std::collections::BTreeMap<Uuid, u64>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
@@ -1191,7 +1192,7 @@ fn stream_usage_keeps_cached_tokens_apart_from_input() {
 #[test]
 fn agy_completed_footer_matches_shared_tui_format() {
     use super::output::ContextUsage;
-    use crate::services::turn_summary_line::{Footer, Model, Outcome, render};
+    use crate::services::turn_summary_line::{Footer, Model, render};
 
     let model = |id: &str| {
         update(
@@ -1243,7 +1244,7 @@ fn agy_completed_footer_matches_shared_tui_format() {
     let context = turn.usage.as_ref().unwrap();
     assert_eq!((context.used, context.size), (2, 3));
     assert_eq!(
-        turn.completed_footer_with_quota(Some(2000), started, ended, None),
+        turn.summary_footer(Outcome::Completed, Some(2000), started, ended, None),
         expected,
     );
 
@@ -1296,7 +1297,7 @@ fn agy_completed_footer_matches_shared_tui_format() {
         (&empty, (Some(2000), None, None), "-# ⏱️ 2초"),
     ] {
         assert_eq!(
-            snapshot.completed_footer_with_quota(elapsed_ms, start, end, None),
+            snapshot.summary_footer(Outcome::Completed, elapsed_ms, start, end, None),
             line
         );
     }
@@ -1337,7 +1338,7 @@ fn agy_completed_footer_shows_the_effort_the_turn_ran_with() {
             done(2),
         ]);
         assert_eq!(
-            turn.completed_footer_with_quota(None, None, None, None),
+            turn.summary_footer(Outcome::Completed, None, None, None, None),
             format!("-# ✅ · Gemini Neon{footer}"),
             "{requested} / {current} / {level:?}"
         );

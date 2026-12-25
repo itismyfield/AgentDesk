@@ -417,13 +417,9 @@ async fn drive(
             output::prompt_action(request.key),
         );
         let relay = (launch.dir(), launch.header(), request.key);
-        let baseline = launch
-            .profile
-            .as_deref()
-            .filter(|_| !recover && request.resume.is_some() && !context_lost)
-            .and_then(|profile| {
-                crate::services::agy_acp::turn_outcome::prompt_baseline(profile, &id)
-            });
+        let baseline = launch.profile.as_deref().and_then(|profile| {
+            crate::services::agy_acp::turn_outcome::prompt_baseline(profile, &id)
+        });
         let forward = async {
             driver
                 .send(
@@ -452,14 +448,13 @@ async fn drive(
             let mut advanced = false;
             let mut open_tool = false;
             loop {
-                let Some((retry, terminal, progress, has_open_tool)) = ({
+                let Some((terminal, progress, has_open_tool)) = ({
                     let next = driver.next_prompt(relay, seat.as_ref());
                     tokio::pin!(next);
                     loop {
                         tokio::select! {
                             biased;
                             result = next.as_mut() => break result?.map(|prompt| (
-                                prompt.recovery_intent(baseline.as_ref()),
                                 prompt.terminal.is_some(),
                                 prompt.output.progress,
                                 prompt.output.has_open_tool(),
@@ -477,6 +472,10 @@ async fn drive(
                 }) else {
                     continue;
                 };
+                let retry = driver
+                    .prompt_reader
+                    .as_mut()
+                    .and_then(|reader| reader.classify(baseline.as_ref()));
                 if driver
                     .prompt_reader
                     .as_ref()
