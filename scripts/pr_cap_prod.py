@@ -23,7 +23,7 @@ EXCLUDE = (
     "scripts/sql_execution_surface_inventory.json",
     "*/generated/*",
 )
-RUST_TEST_PATH = re.compile(r"(^|/)tests?(/|\.rs$)|_tests?\.rs$|/tests_[^/]*\.rs$|test_support|/benches/|/examples/")
+RUST_TEST_PATH = re.compile(r"(^|/)(tests?(/|\.rs$)|tests_[^/]*\.rs$|(benches|examples)/)|_tests?\.rs$|(^|[/_])test_support[/_.]")
 # A test_*.py name alone is not a test; tool code without test definitions counts as prod.
 PY_TEST_NAMES = ("*/test_*.py", "test_*.py")
 # Rows are glob<TAB>generation command<TAB>verification command, read from the head commit.

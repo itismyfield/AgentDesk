@@ -480,7 +480,7 @@ class PrCapCheckTest(unittest.TestCase):
 
     def test_canonical_snapshot(self):
         digest = hashlib.sha256(HELPER.with_name("pr_cap_prod.py").read_bytes()).hexdigest()
-        self.assertEqual(digest, "a328ee358dc7bc77da6e9b58e36b74f2e64f8500851feb89aee0729171843b52")
+        self.assertEqual(digest, "7c3119d86970291b00244b28179b71bc4d0c250e3aec59bc05c248c1f5914b73")
 
 if __name__ == "__main__":
     unittest.main()
