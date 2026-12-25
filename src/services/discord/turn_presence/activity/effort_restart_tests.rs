@@ -85,6 +85,40 @@ fn old_end_cannot_close_new_open() {
 }
 
 #[test]
+fn physical_end_after_manual_compact_matches_the_open_turn() {
+    let fixture = Fixture::new(
+        8_109_220_150,
+        &[
+            json!({"type":"user","uuid":"compact-command","message":{"content":"<command-name>/compact</command-name>"}}),
+            json!({"type":"user","uuid":"compact-out","message":{"content":"<local-command-stdout>Compacted (fixture)</local-command-stdout>"}}),
+            prompt("next-real"),
+        ],
+    );
+    let watch = fixture.boot();
+    lock(&watch).grew_at = Instant::now();
+    assert_eq!(fixture.ask(&watch).0, observed(Activity::Busy, "open"));
+    let history = fixture
+        .live()
+        .binding_events(fixture.key.channel, fixture.key.provider)
+        .unwrap();
+    let mut facts = InputFacts::open(fixture.binding.clone()).unwrap();
+    assert_eq!(open_id(&mut facts).as_deref(), Some("compact-command"));
+    assert!(
+        facts
+            .record_physical_end(
+                fixture.root.path(),
+                "effort-compact-end".into(),
+                history.last().unwrap()
+            )
+            .unwrap()
+    );
+    assert_eq!(
+        fixture.ask(&fixture.boot()).0,
+        observed(Activity::Idle, "effort_restart_ended")
+    );
+}
+
+#[test]
 fn wrong_nonce_or_cutoff_cannot_close() {
     let fixture = Fixture::new(
         8_109_220_020,

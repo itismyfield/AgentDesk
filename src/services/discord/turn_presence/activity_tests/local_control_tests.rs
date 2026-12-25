@@ -149,3 +149,120 @@ fn local_command_cannot_close_a_prompt_or_running_tool() {
         assert_eq!(probe.settle(), (Activity::Busy, "open"));
     }
 }
+
+fn manual_compact_rows() -> [serde_json::Value; 7] {
+    [
+        json!({"type":"system","subtype":"compact_boundary","compactMetadata":{"trigger":"manual"},"sessionId":"parent","timestamp":"2026-12-26T17:36:10.960Z"}),
+        json!({"type":"attachment","attachment":{"type":"agent_listing_delta"},"sessionId":"parent","timestamp":"2026-12-26T17:36:10.848Z"}),
+        json!({"type":"user","uuid":"summary","isCompactSummary":true,"isVisibleInTranscriptOnly":true,"message":{"role":"user","content":"This session is being continued from a previous conversation."},"sessionId":"parent","timestamp":"2026-12-26T17:36:10.844Z"}),
+        json!({"type":"user","uuid":"caveat","isMeta":true,"message":{"content":"<local-command-caveat>Local command</local-command-caveat>"},"sessionId":"parent","timestamp":"2026-12-26T17:36:01.606Z"}),
+        json!({"type":"user","uuid":"compact-command","promptId":"compact","message":{"content":"<command-name>/compact</command-name><command-message>compact</command-message>"},"sessionId":"parent","timestamp":"2026-12-26T17:36:01.606Z"}),
+        json!({"type":"user","uuid":"compact-out","promptId":"compact","message":{"content":"<local-command-stdout>\u{1b}[2mCompacted (fixture)\u{1b}[22m</local-command-stdout>"},"sessionId":"parent","timestamp":"2026-12-26T17:36:11.059Z"}),
+        json!({"type":"attachment","attachment":{"type":"deferred_tools_delta"},"sessionId":"parent","timestamp":"2026-12-26T17:36:10.848Z"}),
+    ]
+}
+
+#[test]
+fn completed_manual_compact_reads_idle_as_local_only() {
+    let root = tempfile::tempdir().unwrap();
+    let rows = manual_compact_rows();
+    let (probe, path) = claude(&root.path().join("incremental"), &[prompt("old"), end()]);
+    assert_eq!(probe.settle(), (Activity::Idle, "closed"));
+    for (index, row) in rows.iter().enumerate() {
+        write(&path, std::slice::from_ref(row));
+        let activity = probe.settle();
+        if index == 4 {
+            assert_eq!(activity, (Activity::Busy, "open"));
+        } else if index >= 5 {
+            assert_eq!(activity, (Activity::Idle, "local_only"));
+        }
+    }
+    probe.age(STALE_OPEN_AFTER + Duration::from_secs(1));
+    assert_eq!(probe.ask_presence(), (Activity::Idle, "local_only"));
+
+    let (probe, _) = claude(&root.path().join("rebuilt"), &rows);
+    assert_eq!(probe.settle(), (Activity::Idle, "local_only"));
+    probe.age(STALE_OPEN_AFTER + Duration::from_secs(1));
+    assert_eq!(probe.ask_presence(), (Activity::Idle, "local_only"));
+}
+
+#[test]
+fn auto_compact_keeps_the_original_active_presence_window() {
+    let root = tempfile::tempdir().unwrap();
+    let (probe, path) = claude(root.path(), &[prompt("active")]);
+    assert_eq!(probe.settle(), (Activity::Busy, "open"));
+    let mut rows = manual_compact_rows();
+    rows[0]["compactMetadata"]["trigger"] = json!("auto");
+    write(&path, &rows[..3]);
+    write(
+        &path,
+        &[
+            json!({"type":"system","subtype":"informational","content":"{\"idleCompaction\":true}","sessionId":"parent"}),
+        ],
+    );
+    assert_eq!(probe.settle(), (Activity::Busy, "open"));
+    write(&path, &manual_compact_rows());
+    assert_eq!(probe.settle(), (Activity::Busy, "open"));
+}
+
+#[test]
+fn real_input_after_manual_compact_restores_busy_presence() {
+    let root = tempfile::tempdir().unwrap();
+    let (probe, path) = claude(root.path(), &manual_compact_rows());
+    assert_eq!(probe.settle(), (Activity::Idle, "local_only"));
+    write(&path, &[prompt("real-next")]);
+    assert_eq!(probe.settle(), (Activity::Busy, "open"));
+    write(&path, &[user("model".into(), "/model".into(), false)]);
+    assert_eq!(probe.settle(), (Activity::Busy, "open"));
+    write(&path, &[end()]);
+    assert_eq!(probe.settle(), (Activity::Idle, "closed"));
+
+    let (probe, path) = claude(&root.path().join("assistant"), &manual_compact_rows());
+    assert_eq!(probe.settle(), (Activity::Idle, "local_only"));
+    write(
+        &path,
+        &[json!({"type":"assistant","uuid":"answer","apiBlockIndex":0,
+        "message":{"id":"answer","role":"assistant","content":[{"type":"text","text":"Working"}]}})],
+    );
+    assert_eq!(probe.settle(), (Activity::Busy, "open"));
+}
+
+#[test]
+fn actual_manual_compact_fixture_reads_local_only_unless_a_real_turn_is_open() {
+    let transcript =
+        include_str!("../../../../../tests/fixtures/claude_compact/local-command-2.1.322.jsonl");
+    for active in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("parent.jsonl");
+        let prefix = if active {
+            format!("{}\n", prompt("active"))
+        } else {
+            String::new()
+        };
+        std::fs::write(&path, [prefix.as_str(), transcript].concat()).unwrap();
+        let provider = ShadowProvider::Claude;
+        let source = source_id_for("parent", &path).unwrap();
+        let probe = Probe::new(provider, vec![bound(1, SESSION, &source, provider)]);
+        assert_eq!(
+            probe.settle(),
+            if active {
+                (Activity::Busy, "open")
+            } else {
+                (Activity::Idle, "local_only")
+            }
+        );
+        if !active {
+            probe.age(STALE_OPEN_AFTER + Duration::from_secs(1));
+            assert_eq!(probe.ask_presence(), (Activity::Idle, "local_only"));
+        }
+    }
+}
+
+#[test]
+fn command_without_compact_completion_is_not_local_only() {
+    let root = tempfile::tempdir().unwrap();
+    let (probe, _) = claude(&root.path().join("command"), &manual_compact_rows()[..5]);
+    assert_eq!(probe.settle(), (Activity::Busy, "open"));
+    let (probe, _) = claude(&root.path().join("stdout"), &manual_compact_rows()[5..6]);
+    assert_eq!(probe.settle(), (Activity::Idle, "local_only"));
+}

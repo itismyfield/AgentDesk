@@ -118,6 +118,7 @@ pub struct InputFacts {
     open_range: Option<(u64, u64)>,
     opened: bool,
     local: bool,
+    compact_pending: bool,
     /// Queued inputs received and not yet run to a close.
     queued: queued::QueuedInputs,
     open_after: Option<u64>,
@@ -196,6 +197,7 @@ impl InputFacts {
             open_range: None,
             opened: false,
             local: false,
+            compact_pending: false,
             queued: new_queue_tracker(),
             open_after: None,
             assistant_only_from: None,
@@ -764,12 +766,21 @@ impl InputFacts {
                     }
                 };
                 let opens = matches!(next, Some(TurnState::Open { .. }));
+                let first = opens && self.open_turn().is_none();
                 if let Some(next) = next {
                     let aborted = aborted(self.binding.provider, &value);
                     self.mark(next, range, closed, aborted);
                 }
-                self.local = matches!(self.state, TurnState::Open { .. })
-                    && local.is_some_and(|setting| if opens { setting } else { self.local });
+                let open = matches!(self.state, TurnState::Open { .. });
+                self.compact_pending = open
+                    && matches!(local, Some(LocalRow::Compact(_)))
+                    && (first || self.local || self.compact_pending);
+                self.local = open
+                    && match local {
+                        Some(LocalRow::Compact(done)) => done && self.compact_pending,
+                        Some(LocalRow::Setting(s)) => (opens && s) || (!opens && self.local),
+                        _ => false,
+                    };
             }
             let open = matches!(self.state, TurnState::Open { .. });
             let provider = self.binding.provider;
@@ -868,8 +879,13 @@ impl InputFacts {
     }
 }
 
-/// A Claude settings-control echo (`Some(true)`, may open) or local command output (`Some(false)`).
-fn local_row(provider: ShadowProvider, fact: &RecordFact) -> Option<bool> {
+#[derive(Clone, Copy)]
+enum LocalRow {
+    Setting(bool),
+    Compact(bool),
+}
+
+fn local_row(provider: ShadowProvider, fact: &RecordFact) -> Option<LocalRow> {
     use crate::services::tui_prompt_control as control;
     let RecordFact::Prompt(true, text) = fact else {
         return None;
@@ -877,10 +893,19 @@ fn local_row(provider: ShadowProvider, fact: &RecordFact) -> Option<bool> {
     let kind = (provider == ShadowProvider::Claude)
         .then(|| control::classify_local_only_slash_control(text))??
         .kind;
-    match control::OBSERVATION_ONLY_LOCAL_SLASH_COMMANDS.contains(&kind.as_str()) {
-        true => Some(true),
-        false => (kind == "local-command-stdout").then_some(false),
-    }
+    Some(match kind.as_str() {
+        "/compact" => LocalRow::Compact(
+            control::normalize_local_control_prompt(text)
+                .0
+                .starts_with("<local-command-stdout>"),
+        ),
+        "slash" => LocalRow::Compact(false),
+        "local-command-stdout" => LocalRow::Setting(false),
+        kind if control::OBSERVATION_ONLY_LOCAL_SLASH_COMMANDS.contains(&kind) => {
+            LocalRow::Setting(true)
+        }
+        _ => return None,
+    })
 }
 
 fn scoped_facts(
