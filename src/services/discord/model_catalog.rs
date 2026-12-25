@@ -194,11 +194,10 @@ pub(crate) fn known_models(provider: &ProviderKind) -> Vec<ModelCatalogEntry> {
         ProviderKind::Claude => claude::resolved_models(),
         ProviderKind::Codex => build_codex_model_catalog(),
         ProviderKind::Antigravity => crate::config::runtime_root()
-            .and_then(|root| last_model_options(&root))
-            .map(|options| options.listed())
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(value, name)| ModelCatalogEntry::owned(value.clone(), name, value))
+            .and_then(|root| last_model_options(&root, None))
+            .iter()
+            .flat_map(|options| options.listed())
+            .map(|(id, name)| ModelCatalogEntry::owned(id.clone(), name.clone(), id.clone()))
             .collect(),
         ProviderKind::Unsupported(_) => Vec::new(),
     }

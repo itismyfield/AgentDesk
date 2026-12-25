@@ -111,7 +111,7 @@ pub(in crate::services::discord) fn for_model(
             }
         }
         ProviderKind::Antigravity => listed(
-            super::super::model_catalog::effort::agy_supported_efforts(model),
+            super::super::model_catalog::effort::agy_supported_efforts(model, channel.get()),
         ),
         ProviderKind::Unsupported(_) => {
             refused("/effort를 지원하지 않는 provider 채널입니다.".into())

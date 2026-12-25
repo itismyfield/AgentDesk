@@ -242,7 +242,9 @@ pub(super) async fn handle_model_picker_interaction(
             let pending_model = if is_default_picker_value(&selected) {
                 Some(selected)
             } else {
-                let validated = match super::commands::validate_model_input(&provider, &selected) {
+                let provider = provider.clone();
+                let validate = move || super::commands::validate_model_input(&provider, &selected);
+                let validated = match tokio::task::spawn_blocking(validate).await? {
                     Ok(model) => model,
                     Err(message) => {
                         return ephemeral_reply(ctx, component, message).await;
@@ -313,11 +315,12 @@ pub(super) async fn handle_model_picker_interaction(
         Some(notice),
     );
     let components = super::commands::build_model_picker_components_from_snapshot(
-        &snapshot,
+        snapshot,
         target_channel_id,
-        &provider,
-        pending_model.as_deref(),
-    );
+        provider,
+        pending_model,
+    )
+    .await?;
     component
         .create_response(
             ctx,

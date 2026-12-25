@@ -118,7 +118,7 @@ pub(in crate::services::discord) async fn herdr_now(
 }
 
 fn takes_effort(provider: &ProviderKind, channel: serenity::ChannelId, herdr: bool) -> bool {
-    matches!(provider, ProviderKind::Antigravity)
+    !matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
         || herdr_claude_tui(provider, channel, herdr)
         || herdr_codex(provider, channel, herdr)
 }

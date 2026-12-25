@@ -366,14 +366,13 @@ async fn drive(
                 return Err("agy did not confirm the recorded model".into());
             }
         }
-        let effort = |models: &ModelOptions| {
-            models
-                .effort_selection(&id, request.model, request.effort)
-                .filter(|_| !dialect.streams())
-        };
-        if let Some(params) = effort(&models) {
+        let effort = models
+            .effort_selection(&id, request.model, request.effort)
+            .filter(|_| !dialect.streams());
+        if let Some(params) = effort {
+            let level = params["value"].clone();
             let selected = driver.call("session/set_config_option", params).await?;
-            if !models.update(&selected) || effort(&models).is_some() {
+            if !models.update(&selected) || !models.runs_effort(&level) {
                 return Err("agy did not confirm the recorded effort".into());
             }
         }
@@ -903,16 +902,28 @@ impl super::Spec {
         idle::inspect_activity(&self.dir, &self.header, idle::unadmitted).unwrap_or(false)
     }
 
-    fn setup(&self) -> Option<ResidentSetup> {
+    fn opened_models(&self) -> Option<ModelOptions> {
+        let mut setup = ResidentSetup::default();
+        let mut prefix = Prefix::open(&self.dir, &self.header).ok()?;
+        let end = prefix.durable_end().ok()?;
+        while setup.session.is_none() {
+            match prefix.next_until(end).ok()??.record {
+                Record::Accepted { action, epoch } if action.direction == Direction::Request => {
+                    setup.request(&action, epoch, Some("")).ok()?
+                }
+                Record::Inbound { raw, .. } => setup.inbound(&raw).ok()?,
+                _ => {}
+            }
+        }
+        (setup.dialect == Dialect::Agy && !setup.models.listed().is_empty()).then_some(setup.models)
+    }
+
+    pub(crate) fn conversation(&self) -> Option<(String, String)> {
         let mut scan = Scan::new();
         let mut prefix = Prefix::open(&self.dir, &self.header).ok()?;
         let end = prefix.durable_end().ok()?;
         scan.read(&mut prefix, end, Some("")).ok()?;
-        Some(scan.setup)
-    }
-
-    pub(crate) fn conversation(&self) -> Option<(String, String)> {
-        Some((self.setup()?.session?, self.cwd.to_str()?.to_owned()))
+        Some((scan.setup.session?, self.cwd.to_str()?.to_owned()))
     }
 
     pub(crate) fn report_ended(&self, expected: Option<&str>) {
@@ -926,7 +937,7 @@ impl super::Spec {
     }
 }
 
-pub fn last_model_options(runtime_root: &Path) -> Option<ModelOptions> {
+pub fn last_model_options(runtime_root: &Path, channel: Option<u64>) -> Option<ModelOptions> {
     let relays = std::fs::read_dir(runtime_root.join("ar")).ok()?;
     let mut specs: Vec<_> = relays
         .flatten()
@@ -939,10 +950,8 @@ pub fn last_model_options(runtime_root: &Path) -> Option<ModelOptions> {
     specs.into_iter().rev().find_map(|(_, path)| {
         let file = super::open_private(&path).ok()?;
         let spec: super::Spec = serde_json::from_reader(file).ok()?;
-        spec.setup()
-            .filter(|setup| setup.dialect == Dialect::Agy)
-            .map(|setup| setup.models)
-            .filter(|models| !models.listed().is_empty())
+        let wanted = channel.is_none_or(|channel| spec.header.destination == channel);
+        wanted.then(|| spec.opened_models())?
     })
 }
 

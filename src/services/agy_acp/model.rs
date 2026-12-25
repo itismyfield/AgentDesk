@@ -10,15 +10,19 @@ const EFFORT_CONFIG: &str = "thought_level";
 pub struct ModelOptions {
     advertised: Vec<Value>,
     opened: Vec<Value>,
-    variants: Vec<String>,
+    listed: Vec<(String, String)>,
 }
 
 impl ModelOptions {
     /// Setup, config updates and successful writes can each replace the advertised options.
     pub(super) fn update(&mut self, payload: &Value) -> bool {
         if let Some(models) = payload["models"]["availableModels"].as_array() {
-            let ids = models.iter().filter_map(|model| model["modelId"].as_str());
-            self.variants = ids.map(str::to_owned).collect();
+            let entry = |model: &Value| {
+                let id = model["modelId"].as_str()?;
+                let name = model["name"].as_str().unwrap_or(id);
+                Some((id.to_owned(), name.to_owned()))
+            };
+            self.listed = models.iter().filter_map(entry).collect();
         }
         let Some(options) = payload.get("configOptions").and_then(Value::as_array) else {
             return false;
@@ -76,6 +80,10 @@ impl ModelOptions {
             .is_some_and(|current| current == model || self.resolve(model) == Some(current))
     }
 
+    pub(super) fn runs_effort(&self, level: &Value) -> bool {
+        current(&self.advertised, EFFORT_CONFIG).is_some_and(|current| level == current)
+    }
+
     fn current(&self) -> Option<&str> {
         current(&self.advertised, MODEL_CONFIG)
     }
@@ -111,14 +119,8 @@ impl ModelOptions {
         })
     }
 
-    pub fn listed(&self) -> Vec<(String, String)> {
-        self.choices(MODEL_CONFIG)
-            .filter_map(|option| {
-                let value = option["value"].as_str()?;
-                let name = option["name"].as_str().unwrap_or(value);
-                Some((value.to_owned(), name.to_owned()))
-            })
-            .collect()
+    pub fn listed(&self) -> &[(String, String)] {
+        &self.listed
     }
 
     pub fn efforts(&self, model: Option<&str>) -> Vec<&str> {
@@ -126,9 +128,9 @@ impl ModelOptions {
             Some(model) => self.resolve(model),
             None => current(&self.opened, MODEL_CONFIG),
         };
-        self.variants
+        self.listed
             .iter()
-            .filter_map(|id| {
+            .filter_map(|(id, _)| {
                 let level = effort_suffix(id)?;
                 (id.strip_suffix(level)?.strip_suffix('-') == family).then_some(level)
             })
