@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use poise::serenity_prelude::ChannelId;
 
@@ -206,7 +206,6 @@ pub(super) async fn target_at(
 pub(in crate::services::discord::commands) struct Command<'a> {
     shared: &'a Arc<SharedData>,
     channel: ChannelId,
-    asked_at: SystemTime,
     order: Option<tokio::sync::OwnedMutexGuard<()>>,
 }
 
@@ -226,7 +225,6 @@ impl<'a> Command<'a> {
         Self {
             shared,
             channel,
-            asked_at: SystemTime::now(),
             order: Some(
                 shared
                     .restart
@@ -244,7 +242,7 @@ impl<'a> Command<'a> {
         setting: LiveSetting,
         save: impl FnOnce(LiveSetting, &mut crate::services::discord::DiscordBotSettings),
     ) -> Result<SettingApplied, String> {
-        let (shared, channel, asked_at) = (self.shared, self.channel, self.asked_at);
+        let (shared, channel) = (self.shared, self.channel);
         let transition = shared.session_transition_locks.lock(channel);
         let reader = shared.clone();
         let timeout = command_wait();
@@ -257,7 +255,6 @@ impl<'a> Command<'a> {
                 setting,
                 logical_key: logical,
                 provider_session: native,
-                asked_at,
                 current: &|| match handle.block_on(target(&reader, channel))? {
                     now if now == original => Ok(()),
                     _ => Err("pane 소유 실행 변경".into()),
