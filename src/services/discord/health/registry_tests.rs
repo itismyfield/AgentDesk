@@ -1111,16 +1111,91 @@ mod subagent_card_regressions {
     #[tokio::test]
     async fn subagent_card_restart_keeps_pre_since_card_and_applies_its_late_notice() {
         use crate::services::discord::status_panel_orphan_store as store;
+        use crate::services::discord::subagent_card::{
+            forget_observation_for_tests, observe_for_tests,
+        };
+        use crate::services::discord::test_fixtures::rest_for_test;
         use adk_discord::services::discord::subagent_events::{Event, read_events};
 
+        async fn observe_at(
+            owner: Arc<crate::services::discord::SharedData>,
+            source: u64,
+            parent: &Path,
+            at: chrono::DateTime<chrono::Utc>,
+        ) -> bool {
+            if let Some(task) = observe_for_tests(owner, ChannelId::new(source), parent, at) {
+                await_within(task, WAIT_CAP).await.unwrap();
+                true
+            } else {
+                false
+            }
+        }
+
+        const SOURCE: u64 = 871_552;
+        const PARENT: u64 = 871_553;
+        const CARD: u64 = 871_554;
         let _root = crate::config::TestRuntimeRootGuard::new();
         let shared = crate::services::discord::make_shared_data_for_tests();
-        let token = &shared.token_hash;
-        let channel = 871_552;
-        let mock = discord(channel, None).await;
-        let mut parent = tempfile::NamedTempFile::new().unwrap();
-        let since = chrono::Utc::now();
-        let launched = since - chrono::Duration::milliseconds(1);
+        let token = shared.token_hash.clone();
+        let stored = Arc::new(std::sync::Mutex::new(message_json(
+            CARD, PARENT, 44, "", AT,
+        )));
+        let get_card = stored.clone();
+        let mock = await_within(
+            MockDiscord::start_with(Arc::new(move |method, path| match (method.as_str(), path) {
+                ("GET", "/api/v10/channels/871552") => Some((
+                    200,
+                    json!({"id":SOURCE,"type":11,"parent_id":PARENT,"guild_id":"42","name":"source"}),
+                )),
+                ("GET", "/api/v10/channels/871553") => Some((
+                    200,
+                    json!({"id":PARENT,"type":0,"guild_id":"42","name":"parent"}),
+                )),
+                ("GET", "/api/v10/users/@me") => Some((
+                    200,
+                    json!({"id":"44","username":"bot","discriminator":"0001","bot":true}),
+                )),
+                ("GET" | "PATCH", "/api/v10/channels/871553/messages/871554")
+                | ("POST", "/api/v10/channels/871553/messages") => {
+                    Some((200, get_card.lock().unwrap().clone()))
+                }
+                _ => None,
+            })),
+            WAIT_CAP,
+        )
+        .await;
+        let _rest = rest_for_test(mock.http.clone());
+        let publish = |expected_writes: usize, status: &str| {
+            let calls = card_writes(mock.successful_requests_for(PARENT));
+            assert_eq!(calls.len(), expected_writes, "{calls:?}");
+            let call = calls.last().unwrap();
+            if expected_writes == 1 {
+                assert!(call.starts_with("POST /api/v10/channels/871553/messages "));
+            } else {
+                assert!(call.starts_with("PATCH /api/v10/channels/871553/messages/871554 "));
+            }
+            let body: Value = serde_json::from_str(&call[call.find('{').unwrap()..]).unwrap();
+            let components = &body["components"];
+            let text = components[0]["components"][0]["content"].as_str().unwrap();
+            assert!(
+                text.starts_with("**Scout**\n-# 백그라운드 서브에이전트 · "),
+                "{text}"
+            );
+            assert!(text.contains(status), "{text}");
+            assert_eq!(
+                components[0]["components"][1]["components"][0]["custom_id"],
+                format!(
+                    "{}:{SOURCE}",
+                    crate::services::discord::subagent_card::CONNECT
+                )
+            );
+            stored.lock().unwrap()["components"] = components.clone();
+            text.to_owned()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut parent = tempfile::NamedTempFile::with_suffix_in(".jsonl", dir.path()).unwrap();
+        let since = chrono::Utc::now() - chrono::Duration::seconds(2);
+        let launched = since - chrono::Duration::seconds(1);
         append_history(
             &mut parent,
             &(launched - chrono::Duration::hours(1)).to_rfc3339(),
@@ -1129,51 +1204,92 @@ mod subagent_card_regressions {
             &mut parent,
             "first",
             &launched.to_rfc3339(),
-            json!({"status":"async_launched","agentId":"child"}),
+            json!({"status":"async_launched","agentId":"child","description":"Scout"}),
         );
-        {
-            let mut prior = Tail::for_bot(token.clone());
-            await_within(
-                prior.tick(&mock.http, ChannelId::new(channel), parent.path(), launched),
-                WAIT_CAP,
-            )
-            .await
-            .unwrap();
-        }
-        assert_eq!(store::subagent_cards(token), [(channel, 871491)]);
-        notice(
-            &mut parent,
+        assert!(observe_at(shared.clone(), SOURCE, parent.path(), launched).await);
+        publish(1, "진행 중");
+        assert_eq!(store::subagent_cards(&token), [(PARENT, CARD)]);
+        let restart = |old: Arc<crate::services::discord::SharedData>| {
+            assert_eq!(
+                forget_observation_for_tests(
+                    ChannelId::new(SOURCE),
+                    parent.path(),
+                    serenity::MessageId::new(CARD)
+                ),
+                (true, true)
+            );
+            drop(old);
+            let new = crate::services::discord::make_shared_data_for_tests();
+            assert_eq!(new.token_hash, token);
+            new
+        };
+        let restarted_shared = restart(shared);
+
+        let children = parent.path().with_extension("").join("subagents");
+        std::fs::create_dir_all(&children).unwrap();
+        std::fs::write(
+            children.join("agent-child.jsonl"),
+            format!(
+                "{}\n",
+                json!({"sessionId":"parent","agentId":"child","timestamp":since,
+                "type":"assistant","message":{"stop_reason":"end_turn"}})
+            ),
+        )
+        .unwrap();
+        let fresh = read_events(parent.path(), None, since).unwrap();
+        assert!(fresh.events.is_empty());
+        let mut other_bot = crate::services::discord::make_shared_data_for_tests();
+        Arc::get_mut(&mut other_bot)
+            .unwrap()
+            .set_token_hash_for_test("other-subagent-bot");
+        let requests = mock.requests_for(PARENT);
+        assert!(observe_at(other_bot, SOURCE, parent.path(), since).await);
+        assert_eq!(mock.requests_for(PARENT), requests);
+        assert_eq!(
+            forget_observation_for_tests(
+                ChannelId::new(SOURCE),
+                parent.path(),
+                serenity::MessageId::new(CARD),
+            ),
+            (false, true)
+        );
+        assert!(observe_at(restarted_shared.clone(), PARENT, parent.path(), since).await);
+        assert_eq!(mock.requests_for(PARENT), requests);
+        assert_eq!(
+            forget_observation_for_tests(
+                ChannelId::new(PARENT),
+                parent.path(),
+                serenity::MessageId::new(CARD),
+            ),
+            (false, true)
+        );
+        assert!(observe_at(restarted_shared.clone(), SOURCE, parent.path(), since).await);
+        publish(2, "완료");
+        assert_eq!(store::subagent_cards(&token), [(PARENT, CARD)]);
+
+        writeln!(parent, "{}", task_notification(
+            &(since + chrono::Duration::seconds(1)).to_rfc3339(),
             "finished",
-            "first",
-            &since.to_rfc3339(),
-            "completed",
-        );
+            json!({"kind":"task-notification"}),
+            "<tool-use-id>first</tool-use-id><status>completed</status><usage><tool_uses>3</tool_uses><subagent_tokens>4321</subagent_tokens><duration_ms>4000</duration_ms></usage>",
+        )).unwrap();
         let fresh = read_events(parent.path(), None, since).unwrap();
         assert!(matches!(
             &fresh.events[..],
             [Event::End { success: true, .. }]
         ));
-        let mut restarted = Tail::for_bot(token.clone());
-        await_within(
-            restarted.tick(&mock.http, ChannelId::new(channel), parent.path(), since),
-            WAIT_CAP,
-        )
-        .await
-        .unwrap();
-        await_within(
-            store::drain(&mock.http, &shared, &ProviderKind::Claude, token),
-            WAIT_CAP,
-        )
-        .await;
-        let calls = card_writes(mock.successful_requests_for(channel));
-        assert_eq!(calls.len(), 2, "{calls:?}");
-        assert!(calls[0].starts_with("POST ") && calls[0].contains("진행 중"));
-        assert!(
-            calls[1].starts_with("PATCH ")
-                && calls[1].contains("/messages/871491 ")
-                && calls[1].contains("완료")
+        assert!(observe_at(restarted_shared.clone(), SOURCE, parent.path(), since).await);
+        let text = publish(3, "완료");
+        assert!(text.contains("도구 3회 · 4.3k 토큰 · 4초"), "{text}");
+        assert!(store::subagent_cards(&token).is_empty());
+        observe_at(restarted_shared, SOURCE, parent.path(), since).await;
+        assert_eq!(card_writes(mock.successful_requests_for(PARENT)).len(), 3);
+        assert!(card_writes(mock.successful_requests_for(SOURCE)).is_empty());
+        forget_observation_for_tests(
+            ChannelId::new(SOURCE),
+            parent.path(),
+            serenity::MessageId::new(CARD),
         );
-        assert!(store::subagent_cards(token).is_empty());
     }
 
     #[tokio::test]
