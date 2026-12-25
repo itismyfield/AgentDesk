@@ -123,6 +123,52 @@ pub fn observe_codex_herdr_hook(
     })
 }
 
+pub fn resolve_pending_codex_sources() {
+    let panes: Vec<(String, u64)> = {
+        let state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+        let codex = state
+            .runtime_by_tmux
+            .iter()
+            .filter(|(_, entry)| entry.value.runtime_kind == RuntimeHandoffKind::CodexTui);
+        codex
+            .filter_map(|(tmux, _)| Some((tmux.clone(), state.channel_by_tmux.get(tmux)?.value)))
+            .collect()
+    };
+    for (tmux, channel) in panes {
+        with_tmux_source_authority(&tmux, |authority| {
+            resolve_pending_source(authority, channel)
+        });
+    }
+}
+
+fn resolve_pending_source(authority: &TmuxSourceAuthority<'_>, channel: u64) {
+    let SpawnNonceMarker::Known(nonce) = observe_spawn_nonce_marker(authority.session()) else {
+        return;
+    };
+    let pending = binding_events::codex::pending_hook(channel, authority.session(), &nonce);
+    let Ok(Some((session, hook))) = pending else {
+        return;
+    };
+    let Ok(context) = binding_context::execution_context("codex", &nonce) else {
+        return;
+    };
+    let written = context
+        .provider_root
+        .as_deref()
+        .is_some_and(|root| verify_codex_hook_source(root, &source_claim(&session, &hook)).is_ok());
+    if written {
+        observe_codex_hook_under_source_authority(authority, &session, &hook, &context);
+    }
+}
+
+fn source_claim<'a>(session: &'a str, hook: &'a HookSignal) -> CodexHookSourceClaim<'a> {
+    CodexHookSourceClaim {
+        session_id: session,
+        transcript_path: hook.transcript_path.as_deref().map(std::path::Path::new),
+        expected_source: CodexRolloutSource::Cli,
+    }
+}
+
 #[cfg(unix)]
 pub fn codex_delivery_start(
     logical: &str,
@@ -215,14 +261,7 @@ fn observe_codex_hook_under_source_authority(
             return IngressOutcome::NotDurable(NotDurableReason::Append);
         }
     }
-    let verified = match verify_codex_hook_source(
-        root,
-        &CodexHookSourceClaim {
-            session_id: payload_session,
-            transcript_path: hook.transcript_path.as_deref().map(std::path::Path::new),
-            expected_source: CodexRolloutSource::Cli,
-        },
-    ) {
+    let verified = match verify_codex_hook_source(root, &source_claim(payload_session, hook)) {
         Ok(verified) => Some(verified),
         Err(error) if error.may_resolve_later() => {
             tracing::debug!(?error, payload_session, "Codex source awaits verification");
