@@ -11,6 +11,9 @@ use crate::services::org_catalog::{
 };
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::surface_policy::{Relation, VerifiedSurface, relation};
+pub use crate::services::session_host::surface_policy::{
+    known_thread_parent, remember_thread_parent,
+};
 use crate::utils::format::expand_tilde_string as expand_tilde;
 
 pub fn default_prompt_path(role_id: &str) -> Option<String> {
@@ -125,21 +128,10 @@ pub fn channel_a2ui_enabled(channel_id: ChannelId, channel_name: Option<&str>) -
         .is_some_and(|(_, _, channel)| channel.a2ui_enabled)
 }
 
-#[derive(Default)]
-struct ChannelIdentity {
-    parent: Option<u64>,
-    name: Option<String>,
-}
+static CHANNEL_NAMES: LazyLock<DashMap<u64, String>> = LazyLock::new(Default::default);
 
-static CHANNEL_IDENTITIES: LazyLock<DashMap<u64, ChannelIdentity>> =
-    LazyLock::new(Default::default);
-
-pub fn remember_thread_parent(thread: ChannelId, parent: ChannelId) {
-    CHANNEL_IDENTITIES.entry(thread.get()).or_default().parent = Some(parent.get());
-}
-
-pub fn known_thread_parent(thread: ChannelId) -> Option<u64> {
-    CHANNEL_IDENTITIES.get(&thread.get())?.parent
+pub fn remember_channel_name(channel: ChannelId, name: &str) {
+    CHANNEL_NAMES.insert(channel.get(), name.into());
 }
 
 pub fn inherited_settings_parent(channel: ChannelId) -> Option<(ChannelId, Option<String>)> {
@@ -147,9 +139,7 @@ pub fn inherited_settings_parent(channel: ChannelId) -> Option<(ChannelId, Optio
         Relation::Child { parent } => Some(parent),
         _ => None,
     })?;
-    let name = CHANNEL_IDENTITIES
-        .get(&parent)
-        .and_then(|identity| identity.name.clone());
+    let name = CHANNEL_NAMES.get(&parent).map(|name| name.clone());
     let parent = ChannelId::new(parent);
     thread_inheritance_enabled(parent, name.as_deref()).then_some((parent, name))
 }
@@ -170,7 +160,7 @@ pub fn remember_channel_identity(channel: &GuildChannel) {
         channel.kind,
         PublicThread | PrivateThread | NewsThread | Unknown(_)
     ) {
-        CHANNEL_IDENTITIES.entry(channel.id.get()).or_default().name = Some(channel.name.clone());
+        remember_channel_name(channel.id, &channel.name);
     }
 }
 
@@ -187,13 +177,11 @@ pub fn channel_link_previews_enabled(channel_id: ChannelId) -> bool {
         Relation::NotChild => known_parent.unwrap_or(channel_id.get()),
         _ => return false,
     };
-    let identity = CHANNEL_IDENTITIES.get(&logical);
+    let name = CHANNEL_NAMES.get(&logical);
     find_channel_binding(
         &config,
         ChannelId::new(logical),
-        identity
-            .as_ref()
-            .and_then(|identity| identity.name.as_deref()),
+        name.as_ref().map(|name| name.as_str()),
     )
     .is_some_and(|(agent, _, _)| agent.link_previews)
 }

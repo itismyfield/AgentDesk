@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 
 use chrono::{DateTime, Utc};
 use poise::serenity_prelude::ChannelId;
@@ -80,13 +80,25 @@ fn sender(root: &Path, channel: u64, kind: ToolCardSwitch) -> watch::Sender<Valu
         .clone()
 }
 
-fn inherited(root: &Path, channel: u64, kind: ToolCardSwitch, own: &Value) -> Value {
-    if matches!(own, Ok(None))
-        && let Some((parent, _)) = inherited_settings_parent(ChannelId::new(channel))
-    {
-        return sender(root, parent.get(), kind).borrow().clone();
+fn subscribe(root: &Path, channel: u64, kind: ToolCardSwitch) -> watch::Receiver<Value> {
+    let preference = sender(root, channel, kind);
+    let unreadable = preference.borrow().is_err();
+    if unreadable {
+        // Serialize recovery with writes so a reread cannot replace a newer toggle.
+        let _write = WRITE.lock().unwrap_or_else(PoisonError::into_inner);
+        let still_unreadable = preference.borrow().is_err();
+        if still_unreadable {
+            let _ = preference.send_replace(read(&path(root, channel, kind)));
+        }
     }
-    own.clone()
+    preference.subscribe()
+}
+
+fn inherited_from(channel: u64, own: &Value) -> Option<u64> {
+    if !matches!(own, Ok(None)) {
+        return None;
+    }
+    inherited_settings_parent(ChannelId::new(channel)).map(|(parent, _)| parent.get())
 }
 
 pub fn effective(global: bool, value: &Value) -> bool {
@@ -105,7 +117,10 @@ pub enum ToolCardSwitch {
 impl ToolCardSwitch {
     pub fn status(self, root: &Path, channel: u64) -> Value {
         let own = sender(root, channel, self).borrow().clone();
-        inherited(root, channel, self, &own)
+        match inherited_from(channel, &own) {
+            Some(parent) => sender(root, parent, self).borrow().clone(),
+            None => own,
+        }
     }
 
     pub fn global_enabled(self) -> bool {
@@ -137,21 +152,19 @@ impl ToolCardSwitch {
         channel: u64,
         global: Arc<dyn Fn() -> bool + Send + Sync>,
     ) -> Arc<dyn Fn() -> bool + Send + Sync> {
-        let preference = sender(root, channel, self);
-        let unreadable = preference.borrow().is_err();
-        if unreadable {
-            // Serialize recovery with writes so a reread cannot replace a newer toggle.
-            let _write = WRITE.lock().unwrap_or_else(PoisonError::into_inner);
-            let still_unreadable = preference.borrow().is_err();
-            if still_unreadable {
-                let _ = preference.send_replace(read(&path(root, channel, self)));
-            }
-        }
-        let value = preference.subscribe();
+        let value = subscribe(root, channel, self);
+        let inherited = OnceLock::new();
         let root = root.to_path_buf();
         Arc::new(move || {
             let own = value.borrow().clone();
-            effective(global(), &inherited(&root, channel, self, &own))
+            let shown = match inherited_from(channel, &own) {
+                Some(parent) => inherited
+                    .get_or_init(|| subscribe(&root, parent, self))
+                    .borrow()
+                    .clone(),
+                None => own,
+            };
+            effective(global(), &shown)
         })
     }
 

@@ -22,8 +22,10 @@ async fn inherited(pool: &PgPool, channel: u64) -> Result<Option<String>, String
 }
 
 async fn resolved(pool: &PgPool, channel: u64) -> Result<Option<String>, String> {
-    let own = load(pool, &key(channel)).await?;
-    Ok(own.or(inherited(pool, channel).await?))
+    match load(pool, &key(channel)).await? {
+        Some(own) => Ok(Some(own)),
+        None => inherited(pool, channel).await,
+    }
 }
 
 pub async fn enabled(pool: Option<&PgPool>, channel: u64) -> bool {
@@ -43,7 +45,10 @@ pub async fn update(
     requested: Option<bool>,
 ) -> Result<bool, String> {
     let pool = pool.ok_or("shared database unavailable")?;
-    let parent = inherited(pool, channel).await?;
+    let parent = match requested {
+        Some(_) => None,
+        None => inherited(pool, channel).await?,
+    };
     let mut next = true;
     change(pool, &key(channel), |saved| {
         next = requested.unwrap_or(!shown(saved.or(parent).as_deref()));

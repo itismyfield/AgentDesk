@@ -220,6 +220,13 @@ pub(in crate::services::discord) async fn turn_launch_settings(
     launch_settings(shared, channel, binding, None).await
 }
 
+fn ignores_saved_settings(
+    channel: serenity::ChannelId,
+    parent: Option<serenity::ChannelId>,
+) -> bool {
+    is_e2e_channel(channel) || parent.is_some_and(is_e2e_channel)
+}
+
 async fn launch_settings(
     shared: &Arc<SharedData>,
     channel: serenity::ChannelId,
@@ -229,21 +236,21 @@ async fn launch_settings(
     let role_model = binding.and_then(|role| role.model.clone());
     let yaml_effort = binding.and_then(|role| role.reasoning_effort.clone());
     let parent = inherited_settings_parent(channel).map(|(parent, _)| parent);
-    let (override_model, inherited_model, saved_effort) =
-        if is_e2e_channel(channel) || parent.is_some_and(is_e2e_channel) {
-            (None, None, None)
-        } else {
-            let settings = shared.settings.read().await;
-            let models = &shared.overrides.model_overrides;
-            let model = |id: serenity::ChannelId| models.get(&id).map(|v| v.clone());
-            let levels = &settings.channel_effort_levels;
-            let level = |id: serenity::ChannelId| levels.get(&id.to_string()).cloned();
-            (
-                model(channel),
-                parent.and_then(model),
-                level(channel).or_else(|| parent.and_then(level)),
-            )
-        };
+    let (override_model, inherited_model, saved_effort) = if ignores_saved_settings(channel, parent)
+    {
+        (None, None, None)
+    } else {
+        let settings = shared.settings.read().await;
+        let models = &shared.overrides.model_overrides;
+        let model = |id: serenity::ChannelId| models.get(&id).map(|v| v.clone());
+        let levels = &settings.channel_effort_levels;
+        let level = |id: serenity::ChannelId| levels.get(&id.to_string()).cloned();
+        (
+            model(channel),
+            parent.and_then(model),
+            level(channel).or_else(|| parent.and_then(level)),
+        )
+    };
     let resolve = |saved: Option<&str>| {
         resolve_effective_model(saved, dispatch_role_model.as_deref(), role_model.as_deref())
     };

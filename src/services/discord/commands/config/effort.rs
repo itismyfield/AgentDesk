@@ -33,10 +33,10 @@ pub(super) fn model_for_write(
         .and_then(|id| resolve_role_binding(id, None))
         .and_then(|binding| binding.model);
     let role = settings_role_binding(channel, channel_name).and_then(|binding| binding.model);
-    let inherited = inherited_settings_parent(channel).and_then(|(parent, _)| {
-        let saved = shared.overrides.model_overrides.get(&parent)?;
-        Some(saved.clone())
-    });
+    let inherited = inherited_settings_parent(channel)
+        .map(|(parent, _)| parent)
+        .filter(|parent| !ignores_saved_settings(channel, Some(*parent)))
+        .and_then(|parent| Some(shared.overrides.model_overrides.get(&parent)?.clone()));
     let saved = explicit.or(inherited.as_deref());
     let (model, source) = resolve_effective_model(saved, dispatch.as_deref(), role.as_deref());
     runtime_model_for_turn(provider, &model, source)
