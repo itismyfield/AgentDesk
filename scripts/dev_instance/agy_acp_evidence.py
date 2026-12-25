@@ -17,7 +17,7 @@ def delivery_state(root, channel, original):
     except FileNotFoundError:
         return None
     key = state["key"]
-    if (state["version"] not in (5, 6, 7, 8) or not isinstance(key, dict) or not isinstance(key["nonce"], str)
+    if (state["version"] not in (5, 6, 7, 8, 9) or not isinstance(key, dict) or not isinstance(key["nonce"], str)
             or not number(key["destination"]) or key["destination"] != channel
             or not number(key["id"]) or key["id"] != original):
         raise InstanceError("recorded ACP O turn custody differs")
