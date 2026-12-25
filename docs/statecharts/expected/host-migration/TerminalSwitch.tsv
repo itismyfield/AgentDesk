@@ -1,6 +1,7 @@
 host-migration/TerminalSwitchBefore.cfg	TerminalSwitch	CreateIndeterminateRecovered,NoDualLiveHost	-
 host-migration/TerminalSwitchMain.cfg	TerminalSwitch	-	-
 host-migration/TerminalSwitchMutBypassGate.cfg	TerminalSwitch	FifoAcrossSwitch	-
+host-migration/TerminalSwitchMutClearKeepsTalk.cfg	TerminalSwitch	ClearedStaysGone	-
 host-migration/TerminalSwitchMutCreateBeforeEnd.cfg	TerminalSwitch	CreateIndeterminateRecovered,NoDualLiveHost	-
 host-migration/TerminalSwitchMutKeepMove.cfg	TerminalSwitch	-	EventualRecovery,InputsDelivered,MoveSettles
 host-migration/TerminalSwitchMutNoHandOn.cfg	TerminalSwitch	SessionIdPreserved	-

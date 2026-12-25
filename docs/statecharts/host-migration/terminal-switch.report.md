@@ -1,6 +1,6 @@
 # `/terminal` — moving a channel to another session core (#7583)
 
-Code SHA: `757205a82b950d02ce2cbe32556355ec1029c1f0`. Model: [TerminalSwitch.tla](TerminalSwitch.tla). One channel, one move from its
+Code SHA: `b3597d302539bba979bc23f334ce4a740e3334b6`. Model: [TerminalSwitch.tla](TerminalSwitch.tla). One channel, one move from its
 session host (`Old`) to another session core (`New`), two user inputs, one daemon restart at any
 point, and two calls to a host that go wrong (a lost create reply, a refused create or a first
 input that began no turn). In half of the behaviours `New` refuses every create.
@@ -12,6 +12,7 @@ input that began no turn). In half of the behaviours `New` refuses every create.
 | `NoDualLiveHost` | Never two sessions of the channel at once |
 | `CreateIndeterminateRecovered` | A retired row left no session behind, also after a create nobody heard of |
 | `SessionIdPreserved` | The first launch after the move and the ones after it keep the conversation |
+| `ClearedStaysGone` | No launch holds a conversation cleared after the move |
 | `PreferenceMatchesCommittedBind` | The choice is saved only after a session was bound on `New` |
 | `FifoAcrossSwitch` | Inputs reach a session in the order they came, each once |
 | `InputsDelivered` | A waiting input is delivered in the end |
@@ -20,7 +21,7 @@ input that began no turn). In half of the behaviours `New` refuses every create.
 
 ## Results (TLC 1.7.4, one worker)
 
-`TerminalSwitchMain.cfg`: 963 distinct states (1,644 generated), no rule breaks.
+`TerminalSwitchMain.cfg`: 1,491 distinct states (2,597 generated), no rule breaks.
 
 | cfg | What it changes | Breaks |
 |---|---|---|
@@ -32,6 +33,7 @@ input that began no turn). In half of the behaviours `New` refuses every create.
 | MutNoHandOn | A launch that took no prompt does not hand its resume start on (Codex) | `SessionIdPreserved` |
 | MutSaveAtCommand | The command saves the choice at once | `PreferenceMatchesCommittedBind`, `InputsDelivered`, `EventualRecovery` |
 | MutBypassGate | An input that arrives during the move goes straight to the old session | `FifoAcrossSwitch` |
+| MutClearKeepsTalk | A clear leaves the moved conversation in the note | `ClearedStaysGone` |
 | MutKeepMove | A refused launch keeps the move | `InputsDelivered`, `MoveSettles`, `EventualRecovery` |
 
 Before and MutNoHandOn were defects of this change, found while the model was written and fixed with
@@ -45,6 +47,7 @@ their own tests: `a_restart_while_the_new_core_creates_goes_on_there_and_leaves_
 | Command, KeepOld, EndOld, RetireOld | `src/services/discord/commands/restart/herdr.rs` (the flow `/restart` runs under the channel's gate) after `Switch::admit` in `src/services/session_host/terminal_switch.rs` |
 | BeginMove | `Moving::settle` → `begin_switch` in `src/services/session_host/thread_host.rs`; no greeting is queued, the next input launches |
 | `noted` | `Switch::begin` → `begin_terminal_move` in `src/services/discord/runtime_store/channel_prefs.rs`, written before the old session is ended |
+| Clear | `forget_conversation` in `src/services/session_host/terminal_switch.rs`, called by `clear_channel_session_state_with_audit` in `src/services/discord/commands/control.rs` |
 | Target | `chosen_host` in `src/services/session_host/thread_host.rs` |
 | Reserve, Create* | `Place::create` in `src/services/session_host/hosted_turn_launch.rs`; `retire_unsent` for a refused one |
 | Recover | `Place::earlier` → `end_unrecorded`; `Place::running` refuses a launch another host made |
@@ -58,7 +61,6 @@ their own tests: `a_restart_while_the_new_core_creates_goes_on_there_and_leaves_
 - A daemon restart after the old session ended but before its row was retired drops the move without a
   message: the channel goes on at its old host. Claude resumes the conversation; Codex opens a new
   one that names the old one (`cut`).
-- `/clear` between the move and the first input on `New` is not modelled.
 - A create that a dead daemon sent is assumed to be processed before the next turn asks for its key.
 - The model tries an input again when its session took it and began no turn. That is Claude's path. A
   Codex input is kept instead and the channel is told, so `InputsDelivered` reads "delivered or

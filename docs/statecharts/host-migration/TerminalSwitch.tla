@@ -21,17 +21,18 @@ vars == <<live, row, made, turn, conv, cut, saved, moving, gate, boot, asked, no
 \* row       the channel's sessions row; an unplaced launch names its host by its spawn marker
 \* made      the create call of the row's launch: "No", "Unheard" (its reply was lost) or "Heard"
 \* turn      a turn of this daemon works on the row and has not settled it yet
-\* conv      whether the row's launch holds the conversation the move started with
-\* cut       a session that had taken a prompt ended with no move to carry its conversation
+\* conv      whether the row's launch holds the conversation the move started with; "Gone" once cleared
+\* cut       the conversation was cleared, or its session ended with no move to carry it
 \* moving    the host an unsaved move goes to, with the conversation it carries
-\* noted     the move's durable note, written before the old session is ended
+\* noted     the move's durable note, written before the old session is ended: "Talk" names the
+\*           conversation to carry too, "Host" the new host alone
 \* refuses   the new core refuses every create
 
 Init == /\ live = [h \in Hosts |-> IF h = "Old" THEN 1 ELSE 0]
         /\ row = [state |-> "Bound", host |-> "Old", placed |-> TRUE, prompted |-> TRUE]
         /\ made = "Heard" /\ turn = FALSE /\ conv = "Kept" /\ cut = FALSE
         /\ saved = "Old" /\ moving = "None" /\ gate = FALSE
-        /\ boot = "First" /\ asked = FALSE /\ noted = FALSE
+        /\ boot = "First" /\ asked = FALSE /\ noted = "None"
         /\ queue = <<>> /\ arrived = 0 /\ done = <<>> /\ bound = {"Old"}
         /\ faults = 2 /\ refuses \in BOOLEAN
 
@@ -54,7 +55,7 @@ Arrive ==
 
 Command ==
     /\ Free /\ ~asked /\ moving = "None" /\ saved = "Old" /\ row.state # "Pending"
-    /\ asked' = TRUE /\ gate' = TRUE /\ noted' = TRUE
+    /\ asked' = TRUE /\ gate' = TRUE /\ noted' = "Talk"
     /\ saved' = IF Mut("MutSaveAtCommand") THEN "New" ELSE saved
     /\ UNCHANGED <<live, row, made, turn, conv, cut, moving, boot, queue, arrived, done,
                    bound, faults, refuses>>
@@ -62,7 +63,7 @@ Command ==
 \* The old session did not answer or was not proven to be over: nothing changes.
 KeepOld ==
     /\ Up /\ gate /\ row.state = "Bound" /\ live[row.host] > 0
-    /\ gate' = FALSE /\ noted' = FALSE
+    /\ gate' = FALSE /\ noted' = "None"
     /\ UNCHANGED <<live, row, made, turn, conv, cut, saved, moving, boot, asked, queue,
                    arrived, done, bound, faults, refuses>>
 
@@ -85,13 +86,22 @@ BeginMove ==
     /\ UNCHANGED <<live, row, made, turn, conv, cut, saved, boot, asked, noted, queue, arrived, done,
                    bound, faults, refuses>>
 
+\* A clear before the first launch on the new host keeps the move and drops what it carries.
+\* After a launch that took no prompt, the hand-on itself looks for a clear.
+Clear ==
+    /\ Free /\ moving = "New" /\ row.state = "Retired" /\ row.prompted
+    /\ noted' = IF Mut("MutClearKeepsTalk") THEN noted ELSE "Host"
+    /\ conv' = "Gone" /\ cut' = TRUE
+    /\ UNCHANGED <<live, row, made, turn, saved, moving, gate, boot, asked, queue, arrived, done,
+                   bound, faults, refuses>>
+
 \* ---- a launch ----
 
 \* Codex resumes for a move, whose predecessor logged its source, and after a launch that took
 \* no prompt, which hands its own start on. Every other launch opens a new conversation.
 Resumes ==
-    IF Mut("MutNoHandOn") THEN moving # "None" /\ row.prompted
-    ELSE moving # "None" \/ ~row.prompted
+    LET carried == moving # "None" /\ noted = "Talk"
+    IN IF Mut("MutNoHandOn") THEN carried /\ row.prompted ELSE carried \/ ~row.prompted
 
 Reserve ==
     /\ Free /\ Waiting /\ row.state = "Retired"
@@ -103,7 +113,7 @@ Reserve ==
 
 \* A launch that ended without a session drops the move it was made for.
 Drop == IF Mut("MutKeepMove") THEN UNCHANGED <<moving, noted>>
-                             ELSE moving' = "None" /\ noted' = FALSE
+                             ELSE moving' = "None" /\ noted' = "None"
 
 Creating == Up /\ row.state = "Pending" /\ ~row.placed /\ turn /\ made = "No"
 Refusing == refuses /\ row.host = "New"
@@ -169,7 +179,7 @@ Deliver ==
 \* The end of a turn on a bound session saves the move that led there.
 Settle ==
     /\ Up /\ turn /\ row.state = "Bound" /\ turn' = FALSE
-    /\ IF moving = row.host THEN saved' = row.host /\ moving' = "None" /\ noted' = FALSE
+    /\ IF moving = row.host THEN saved' = row.host /\ moving' = "None" /\ noted' = "None"
        ELSE UNCHANGED <<saved, moving, noted>>
     /\ UNCHANGED <<live, row, made, conv, cut, gate, boot, asked, queue, arrived, done,
                    bound, faults, refuses>>
@@ -193,17 +203,17 @@ Crash ==
 
 \* A note whose channel still has a session or a launch on the old host is given up.
 Stayed == row.state # "Retired" /\ row.host = "Old"
-Restores == /\ noted /\ ~Stayed /\ ~Mut("MutNoRestore")
+Restores == /\ noted # "None" /\ ~Stayed /\ ~Mut("MutNoRestore")
             /\ row.state = "Pending" => row.placed \/ ~(Mut("MutRestorePlacedOnly") \/ Before)
 
 Restart ==
     /\ boot = "Down" /\ boot' = "Second"
     /\ moving' = IF Restores THEN "New" ELSE "None"
-    /\ noted' = (noted /\ ~Stayed)
+    /\ noted' = IF Stayed THEN "None" ELSE noted
     /\ UNCHANGED <<live, row, made, turn, conv, cut, saved, gate, asked, queue, arrived,
                    done, bound, faults, refuses>>
 
-Next == \/ Arrive \/ Command \/ KeepOld \/ EndOld \/ RetireOld \/ BeginMove
+Next == \/ Arrive \/ Command \/ KeepOld \/ EndOld \/ RetireOld \/ BeginMove \/ Clear
         \/ Reserve \/ CreateHeard \/ CreateUnheard \/ CreateRefused \/ Recover
         \/ FirstInput \/ FirstInputLost \/ Deliver \/ Settle \/ RetireDead
         \/ Crash \/ Restart
@@ -221,6 +231,7 @@ Spec == Init /\ [][Next]_vars /\ Fair
 NoDualLiveHost == live["Old"] + live["New"] <= 1
 CreateIndeterminateRecovered == row.state = "Retired" => live["Old"] + live["New"] = 0
 SessionIdPreserved == conv = "New" => cut
+ClearedStaysGone == conv = "Gone" => row.state = "Retired"
 PreferenceMatchesCommittedBind == saved = "New" => "New" \in bound
 FifoAcrossSwitch == done = SubSeq(Inputs, 1, Len(done))
 
