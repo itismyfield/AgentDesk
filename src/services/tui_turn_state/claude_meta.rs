@@ -1,7 +1,9 @@
 //! Claude's standard transcript walk can reach a completed reply or running tool beneath session
 //! markers. A busy writer's walk also reaches a prompt or tool result still owed a reply.
 use super::*;
-use crate::services::agent_protocol::claude_record::{ClaudeKind as Kind, ClaudeRecord};
+use crate::services::agent_protocol::claude_record::{
+    ClaudeKind as Kind, ClaudeRecord, LocalCommand,
+};
 use std::collections::BTreeSet;
 use std::sync::Mutex;
 
@@ -116,7 +118,11 @@ fn window(
         super::completion_scan::claude_classifier_stopped(&window)?;
         let settled =
             torn || scan.open || scan.floor > 0 || window.window_covers_file || decides(&window);
-        (settled && window.lines.is_empty() == records.is_empty())
+        let uncompacted = window.window_covers_file
+            && !complete
+                .iter()
+                .any(|row| ClaudeRecord::new(row).kind == Kind::CompactBoundary);
+        (settled && (uncompacted || window.lines.is_empty() == records.is_empty()))
             .then_some(Some((window, scan.open, compacted)))
     })
     .flatten()
@@ -216,14 +222,21 @@ fn scan_compactions(records: &[Value]) -> (Vec<bool>, CompactionScan) {
     let mut closed = vec![false; records.len()];
     for (index, row) in records.iter().map(ClaudeRecord::new).enumerate() {
         match compaction.step(row) {
-            CompactionStep::Broken if records[start]["compactMetadata"]["trigger"] == "manual" => {
-                scan.floor = index;
+            CompactionStep::Broken => {
                 scan.manual = false;
+                if records[start]["compactMetadata"]["trigger"] == "manual" {
+                    scan.floor = index;
+                }
             }
             CompactionStep::Open => start = index,
             CompactionStep::Closed => closed[start..index].fill(true),
             CompactionStep::ManualClosed => {
-                closed[start..=index].fill(true);
+                let turnless = records[..start]
+                    .iter()
+                    .zip(&closed)
+                    .all(|(row, skip)| *skip || ClaudeRecord::new(row).preserves_turn_end());
+                let from = if turnless { 0 } else { start };
+                closed[from..=index].fill(true);
                 scan.manual = true;
             }
             CompactionStep::Quiet => closed[index] = row.kind != Kind::PermissionMode,
@@ -258,8 +271,10 @@ pub(crate) enum IdleCompaction {
     Summary {
         manual: bool,
     },
+    Caveat,
     Command {
         prompt: Value,
+        compact: bool,
     },
     Quiet {
         after_mode: bool,
@@ -267,6 +282,12 @@ pub(crate) enum IdleCompaction {
 }
 
 const COMPACT: &str = "<command-name>/compact</command-name>";
+
+const COMMAND: &str = "<command-name>/";
+
+fn local_caveat(text: &str) -> bool {
+    text.starts_with("<local-command-caveat>") && text.ends_with("</local-command-caveat>")
+}
 
 fn compact_stdout(text: &str) -> bool {
     text.strip_prefix("<local-command-stdout>")
@@ -283,9 +304,9 @@ impl IdleCompaction {
         let text = row.user_text();
         row.kind == Kind::User
             && (row.compact_summary
-                || text.starts_with(COMPACT)
+                || text.starts_with(COMMAND)
                 || text.starts_with("<local-command-caveat>")
-                || compact_stdout(text))
+                || row.local_output())
     }
 
     pub(crate) fn step(&mut self, row: ClaudeRecord<'_>) -> CompactionStep {
@@ -301,6 +322,10 @@ impl IdleCompaction {
                 };
                 Step::Open
             }
+            Self::Outside | Self::Quiet { .. } if local_caveat(text) => {
+                *self = Self::Caveat;
+                Step::Open
+            }
             Self::Outside => Step::Outside,
             Self::Boundary { manual } if row.kind == Kind::User && row.compact_summary => {
                 *self = Self::Summary { manual: *manual };
@@ -310,20 +335,24 @@ impl IdleCompaction {
                 *self = Self::Outside;
                 Step::Closed
             }
-            Self::Summary { manual: true }
-                if text.starts_with("<local-command-caveat>")
-                    && text.ends_with("</local-command-caveat>") =>
-            {
-                Step::Inside
-            }
+            Self::Summary { manual: true } if local_caveat(text) => Step::Inside,
             Self::Summary { manual: true } if text.starts_with(COMPACT) => {
                 *self = Self::Command {
                     prompt: row.raw["promptId"].clone(),
+                    compact: true,
                 };
                 Step::Inside
             }
-            Self::Command { prompt }
-                if compact_stdout(text)
+            Self::Caveat if text.starts_with(COMMAND) => {
+                *self = Self::Command {
+                    prompt: row.raw["promptId"].clone(),
+                    compact: false,
+                };
+                Step::Inside
+            }
+            Self::Command { prompt, compact }
+                if (row.local_output() || LocalCommand::output(row.raw))
+                    && (!*compact || compact_stdout(text))
                     && (prompt.is_null()
                         || row.raw["promptId"].is_null()
                         || *prompt == row.raw["promptId"]) =>
@@ -337,7 +366,7 @@ impl IdleCompaction {
                 *after_mode = row.kind == Kind::Mode;
                 Step::Quiet
             }
-            Self::Boundary { .. } | Self::Summary { .. } | Self::Command { .. }
+            Self::Boundary { .. } | Self::Summary { .. } | Self::Caveat | Self::Command { .. }
                 if row.kind != Kind::User && row.bookkeeping() =>
             {
                 Step::Inside
@@ -458,6 +487,12 @@ impl<'a> ClaudeRecord<'a> {
         } else {
             ""
         }
+    }
+
+    pub(crate) fn local_output(self) -> bool {
+        ["<local-command-stdout>", "<local-command-stderr>"]
+            .iter()
+            .any(|tag| self.user_text().starts_with(tag))
     }
 
     fn idle_compaction_notice(self) -> bool {

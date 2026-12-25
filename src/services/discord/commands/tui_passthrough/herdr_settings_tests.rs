@@ -1179,3 +1179,73 @@ fn setting_wait_keeps_input_after_compact_effort_and_fast_pg() {
         })
     });
 }
+
+#[test]
+fn settings_follow_a_finished_setting_command_without_a_turn_or_a_new_status_line_pg() {
+    with_fast_rig(|rig, rt| {
+        rt.block_on(async {
+            let fx = Fixture::new(rig).await;
+            let source = fx.source_root.path().join(format!("{}.jsonl", native()));
+            let user = |prompt: usize, meta: bool, content: String| {
+                json!({"type":"user","isMeta":meta,"promptId":format!("command-{prompt}"),
+                    "sessionId":native(),"message":{"role":"user","content":content}})
+            };
+            let ended = json!({"type":"system","subtype":"turn_duration","sessionId":native()});
+            let asked = user(0, false, "hello".into());
+            std::fs::write(&source, format!("{asked}\n{ended}\n")).unwrap();
+            let status = |fast: bool| {
+                json!({"session_id":native(),"written_at":now(),
+                    "effort":{"level":"medium"},"fast_mode":fast})
+            };
+            let record = fx.record.clone();
+            std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+            std::fs::write(&record, status(false).to_string()).unwrap();
+            let transcript = source.clone();
+            let mut command = String::new();
+            rig.on_send(move |params| {
+                if let Some(text) = params["text"].as_str() {
+                    command = text
+                        .trim_start_matches("\x1b[200~")
+                        .trim_end_matches("\x1b[201~")
+                        .to_owned();
+                }
+                if params["keys"] == json!(["enter"]) {
+                    let (name, args) = command.split_once(' ').unwrap();
+                    let mut rows = std::fs::read_to_string(&transcript).unwrap();
+                    let prompt = rows.lines().count();
+                    for (meta, content) in [
+                        (true, "<local-command-caveat>Run directly.</local-command-caveat>".into()),
+                        (false, format!("<command-name>{name}</command-name>\n<command-args>{args}</command-args>")),
+                        (false, format!("<local-command-stdout>{args}</local-command-stdout>")),
+                    ] {
+                        rows.push_str(&format!("{}\n", user(prompt, meta, content)));
+                    }
+                    std::fs::write(&transcript, rows).unwrap();
+                    std::fs::write(&record, status(command == "/fast on").to_string()).unwrap();
+                }
+            });
+            let effort = fx.command_level("medium").await;
+            assert!(effort.contains("effort 설정을 적용했습니다: `medium`"), "{effort}");
+            let channel = ChannelId::new(CHANNEL);
+            for enabled in [true, false] {
+                let fast = super::super::fast_mode::fast_save_notice(
+                    &fx.shared,
+                    "test-token",
+                    channel,
+                    &ProviderKind::Claude,
+                    async { channel },
+                )
+                .await
+                .unwrap_or_else(|error| error.to_string());
+                assert_eq!(fast, format!("fast mode를 `{enabled}`로 적용했습니다."));
+            }
+            let sends = rig.sends();
+            let commands: Vec<_> = typed(&sends)
+                .into_iter()
+                .filter(|sent| sent.starts_with('/'))
+                .collect();
+            assert_eq!(commands, ["/effort medium", "/fast on", "/fast off"]);
+            fx.finish().await;
+        })
+    });
+}

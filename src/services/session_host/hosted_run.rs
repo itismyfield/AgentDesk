@@ -239,7 +239,6 @@ pub fn apply_setting<G>(
     request: &SettingRequest<'_>,
     acquire_idle: impl Fn() -> Option<G>,
 ) -> Result<SettingApplied, String> {
-    let asked_at = seconds(request.asked_at)?;
     let read_fast = |after| {
         record(request.provider_session, after)?["fast_mode"]
             .as_bool()
@@ -253,7 +252,7 @@ pub fn apply_setting<G>(
             let (setting, command) = match request.setting {
                 LiveSetting::Effort(level) => (request.setting, Some(format!("/effort {level}"))),
                 LiveSetting::Fast(desired) => {
-                    let before = read_fast(asked_at)?;
+                    let before = read_fast(0.0)?;
                     let next = desired.unwrap_or(!before);
                     let command = (next != before)
                         .then(|| format!("/fast {}", if next { "on" } else { "off" }));
