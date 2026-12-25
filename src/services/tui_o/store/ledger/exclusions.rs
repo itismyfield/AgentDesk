@@ -195,11 +195,17 @@ impl LedgerState {
 
     pub(crate) fn started_bodies(&self, wanted: impl Fn(&str) -> bool) -> HashSet<UnitKey> {
         self.latest
-            .keys()
-            .filter(|(key, index)| {
-                *index == 0 && key.kind == UnitKind::Body && wanted(&key.native_key)
+            .iter()
+            .filter(|((key, index), serial)| {
+                *index == 0
+                    && key.kind == UnitKind::Body
+                    && (wanted(&key.native_key)
+                        || self
+                            .pieces
+                            .get(*serial)
+                            .is_some_and(|piece| piece.has_thinking_label()))
             })
-            .map(|(key, _)| key.clone())
+            .map(|((key, _), _)| key.clone())
             .collect()
     }
 

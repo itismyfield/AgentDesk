@@ -11,9 +11,6 @@ pub(in crate::services::discord) async fn reset_channel_provider_state(
     let Some(_transition) = provider_reset_transition(shared, channel_id, start) else {
         return ManagedReset::Refused("세션 전환 중이라 초기화하지 않았어요".into());
     };
-    if let Some(reason) = verified_codex_reset_refusal(shared, provider, channel_id).await {
-        return ManagedReset::Refused(reason.to_owned());
-    }
     let refusal = crate::services::discord::admin_host_guard::managed_reset_refusal;
     if let Some(reason) = refusal(
         shared,

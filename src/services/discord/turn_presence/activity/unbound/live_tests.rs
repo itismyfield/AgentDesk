@@ -312,23 +312,16 @@ async fn archived_claude_child_requires_pristine_store_and_no_parent_conflict_pg
         assert_eq!(stamp.notice.hold_leaf, Some("current_unresolved"));
         stamp
     };
-    let pending = runtime_store::runtime_root()
-        .unwrap()
-        .join(format!("discord_pending_o_deliveries/claude/{child}.json"));
-    std::fs::create_dir_all(pending.parent().unwrap()).unwrap();
-    std::fs::write(&pending, b"{").unwrap();
+    child_store.set_binding_checkpoint(1).unwrap();
     let blocked = held().await;
     assert!(blocked.local_poll_unchanged());
-    std::fs::write(&pending, b"[]").unwrap();
+    child_store.set_binding_checkpoint(0).unwrap();
     assert!(!blocked.local_poll_unchanged());
     let watch = rig.watch();
     let (answer, stamp) = read(&rig.shared, &provider, channel, watch.clone()).await;
     assert_eq!(answer, observed(Activity::Idle, "no_session"));
     assert!(stamp.publish(&watch, || ()).await.is_some());
     assert_eq!(known_thread_parent(channel), None);
-    child_store.set_binding_checkpoint(1).unwrap();
-    held().await;
-    child_store.set_binding_checkpoint(0).unwrap();
     remember_thread_parent_for_tests(channel, ChannelId::new(parent + 8));
     held().await;
 }
@@ -438,22 +431,13 @@ async fn pristine_claude_child_prelaunch_reads_idle_across_reboot_without_hiding
 
     let watch = rig.watch();
     let (_, empty) = read(&rig.shared, &provider, channel, watch.clone()).await;
-    let pending = runtime_store::runtime_root()
-        .unwrap()
-        .join("discord_pending_o_deliveries/claude")
-        .join(format!("{child}.json"));
-    std::fs::create_dir_all(pending.parent().unwrap()).unwrap();
-    std::fs::write(&pending, b"{").unwrap();
-    assert!(empty.publish(&watch, || ()).await.is_none());
-    let (_, stamp) = read(&rig.shared, &provider, channel, rig.watch()).await;
-    assert_eq!(stamp.notice.hold_leaf, Some("current_unresolved"));
-    assert_eq!(std::fs::read(&pending).unwrap(), b"{");
-    std::fs::remove_file(pending).unwrap();
     let mut with_source = migration.clone();
     with_source["entry"]["entry"]["snapshot"]["sources"] = json!([{
         "source": {"path": "prior.jsonl", "session_id": "fixture", "dev": 1, "ino": 1},
         "lower": 0, "upper": 1, "prefix_hash": "a".repeat(64)
     }]);
+    std::fs::write(&ledger, format!("{migration_line}{with_source}\n")).unwrap();
+    assert!(empty.publish(&watch, || ()).await.is_none());
     let mut with_checkpoint = migration.clone();
     with_checkpoint["entry"]["entry"]["snapshot"]["binding_checkpoint"] = json!(1);
     let posted = json!({"at": init.at, "entry": {"type": "posted", "serial": 0, "msg_id": child}});
@@ -540,18 +524,6 @@ async fn pristine_codex_child_and_its_ended_canonical_row_read_idle_pg() {
         .await
         .unwrap();
 
-    let pending = runtime_store::runtime_root()
-        .unwrap()
-        .join(format!("discord_pending_o_deliveries/codex/{child}.json"));
-    std::fs::create_dir_all(pending.parent().unwrap()).unwrap();
-    std::fs::write(
-        &pending,
-        br#"[{"version":1,"id":1,"nonce":"prior","input":"input","body":"reply","captured_ms":0}]"#,
-    )
-    .unwrap();
-    let with_pending = read(&rig.shared, &provider, channel, rig.watch()).await.0;
-    std::fs::remove_file(pending).unwrap();
-
     let name = provider.build_tmux_session_name("bindingless-ended-thread");
     let key = adk_session::build_namespaced_session_key(&rig.shared.token_hash, &provider, &name);
     sqlx::query(
@@ -590,10 +562,7 @@ async fn pristine_codex_child_and_its_ended_canonical_row_read_idle_pg() {
     assert_eq!(saved_publication, None);
     assert_eq!(active_publication, None);
     let unresolved = observed(Activity::Unknown, "session_identity_unresolved");
-    assert_eq!(
-        (with_saved, with_pending, active),
-        (unresolved, unresolved, unresolved),
-    );
+    assert_eq!((with_saved, active), (unresolved, unresolved));
 }
 
 #[test]

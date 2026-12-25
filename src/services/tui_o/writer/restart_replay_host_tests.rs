@@ -1,6 +1,6 @@
 use super::*;
 use crate::services::tui_o::shadow::{CaptureBatch, CapturedRecord};
-use crate::services::tui_o::store::delivery_evidence;
+use crate::services::tui_o::store::ledger::confirmed_post;
 use crate::services::tui_o::store::ledger::{LedgerEntry, LocalRetryMark};
 use crate::services::tui_o::store::rotation::{Boundary, Rotation, SourceLink, Successor};
 use crate::services::tui_o::store::spool::source_key;
@@ -172,7 +172,7 @@ fn fixture_with_debt(
     (harness, source, fresh_piece.unwrap())
 }
 
-async fn observe_host(settled: usize) -> (Duration, usize) {
+async fn observe_host(settled: usize) -> Duration {
     let _fixture = STARTUP_FIXTURE.lock().await;
     let _selected = test_override::force_candidates(&[(CHANNEL, ClaudeTui)]);
     let (harness, _, _) = fixture(settled);
@@ -182,12 +182,8 @@ async fn observe_host(settled: usize) -> (Duration, usize) {
     let seen = Arc::clone(&first);
     let started = Instant::now();
     *harness.port.on_post.lock().unwrap() = Some(Box::new(move || {
-        let calls = RESTART_POLICY_CALLS.with(|calls| calls.get().unwrap().1);
-        seen.lock()
-            .unwrap()
-            .get_or_insert((started.elapsed(), calls));
+        seen.lock().unwrap().get_or_insert(started.elapsed());
     }));
-    RESTART_POLICY_CALLS.with(|calls| calls.set(Some((CHANNEL, 0))));
     boot::capture();
     let log = tempfile::NamedTempFile::new().unwrap();
     let subscriber = tracing_subscriber::fmt()
@@ -205,7 +201,6 @@ async fn observe_host(settled: usize) -> (Duration, usize) {
     })
     .await;
     handles.pop().unwrap().stop_and_join().await.unwrap();
-    RESTART_POLICY_CALLS.with(|calls| calls.set(None));
     p5::set_test_root(None);
     timeout.expect("managed host never posted the fresh piece");
     assert_eq!(harness.port.posts(), ["new piece"], "settled reposts = 0");
@@ -213,7 +208,6 @@ async fn observe_host(settled: usize) -> (Duration, usize) {
     assert_eq!(channel.ledger().violation(), None);
     assert_eq!(channel.ledger().next_serial(), settled as u64 + 1);
     let observed = first.lock().unwrap().unwrap();
-    assert!(observed.1 > 0, "counter missed the actor runtime thread");
     let events = boot::events();
     for stage in [
         "recover",
@@ -281,9 +275,8 @@ async fn observe_host(settled: usize) -> (Duration, usize) {
         1
     );
     eprintln!(
-        "restart_replay_host settled={settled} first_post_ms={} policy_calls_before_post={} post_count=1",
-        observed.0.as_millis(),
-        observed.1
+        "restart_replay_host settled={settled} first_post_ms={} post_count=1",
+        observed.as_millis()
     );
     observed
 }
@@ -291,7 +284,7 @@ async fn observe_host(settled: usize) -> (Duration, usize) {
 // First-POST latency is observed, not gated: runner load alone can push it past the 2 s SLO.
 #[tokio::test]
 async fn restart_replay_host_settled_20000_posts_once_and_reports_first_post_ms() {
-    let (elapsed, _) = observe_host(SETTLED).await;
+    let elapsed = observe_host(SETTLED).await;
     if elapsed >= Duration::from_secs(2) {
         eprintln!(
             "restart_replay_host first_post_ms={} exceeds_2s_slo=true",
@@ -639,19 +632,12 @@ async fn restart_replay_host_orders_many_sources_without_repeated_link_scans() {
         let store = harness.channel();
         assert_eq!(store.ledger().violation(), None);
         assert_eq!(store.ledger().next_serial(), bodies.len() as u64);
-        let evidence = delivery_evidence::local(
-            harness._runtime.path(),
-            CHANNEL,
-            &requested,
-            tokio::time::Instant::now() + WAIT_CAP,
-        )
-        .unwrap();
-        for ((key, piece_index), message) in requested
+        for (piece, message) in requested
             .iter()
             .zip(harness.port.history.lock().unwrap().iter())
         {
             assert_eq!(
-                evidence.confirmed_post(key, *piece_index, BOT),
+                confirmed_post(harness._runtime.path(), CHANNEL, piece, BOT),
                 Some(message.id)
             );
         }

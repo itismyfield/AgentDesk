@@ -689,7 +689,7 @@ async fn native_8148_coldsource_selected_intent_retires_on_exact_not_sent() {
     f.owner
         .lock()
         .await
-        .confirm_no_first_key(&f.id, &proof)
+        .confirm_no_first_key(&f.id, &proof, false)
         .await
         .unwrap();
     let (key, ticket) = (f.key.clone(), f.ticket.clone());
@@ -1120,7 +1120,7 @@ async fn native_9737_busy_modal_not_sent_bind_before_cold_presource_still_receip
     f.owner
         .lock()
         .await
-        .confirm_no_first_key(&busy, &proof)
+        .confirm_no_first_key(&busy, &proof, false)
         .await
         .unwrap();
     let busy_key = key.clone();

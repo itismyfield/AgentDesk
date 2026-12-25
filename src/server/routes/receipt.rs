@@ -13,17 +13,15 @@ use std::sync::{
 };
 use std::time::{Duration as StdDuration, Instant};
 
-mod single_flight;
-
 use super::{
     AppState,
     respond::{self, Reply, ok},
 };
 use crate::error::{AppError, AppResult};
 use crate::receipt::{self, ReceiptData, TokenAnalyticsData, TokenAnalyticsPeriodSpec};
+use crate::server::single_flight::KeyedLocks;
 
 type UtcTime = chrono::DateTime<chrono::Utc>;
-pub(super) use single_flight::KeyedLocks;
 
 #[derive(Debug, Deserialize)]
 pub struct ReceiptQuery {

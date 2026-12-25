@@ -487,7 +487,6 @@ prepared == 0
 unsealed == 0
 uncaptured == 0
 binding_pending == 0
-verified_work == 0
 posting == 0
 
 exact Old source의 captured 항목 존재
@@ -779,7 +778,7 @@ PG CAS와 Owner 파일은 하나의 트랜잭션이 아니다. clear와 겹쳐 �
 |---|---|---|
 | I01 | `src/services/discord/queue_io/input_owner/ingress.rs:398–417,536` | 사람·봇 live/worker 입력의 기존 custody |
 | I02 | `src/services/discord/queue_io/input_owner/origin.rs:5–17,156–160` | 출처·실행 분류, RotationRequest/Seed 추가 |
-| I03 | `src/services/discord/queue_io/input_owner/routine.rs:125–138,318,362–366` | TUI routine·synthetic ticket 유지 |
+| I03 | `src/services/discord/queue_io/input_owner/routine.rs,318,362–366` | TUI routine·synthetic ticket 유지 |
 | I04 | `src/services/claude_tui/tui_relay.rs:249,279` | `/tui/send` mutation lock 안 gate |
 | I05 | [T3 이전 submission](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude_tui/input/submission.rs#L142-L152) | DirectOrigin gate |
 | I06 | `src/services/discord/commands/tui_passthrough.rs:274,308` | passthrough가 공통 gate를 통과 |

@@ -5,12 +5,21 @@ use super::super::{
     channel_clear_api, cluster, decision_api, decision_inbox, decisions, dispatched_sessions,
     health_api, monitoring, my_tasks, personal_site, projects, prompt_audit, protected_api_domain,
     provider_cli_api, queue_api, queued_inputs_api, request_actor::DashboardState,
-    transcript_rotation, user_session,
+    transcript_rotation, user_session, users,
+};
+use crate::server::dashboard_reads::{
+    Topic, Topics, count_own_writes, seat_own_writes, seated, shared,
 };
 use axum::{
     Router,
+    middleware::{from_fn, from_fn_with_state},
     routing::{delete, get, patch, post, put},
 };
+
+const DECISION: Topics = &[Topic::Decision];
+const USER: Topics = &[Topic::User];
+const CALENDAR: Topics = &[Topic::Calendar];
+const MY_TASK: Topics = &[Topic::MyTask];
 
 pub(crate) fn router(state: AppState) -> ApiRouter {
     let driver = dirs::home_dir()
@@ -91,6 +100,12 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
                 "/channels/{id}/queued-inputs/cancel",
                 post(queued_inputs_api::cancel_queued_inputs),
             )
+            .route("/automations", get(queued_inputs_api::list_automations))
+            .route("/automations/inputs", get(queued_inputs_api::node_inputs))
+            .route(
+                "/automations/control",
+                post(queued_inputs_api::control_automations),
+            )
             .route(
                 "/channels/{id}/clear",
                 post(channel_clear_api::clear_channel),
@@ -125,6 +140,10 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
             .route("/agents/{id}/turn/stop", post(agents::stop_agent_turn))
             .route("/agents/{id}/transcripts", get(agents::agent_transcripts))
             .route(
+                "/agents/{id}/transcripts/live",
+                get(agents::agent_live_transcripts),
+            )
+            .route(
                 "/agents/{id}/transcripts/{turn_id}",
                 get(agents::agent_transcript_detail),
             )
@@ -138,13 +157,6 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
             )
             .route("/agents/{id}/timeline", get(agents::agent_timeline))
             .route("/decision", post(decision_api::decide))
-            .route(
-                "/decisions",
-                post(decisions::ask).layer(axum::extract::DefaultBodyLimit::max(12 << 20)),
-            )
-            .route("/decisions/{id}", get(decisions::show))
-            .route("/decisions/{id}/reply", post(decisions::reply))
-            .route("/decisions/{id}/close", post(decisions::close))
             .route("/agents/{id}/prompt-audit", get(prompt_audit::prompt))
             .route("/agents/{id}/anchors", get(prompt_audit::anchors))
             .route(
@@ -157,8 +169,10 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
                 "/internal/node-probe/readiness",
                 post(cluster::probe_local_readiness),
             )
+            .merge(decision_routes())
             .merge(decision_inbox_routes().with_state(dashboard.clone()))
-            .merge(user_session_routes().with_state(dashboard))
+            .merge(user_session_routes().with_state(dashboard.clone()))
+            .merge(user_routes().with_state(dashboard))
             .merge(herdr_routes()),
         state.clone(),
     )
@@ -168,21 +182,37 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
 }
 
 pub(crate) fn personal(state: AppState) -> ApiRouter {
+    let site = personal_site::Site::from(&state);
+    let shared = |topics| {
+        from_fn_with_state(
+            (site.dashboard.clone(), topics),
+            personal_site::shared_per_owner,
+        )
+    };
     let routes = Router::new()
         .route(
             "/calendar/entries",
-            get(calendar::list).post(calendar::create),
+            get(calendar::list)
+                .post(calendar::create)
+                .layer(shared(CALENDAR)),
         )
         .route(
             "/calendar/entries/{id}",
             patch(calendar::patch).delete(calendar::delete),
         )
-        .route("/my-tasks", get(my_tasks::list).post(my_tasks::create))
+        .route(
+            "/my-tasks",
+            get(my_tasks::list)
+                .post(my_tasks::create)
+                .layer(shared(MY_TASK)),
+        )
         .route(
             "/my-tasks/{task_id}",
             patch(my_tasks::update).delete(my_tasks::remove),
-        );
-    protected_api_domain(routes.with_state(personal_site::Site::from(&state)), state)
+        )
+        .route_layer(from_fn(count_own_writes))
+        .route_layer(from_fn(seat_own_writes));
+    protected_api_domain(routes.with_state(site), state)
 }
 
 pub(crate) fn project_runs(state: AppState) -> ApiRouter {
@@ -195,14 +225,33 @@ pub(crate) fn project_runs(state: AppState) -> ApiRouter {
         .route(
             "/projects/{id}/items/{item}/ask",
             post(projects::items::ask),
-        );
+        )
+        .route_layer(from_fn(count_own_writes));
     protected_api_domain(routes.with_state(projects::Site::from(&state)), state)
+}
+
+fn decision_routes() -> ApiRouter {
+    Router::new()
+        .route(
+            "/decisions",
+            post(decisions::ask).layer(axum::extract::DefaultBodyLimit::max(12 << 20)),
+        )
+        .route("/decisions/{id}", get(decisions::show))
+        .route("/decisions/{id}/reply", post(decisions::reply))
+        .route("/decisions/{id}/close", post(decisions::close))
+        .route_layer(from_fn(count_own_writes))
 }
 
 fn decision_inbox_routes() -> Router<DashboardState> {
     Router::new()
-        .route("/decision-inbox", get(decision_inbox::list))
-        .route("/decision-inbox/{request_id}", get(decision_inbox::detail))
+        .route(
+            "/decision-inbox",
+            get(decision_inbox::list).layer(from_fn_with_state(DECISION, shared)),
+        )
+        .route(
+            "/decision-inbox/{request_id}",
+            get(decision_inbox::detail).layer(from_fn_with_state(DECISION, shared)),
+        )
         .route(
             "/decision-inbox/{request_id}/selection",
             post(decision_inbox::select),
@@ -211,6 +260,21 @@ fn decision_inbox_routes() -> Router<DashboardState> {
             "/decision-inbox/{request_id}/opinions",
             post(decision_inbox::opine),
         )
+        .route_layer(from_fn(count_own_writes))
+        .route_layer(from_fn(seat_own_writes))
+}
+
+fn user_routes() -> Router<DashboardState> {
+    Router::new()
+        .route(
+            "/users",
+            get(users::list)
+                .post(users::create)
+                .layer(from_fn_with_state(USER, shared)),
+        )
+        .route("/users/{user_id}", patch(users::update))
+        .route_layer(from_fn(count_own_writes))
+        .route_layer(from_fn(seat_own_writes))
 }
 
 fn user_session_routes() -> Router<DashboardState> {
@@ -221,11 +285,15 @@ fn user_session_routes() -> Router<DashboardState> {
                 .post(user_session::issue)
                 .delete(user_session::revoke),
         )
-        .route("/user-session/pairings", post(user_session::open_pairing))
+        .route(
+            "/user-session/pairings",
+            post(user_session::open_pairing).layer(from_fn(count_own_writes)),
+        )
         .route(
             "/user-session/pairings/{pairing_id}",
             get(user_session::pairing),
         )
+        .route_layer(from_fn(seated))
 }
 
 /// Herdr hosting exists only on unix; elsewhere `/herdr/terminate` answers 404.

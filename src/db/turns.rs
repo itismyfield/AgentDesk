@@ -413,13 +413,22 @@ async fn find_completed_turn_ids(
 }
 
 pub async fn discord_input_recorded(pool: &PgPool, channel: u64, message: u64) -> Result<bool> {
-    let key = discord_turn_id(channel, message);
-    let delivered = delivery_origin(&key);
-    let origins = [key.as_str(), delivered.as_str()];
-    Ok(sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM turns WHERE turn_id = $1 OR consumed_origin_ids && $2::TEXT[]
-         UNION ALL SELECT 1 FROM turns_archive WHERE turn_id = $1 OR consumed_origin_ids && $2::TEXT[])",
-    ).bind(&key).bind(&origins[..]).fetch_one(pool).await?)
+    let recorded = format!("SELECT {}", input_recorded_sql("$1::TEXT"));
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(recorded))
+        .bind(discord_turn_id(channel, message))
+        .fetch_one(pool)
+        .await?)
+}
+
+pub(crate) fn input_recorded_sql(turn_id: &str) -> String {
+    let recorded = format!(
+        "turn_id = {turn_id}
+            OR consumed_origin_ids && ARRAY[{turn_id}, 'dlg:' || {turn_id} || '#delivered']::TEXT[]"
+    );
+    format!(
+        "EXISTS (SELECT 1 FROM turns WHERE {recorded}
+         UNION ALL SELECT 1 FROM turns_archive WHERE {recorded})"
+    )
 }
 
 pub fn discord_turn_id(channel_id: u64, message_id: u64) -> String {

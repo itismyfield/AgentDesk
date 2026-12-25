@@ -222,27 +222,6 @@ pub enum TerminateOutcome {
     Indeterminate(String),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HostKindSource {
-    DurableRuntimeKind,
-    RuntimeKindMarker,
-    ProcessRegistry,
-}
-
-/// `Unknown` and `Conflict` must never admit a destroy, recreate or finalize path.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HostKindResolution {
-    Known {
-        kind: HostKind,
-        source: HostKindSource,
-    },
-    Unknown,
-    Conflict {
-        first: (HostKind, HostKindSource),
-        second: (HostKind, HostKindSource),
-    },
-}
-
 /// Where a session is hosted. It carries no execution or provider-source identity
 /// (nonce, generation, provider session); those stay with their own owners.
 #[derive(Debug, Clone, PartialEq, Eq)]

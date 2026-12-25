@@ -77,38 +77,6 @@ pub async fn host_decision_for_key(
         .into()
 }
 
-/// The decision for a slot thread from every row it has (`channel_id` or `thread_channel_id`).
-pub async fn host_decision_for_rows(pool: &PgPool, channel: u64) -> HostDecision {
-    let facts = ThreadLaunchFacts::new(channel);
-    let mut decided = match facts.judge_policy(None) {
-        Ok(launch) => return launch.into(),
-        Err(endpoint) => HostDecision::hosted(endpoint.clone()),
-    };
-    let rows: Result<Vec<(Option<String>, Option<String>)>, _> = sqlx::query_as(
-        "SELECT provider, session_key FROM sessions
-         WHERE channel_id = $1 OR thread_channel_id = $1",
-    )
-    .bind(channel.to_string())
-    .fetch_all(pool)
-    .await;
-    let rows = match rows {
-        Ok(rows) => rows,
-        Err(error) => return HostDecision::Hold(HoldReason::Execution(format!("rows: {error}"))),
-    };
-    for (provider, key) in rows {
-        let Some(key) = key.filter(|key| !key.trim().is_empty()) else {
-            return HostDecision::Hold(HoldReason::Execution("row without session key".into()));
-        };
-        let provider = provider.as_deref().and_then(ProviderKind::from_str);
-        match host_decision_for_key(Some(pool), &key, provider.as_ref(), channel).await {
-            hold @ HostDecision::Hold(_) => return hold,
-            hosted @ HostDecision::Hosted { .. } => decided = hosted,
-            HostDecision::Unconfigured => {}
-        }
-    }
-    decided
-}
-
 /// The provider a session key names, else the one its tmux name carries.
 fn provider_of_key(session_key: &str) -> Option<ProviderKind> {
     let identity = crate::domain::session_identity::SessionIdentity::parse(session_key)?;

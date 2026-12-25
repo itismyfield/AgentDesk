@@ -105,10 +105,6 @@ pub(super) async fn attempt<I: HostIo>(
     #[cfg(any(test, feature = "test-support"))]
     activation::test_hook::run(channel, activation::test_hook::Step::BeforeFence)
         .map_err(Refused::retry)?;
-    let fence_sends = {
-        let _adoption = waiting.candidate.lock();
-        waiting.candidate.sends()
-    };
     let FencedFacts {
         hold,
         facts,
@@ -129,9 +125,6 @@ pub(super) async fn attempt<I: HostIo>(
         }
         let mut rechecked = None;
         let sources = || {
-            if waiting.candidate.sends() != fence_sends {
-                return Err("a body send changed while O fenced activation".into());
-            }
             snapshot.recheck(waiting.log, channel).map_err(|refused| {
                 let detail = refused.to_string();
                 rechecked = Some(refused);

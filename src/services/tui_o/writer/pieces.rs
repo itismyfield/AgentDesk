@@ -28,6 +28,7 @@ use crate::services::tui_o::store::ledger::SettledCoord;
 use crate::services::tui_turn_state::TuiTurnState;
 use crate::utils::format::is_no_reply_only;
 
+use crate::services::tui_o::store::ledger::exclusion_reason::THINKING_OFF;
 pub use crate::services::tui_o::store::ledger::exclusion_reason::{
     TOOL_CALL_CARD, TOOL_CALL_PANEL, TOOL_RESULT_INTERNAL,
 };
@@ -67,16 +68,6 @@ pub enum Derived {
     Blocked {
         reason: String,
     },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct OwedWork {
-    pub derived: Derived,
-    /// The stored source and native record range the work came from; a coordinate, not a permit.
-    pub source: crate::services::tui_o::shadow::SourceId,
-    pub range: std::ops::Range<u64>,
-    pub origin:
-        Option<crate::services::tui_prompt_dedupe::codex_verified::provenance::dormant::OwedOrigin>,
 }
 
 type OwedCoordKey = (UnitKey, Option<u32>);
@@ -121,6 +112,7 @@ pub struct UnitDeriver {
     classifier_prompts: HashMap<Option<SourceId>, OpenPrompts>,
     user_uploads: UserUploads,
     started_bodies: HashSet<UnitKey>,
+    thinking: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     owed_coords: Option<HashMap<OwedCoordKey, Option<SettledCoord>>>,
 }
 
@@ -154,6 +146,7 @@ impl UnitDeriver {
             classifier_prompts: HashMap::new(),
             user_uploads: UserUploads::default(),
             started_bodies: HashSet::new(),
+            thinking: None,
             owed_coords: None,
         }
     }
@@ -161,6 +154,14 @@ impl UnitDeriver {
     /// Delivery actors opt in; identity and fork-boundary scratch derivation stays unchanged.
     pub fn with_tool_cards(mut self, inputs: ToolCardInputs) -> Self {
         self.cards = Some(ToolCardRun::new(inputs));
+        self
+    }
+
+    pub(super) fn with_thinking_switch(
+        mut self,
+        switch: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Self {
+        self.thinking = Some(switch);
         self
     }
 
@@ -579,8 +580,8 @@ impl UnitDeriver {
                             .or_else(|| value.pointer("/payload/isError"))
                             .and_then(serde_json::Value::as_bool)
                             .filter(|failed| *failed)
-                            .or_else(|| code_mode_exec_failed(&value)),
-                        ShadowProvider::Antigravity => None,
+                            .or_else(|| code_mode_exec_failed(&value))
+                            .or_else(|| self.cards.as_ref()?.script_failed(&value)),
                     };
                     let bodies = (kind == UnitKind::ToolResult)
                         .then(|| images.remove(&unit_key.native_key))
@@ -786,14 +787,6 @@ impl UnitDeriver {
         self.cards.as_ref().map_or(0, ToolCardRun::projection_debt)
     }
 
-    pub(super) fn has_pending_projection_probe(&self) -> bool {
-        self.tool_card_debt() > 0
-            || self
-                .summary
-                .as_ref()
-                .is_some_and(|run| run.has_pending_projection_probe())
-    }
-
     pub(super) fn notice_can_owe(&self, record: &CapturedRecord) -> bool {
         self.notices.enabled() && needs_origin(record)
     }
@@ -955,6 +948,12 @@ impl UnitDeriver {
             {
                 Some("pre_v14_codex_async_message")
             }
+            (_, _, UnitContent::Thinking(_))
+                if !self.started_bodies.contains(&unit_key)
+                    && self.thinking.as_ref().is_some_and(|enabled| !enabled()) =>
+            {
+                Some(THINKING_OFF)
+            }
             _ => None,
         };
         if let Some(reason) = exclusion {
@@ -1049,8 +1048,6 @@ fn image_work(
     ))
 }
 
-// Code-mode `exec` reports only the script's outcome; a completed script may still hold a
-// failed command, so only a script failure decides the card result.
 fn code_mode_exec_failed(value: &serde_json::Value) -> Option<bool> {
     let output = value.pointer("/payload/output/0/text")?.as_str()?;
     (value.pointer("/payload/type")?.as_str()? == "custom_tool_call_output"

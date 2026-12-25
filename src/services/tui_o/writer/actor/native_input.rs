@@ -65,6 +65,7 @@ pub trait EvidencePort: Send + Sync {
     fn retry_pending(&self) -> bool {
         false
     }
+    fn running(&self, _observed: &super::super::input_facts::native::Observation) {}
     fn snapshot(
         &self,
         origin: super::super::input_notices::NoticeOrigin,
@@ -151,7 +152,6 @@ where
     B: BindingEvents,
 {
     let run = || {
-        let commands = codex_submission::take_spawn_receiver();
         let projections = (unsettled, owing);
         tokio::spawn(run_publishing(
             writer,
@@ -160,7 +160,6 @@ where
             (stop, resumed),
             projections,
             (None, readers, config.producer_absent, native),
-            commands,
         ))
     };
     config.enabled.then(run)

@@ -16,7 +16,6 @@ pub(super) async fn run_publishing<P, L, A, B>(
         bool,
         Option<native_input::NativePort>,
     ),
-    mut commands: Option<codex_submission::Receiver>,
 ) -> Option<StopCause>
 where
     P: DiscordPort,
@@ -43,14 +42,11 @@ where
         writer.attach_reply_anchors(anchors);
     }
     let owed = VecDeque::new();
-    let ready = admission::owed_delivery_ready(writer.channel());
-    let verified = ready.then(|| writer::owed::OwedLog::new(writer.channel(), provider));
     let mut actor = Actor {
         replay_deferred: false,
         writer,
         deriver,
         owed,
-        verified,
         sources,
         bindings,
         notice: None,
@@ -60,9 +56,7 @@ where
             utc.unwrap_or_else(chrono::Utc::now),
         ),
     };
-    if actor.verified.is_none() {
-        actor.deriver.track_owed_coords();
-    }
+    actor.deriver.track_owed_coords();
     let selection = actor.writer.suspension.clone();
     let mut boot_backlog = Some(writer::restart_end::BootBacklog::new(
         actor.writer.store(),
@@ -84,10 +78,7 @@ where
                 let delay = actor.card_deadline().map_or(delay, |deadline| {
                     delay.min(deadline.saturating_duration_since(tokio::time::Instant::now()))
                 });
-                match tick
-                    .wait(&mut actor, &owing.demand, &mut commands, &mut stop, delay)
-                    .await
-                {
+                match tick.wait(&owing.demand, &mut stop, delay).await {
                     idle::Wake::Stop => break,
                     wake => wake,
                 }
@@ -144,7 +135,7 @@ where
                 progress.publish(actor.progress());
             }
             // Retention health advances on the observation even when output waits for input.
-            if !actor.writer.is_stopped() && actor.sources_allowed() {
+            if !actor.writer.is_stopped() {
                 actor.sources.publish_reader_count(&mut actor.writer);
             }
             actor.publish_unsettled(&unsettled, &mut unsettled_cache);
@@ -175,18 +166,11 @@ where
             resumed.send_replace(true);
         }
         let mut fresh = Vec::new();
-        if !sources_resumed
-            && restart_ready
-            && actor.sources_allowed()
-            && actor.start_notice_migration()
-        {
+        if !sources_resumed && restart_ready && actor.start_notice_migration() {
             let phase = actor.writer.boot.phase("resume");
             let (writer, deriver) = (&mut actor.writer, &mut actor.deriver);
             deriver.boot_backlog = boot_backlog.take();
-            let restored = match &mut actor.verified {
-                Some(log) => actor.sources.resume(writer, deriver, log),
-                None => actor.sources.resume(writer, deriver, &mut actor.owed),
-            };
+            let restored = actor.sources.resume(writer, deriver, &mut actor.owed);
             boot_backlog = deriver.boot_backlog.take();
             if let Err(alarm @ WriterAlarm::BindingLogUnavailable { .. }) = restored {
                 actor.writer.alarm(alarm);
@@ -197,7 +181,7 @@ where
             if let Err(alarm) = restored {
                 actor.writer.stop(alarm);
             }
-            actor.replay_deferred = actor.verified.is_none() && actor.sources.replayed.deferred;
+            actor.replay_deferred = actor.sources.replayed.deferred;
             actor.stage_tool_cards(false);
             phase.finish_resume(
                 if actor.writer.is_stopped() {
@@ -232,13 +216,11 @@ where
             .as_ref()
             .map(|_| actor.writer.store().ledger().next_serial());
         let now = actor.utc_now();
-        if actor.delivery_allowed() {
-            actor
-                .writer
-                .retry_local_with_boot_hold(now, boot_backlog.is_some())
-                .await;
-            actor.refilter_after_open();
-        }
+        actor
+            .writer
+            .retry_local_with_boot_hold(now, boot_backlog.is_some())
+            .await;
+        actor.refilter_after_open();
         let observe_drain = sources_resumed && !actor.owed.is_empty() && !observed_first_drain;
         observed_first_drain |= observe_drain;
         if boot_backlog.is_none() && !actor.writer.has_local_retry() {
@@ -249,7 +231,6 @@ where
             }
         }
         let notice_pending = sources_resumed
-            && actor.delivery_allowed()
             && !actor.writer.has_local_retry()
             && actor.writer.boot_capture_ready()
             && !actor.owes_boot_progress()
@@ -337,10 +318,6 @@ where
             && !actor.writer.has_local_retry()
             && actor.writer.store().ledger().unresolved().is_none()
             && actor.writer.store().ledger().violation().is_none()
-            && actor
-                .verified
-                .as_ref()
-                .is_none_or(|log| log.work.is_empty())
             && actor.notice_raw_independent()
             && let Err(alarm) = actor
                 .sources
@@ -397,12 +374,10 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         let Some(boot) = &self.writer.stale_backlog else {
             return false;
         };
-        self.owed.iter().any(|item| matches!(item, Derived::Piece(p)
-            if boot.is_stale(p, self.deriver.owed_coord(item).as_ref())))
-            || self.verified.as_ref().is_some_and(|log| log.work.iter().any(|w| {
-                matches!(&w.derived, Derived::Piece(p) if boot.is_stale(p,
-                    Some(&crate::services::tui_o::store::ledger::SettledCoord::new(w.source.clone(), w.range.clone()))))
-            }))
+        self.owed.iter().any(|item| {
+            matches!(item, Derived::Piece(p)
+            if boot.is_stale(p, self.deriver.owed_coord(item).as_ref()))
+        })
     }
 
     fn publish_unsettled(&mut self, unsettled: &Unsettled, cache: &mut UnsettledCache) -> bool {
@@ -435,13 +410,10 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
     }
 
     async fn repost_if_ready(&mut self, resumed: bool) {
-        // Re-post holds no exact permit, so a verified channel never runs it.
         if resumed
             && (self.writer.stale_backlog.is_none() || self.writer.boot_capture_ready())
-            && self.verified.is_none()
             && self.notice_only_owed()
             && !self.writer.has_local_retry()
-            && self.delivery_allowed()
         {
             self.writer.repost_turn().await;
         }

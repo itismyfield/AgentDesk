@@ -61,6 +61,8 @@ pub fn codex_tui_option_args(options: &CodexLaunchOptions) -> Vec<String> {
     args.extend([
         "-c".to_string(),
         "check_for_update_on_startup=false".to_string(),
+        "-c".to_string(),
+        "model_reasoning_summary=detailed".to_string(),
     ]);
     append_codex_sandbox_args(&mut args, options.readonly_mode);
     if let Some(session_id) = options.resume_session_id.as_deref() {
@@ -277,5 +279,3 @@ pub fn validate_herdr_fresh_argv(
 mod fresh_tests;
 #[cfg(all(test, unix))]
 mod resume_tests;
-#[cfg(all(test, unix))]
-mod symlink_home_tests;

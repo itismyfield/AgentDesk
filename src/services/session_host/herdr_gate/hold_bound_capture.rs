@@ -72,7 +72,7 @@ impl Evidence {
             .filter(|_| owner.provider == "claude")
             .and_then(|context| context.channel_id)
             .and_then(|channel| {
-                binding_context::current_transcript_pin("claude", session, channel, nonce, |_| None)
+                binding_context::current_transcript_pin("claude", session, channel, nonce)
             })
             .map(|(_, pin)| pin);
         let pinned = pin.iter().map(|pin| pin.path.as_path());
@@ -185,11 +185,6 @@ impl IdleCleanupRefusal {
 }
 
 impl HerdrTarget {
-    /// A listed foreground tool keeps the execution busy.
-    pub fn hold_bound_foreground_idle(&self) -> Option<bool> {
-        self.foreground_idle(false)
-    }
-
     fn foreground(&self, witness: &ServerWitness) -> Option<ForegroundProcesses> {
         let pane = &self.0;
         let expected = pane.expected.as_ref()?;
@@ -216,7 +211,7 @@ impl HerdrTarget {
         Some(foreground)
     }
 
-    pub fn foreground_idle(&self, require_list: bool) -> Option<bool> {
+    fn foreground_idle(&self) -> Option<bool> {
         let expected = self.0.expected.as_ref()?;
         let witness = self.0.transport.server_witness().ok()?;
         let (root, provider) = (expected.root.pid, expected.provider_process.pid);
@@ -224,7 +219,6 @@ impl HerdrTarget {
             ForegroundProcesses::Listed(pids) if pids.contains(&provider) => {
                 Some(pids.into_iter().all(|pid| pid == root || pid == provider))
             }
-            ForegroundProcesses::Unreported if !require_list => Some(true),
             _ => None,
         }
     }
@@ -268,7 +262,7 @@ impl HerdrTarget {
             let channel = context
                 .channel_id
                 .filter(|_| provider == ProviderKind::Claude)?;
-            binding_context::current_transcript_pin("claude", session, channel, nonce, |_| None)
+            binding_context::current_transcript_pin("claude", session, channel, nonce)
                 .map(|(_, pin)| pin)
         };
         let pin = read_pin();
@@ -297,7 +291,7 @@ impl HerdrTarget {
         let codex = hosted == (&ProviderKind::Codex, RuntimeHandoffKind::CodexTui);
         match cleanup_after {
             None => {
-                let idle = self.foreground_idle(true).ok_or(ForegroundUnknown)?;
+                let idle = self.foreground_idle().ok_or(ForegroundUnknown)?;
                 require(idle, ForegroundBusy)?;
                 require(claude, RuntimeKind)?;
             }
@@ -343,7 +337,7 @@ mod tests {
         rig.provider_seen(&idle.context, true);
         rig.foreground(&[PROVIDER, 30]);
         rig.show_text("• Working (1s • esc to interrupt)");
-        assert_eq!(target.foreground_idle(true), Some(false));
+        assert_eq!(target.foreground_idle(), Some(false));
         assert_eq!(target.idle_cleanup_proven(&idle.row, 360), Ok(()));
     }
 
@@ -437,11 +431,11 @@ mod tests {
         let _registry = rig.registry_on_this_thread();
         let idle = rig.idle_codex();
         let target = herdr_registry::registry().target(&idle.row).unwrap();
-        assert_eq!(target.foreground_idle(true), Some(true));
+        assert_eq!(target.foreground_idle(), Some(true));
         rig.foreground(&[PROVIDER, 30]);
-        assert_eq!(target.foreground_idle(true), Some(false));
+        assert_eq!(target.foreground_idle(), Some(false));
         rig.foreground(&[SHELL]);
-        assert_eq!(target.foreground_idle(true), None);
+        assert_eq!(target.foreground_idle(), None);
         rig.answer(
             "pane.process_info",
             serde_json::json!({
@@ -449,8 +443,7 @@ mod tests {
                 "process_info": {"pane_id": PANE, "shell_pid": SHELL, "foreground_process_group_id": PROVIDER}
             }),
         );
-        assert_eq!(target.foreground_idle(true), None);
-        assert_eq!(target.hold_bound_foreground_idle(), Some(true));
+        assert_eq!(target.foreground_idle(), None);
     }
 
     #[test]
@@ -582,11 +575,6 @@ mod tests {
                     session,
                     channel,
                     nonce,
-                    |context| {
-                        let fold = binding_events::codex::read_ownership(context).ok()?;
-                        (!fold.conflicted && fold.pending.is_empty())
-                            .then_some(fold.verified?.source)
-                    },
                 )
                 .map(|(_, pin)| pin);
                 if let Some(pin) = &pin {

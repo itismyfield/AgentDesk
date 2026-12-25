@@ -67,6 +67,9 @@ pub fn resume_at_boot(shared: Arc<SharedData>, channel: u64) {
     };
     tokio::spawn(async move {
         port.progress().await;
+        if let Ok(owner) = port.owner().await {
+            drain_reactions(&port.shared, &owner).await;
+        }
     });
 }
 
@@ -854,6 +857,10 @@ impl Port {
 }
 
 impl EvidencePort for Port {
+    fn running(&self, observed: &Observation) {
+        super::live_turn::observed(&self.shared, self.channel, observed);
+    }
+
     fn work_stamp(&self) -> std::task::Poll<Option<u64>> {
         use std::task::Poll;
         let Some(owner) = self

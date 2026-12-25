@@ -987,22 +987,8 @@ fn recorded_idle(
     use crate::services::claude_tui::activity::{self, processes::Descendants};
     use crate::services::codex_tui::readiness::{self, Pane, Verdict};
     use crate::services::session_host::HostLiveness;
-    let observe_source = || {
-        binding_context::current_transcript_pin(
-            provider.as_str(),
-            logical,
-            channel,
-            nonce,
-            |context| {
-                let fold =
-                    crate::services::tui_prompt_dedupe::binding_events::codex::read_ownership(
-                        context,
-                    )
-                    .ok()?;
-                (!fold.conflicted && fold.pending.is_empty()).then_some(fold.verified?.source)
-            },
-        )
-    };
+    let observe_source =
+        || binding_context::current_transcript_pin(provider.as_str(), logical, channel, nonce);
     let Some((context, pin)) = observe_source() else {
         return false;
     };

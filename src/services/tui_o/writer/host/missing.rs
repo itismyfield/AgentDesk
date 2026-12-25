@@ -510,13 +510,8 @@ impl Observation {
         known: &[(SourceId, bool)],
         claude: Option<&Arc<ClaudeMissing>>,
     ) -> Option<ClaudeEvidence> {
-        // A verified Codex clear can make the producer absent before the new source is proven.
-        let require_successor = host.provider == ShadowProvider::Codex
-            && crate::services::tui_prompt_dedupe::codex_verified_channel_requires_proof(
-                host.channel,
-            );
         let mut bindings = host.bindings.subscribe(host.channel);
-        let mut due = (claude.is_none() && !require_successor).then(|| host.io.presence_due());
+        let mut due = claude.is_none().then(|| host.io.presence_due());
         let mut retry = true;
         let evidence = loop {
             if std::fs::metadata(&source.path).is_ok() {
@@ -540,14 +535,7 @@ impl Observation {
                 unchanged(host, &mut bindings).await;
                 continue;
             }
-            let next = if require_successor {
-                // Skip producer reads while parked to avoid superseding queued start observations.
-                // starting() checks the producer once source evidence permits a retry.
-                Self {
-                    binding: binding(host),
-                    ..Self::default()
-                }
-            } else {
+            let next = {
                 let current = binding(host);
                 if due.as_mut().is_some_and(|check| !check())
                     && !retry
@@ -574,16 +562,11 @@ impl Observation {
                 _ => false,
             };
             let binding_changed = next.binding.as_ref().and_then(|b| b.as_ref()).is_some_and(
-                |(new_source, nonce)| {
-                    if require_successor && new_source == source {
-                        return false;
-                    }
-                    match &self.binding {
-                        Some(old) => old.as_ref().is_none_or(|(old_source, old_nonce)| {
-                            old_source != new_source || (!nonce.is_empty() && old_nonce != nonce)
-                        }),
-                        None => !known.iter().any(|(id, _)| id == new_source),
-                    }
+                |(new_source, nonce)| match &self.binding {
+                    Some(old) => old.as_ref().is_none_or(|(old_source, old_nonce)| {
+                        old_source != new_source || (!nonce.is_empty() && old_nonce != nonce)
+                    }),
+                    None => !known.iter().any(|(id, _)| id == new_source),
                 },
             );
             self.record(next);

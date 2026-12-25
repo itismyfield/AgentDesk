@@ -8,7 +8,6 @@ pub mod agy_delivery;
 pub mod binding;
 pub mod boot;
 pub mod codex_adoption;
-pub mod codex_snapshot;
 pub mod confirm;
 mod deferred;
 pub mod deliver;
@@ -37,9 +36,8 @@ pub mod resume;
 pub mod rotation;
 pub(crate) mod suspension;
 mod tool_cards;
-#[cfg(unix)]
+pub use tool_cards::ReplCalls;
 pub(crate) use tool_cards::render_activity_thought;
-#[cfg(unix)]
 pub use tool_cards::render_activity_tool;
 pub(crate) mod tool_images;
 mod tool_results;
@@ -231,7 +229,6 @@ pub trait DeliveryLease: Send + Sync {
     type Held: Send + 'static;
     /// `None` when another holder has it; the piece waits and is never posted without it.
     fn try_acquire(&self, channel: u64, serial: u64) -> Option<Self::Held>;
-    /// The channel's writer stopped for good; its verified episodes become Unknown, not settled.
     fn writer_unavailable(&self, _channel: u64) {}
 }
 
@@ -389,6 +386,3 @@ pub mod test_support;
 #[cfg(test)]
 #[path = "writer_tests.rs"]
 pub(crate) mod tests;
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub mod source_read_support;

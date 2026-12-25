@@ -1,4 +1,4 @@
-use super::native_redesign_red::{r3_boot, r3_keyed};
+use super::native_redesign_red::{r3_boot, r3_keyed, stop_shared};
 use super::terminal::{EffectOwner, effect_fixture, effect_fixture_with_context};
 use super::*;
 use crate::db::test_postgres_db::TestPostgresDb;
@@ -85,6 +85,36 @@ async fn native_poll(capture: &mut SupplyCapture, shared: &Arc<SharedData>) {
         .unwrap();
     capture.sources.tend(&mut capture.writer).unwrap();
     capture.sources.offer_native(&port).await;
+}
+
+async fn live(shared: &Arc<SharedData>, channel: u64) -> Value {
+    use crate::services::discord::turn_finalizer::live_turn::read;
+    json!(read(shared, channel, None).await.unwrap())
+}
+
+#[tokio::test]
+async fn a_running_turn_never_shows_the_next_turn_pg() {
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().canonicalize().unwrap();
+    let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared = r3_boot(&root, &authority, &pool, 1);
+    let channel = 940_000_000_010_164;
+    let (f, _, _owner) = registered_primary(&shared, &root, channel, "dlg:10164:own").await;
+    b2b_active(&f, &shared).await;
+    let mut transcript = primary_rows(&f, false);
+    let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
+    native_poll(&mut capture, &shared).await;
+    let own = live(&shared, channel).await;
+    assert_eq!(own[0]["assistant_message"], "the native answer");
+    let (next, reply) = (user("next", "next"), answer("reply", "next answer"));
+    writeln!(transcript, "{CLOSE}\n{next}\n{reply}").unwrap();
+    assert_eq!(live(&shared, channel).await, own);
+    native_poll(&mut capture, &shared).await;
+    assert_eq!(live(&shared, channel).await, json!([]));
+    pool.close().await;
+    db.drop().await;
 }
 
 async fn active_owner(shared: &SharedData, channel: u64) -> EffectOwner {
@@ -238,7 +268,7 @@ async fn a_busy_paste_absorbed_after_a_contentless_enqueue_is_delivered_across_r
     retired(&owner, &id, ResultKind::Executed).await;
     assert_eq!(owned_receipts(&owner, &id).await, ["own-command"]);
     drop(owner);
-    drop(shared);
+    stop_shared(shared).await;
 
     let reboot = r3_boot(&root, &authority, &pool, 3);
     let owner = active_owner(&reboot, f.ticket.channel_id).await;
@@ -732,7 +762,7 @@ async fn native_receipt_debt_survives_restart_without_holding_boot_pg() {
     native_poll(&mut capture, &live).await;
     assert_receipt_debt(&owner, &id, turn, origin).await;
     drop(owner);
-    drop(live);
+    stop_shared(live).await;
     for (generation, down) in [(2, true), (3, false)] {
         if !down {
             receipt_outage(&pool, false).await;
@@ -750,10 +780,64 @@ async fn native_receipt_debt_survives_restart_without_holding_boot_pg() {
             retired(&owner, &id, ResultKind::Executed).await;
             assert!(!owner.lock().await.has_pending_recovery());
         }
+        stop_shared(shared).await;
     }
     assert_eq!(receipts(&pool, turn).await, completed(turn, origin));
     pool.close().await;
     db.drop().await;
+}
+
+#[tokio::test]
+async fn a_restart_after_the_answer_clears_the_hourglass_without_another_input_pg() {
+    use crate::services::discord::turn_finalizer::active_supply::resume_at_boot;
+    use crate::services::discord::turn_view_reconciler::{TurnViewDelivery, TurnViewReconciler};
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().canonicalize().unwrap();
+    let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let mut live = r3_boot(&root, &authority, &pool, 1);
+    Arc::get_mut(&mut live).unwrap().turn_view_reconciler =
+        TurnViewReconciler::with_test_deliveries(vec![TurnViewDelivery::Failed; 16]);
+    let channel = crate::test_support::synthetic_channel_id();
+    let origin = "dlg:8487:restart";
+    let (f, id, owner, turn, _) = receipt_primary(&live, &root, channel, origin).await;
+    primary_rows(&f, true);
+    let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
+    native_poll(&mut capture, &live).await;
+    retired(&owner, &id, ResultKind::Executed).await;
+    assert_eq!(receipts(&pool, turn).await, completed(turn, origin));
+    assert_eq!(owner.lock().await.pending_reactions().len(), 1);
+    drop(owner);
+    stop_shared(live).await;
+
+    let shared = r3_boot(&root, &authority, &pool, 2);
+    resume_at_boot(shared.clone(), channel);
+    let settled = poll_within(
+        async || {
+            let ops = shared.turn_view_reconciler.ops();
+            let done = |emoji, add| {
+                ops.iter().any(|op| {
+                    (op.target.message_id.get(), op.emoji, op.add) == (turn.user_msg_id, emoji, add)
+                })
+            };
+            let owed = !active_owner(&shared, channel)
+                .await
+                .lock()
+                .await
+                .pending_reactions()
+                .is_empty();
+            (done('⏳', false) && done('✅', true) && !owed)
+                .then_some(())
+                .ok_or(format!("{ops:?}"))
+        },
+        Duration::from_secs(10),
+        "boot settles the answered input's reaction",
+    )
+    .await;
+    pool.close().await;
+    db.drop().await;
+    settled.unwrap();
 }
 
 #[tokio::test]
@@ -794,7 +878,7 @@ async fn native_result_settles_once_across_restart_without_a_row_pg() {
             assert_eq!(saved, vec![(expected.clone(), Some("completed".into()))]);
         }
         drop(owner);
-        drop(live);
+        stop_shared(live).await;
 
         let shared = r3_boot(&root, &authority, &pool, 2);
         let owner = active_owner(&shared, channel).await;
@@ -1165,7 +1249,7 @@ async fn receipt_kickoff(dir: &Path, rig: &HerdrRig, refused: bool) {
     owner
         .lock()
         .await
-        .confirm_no_first_key(&sibling, &proof)
+        .confirm_no_first_key(&sibling, &proof, false)
         .await
         .unwrap();
     mailbox
@@ -1530,6 +1614,58 @@ fn codex_rollout(f: &Fixture) -> (u64, u64) {
 }
 
 #[tokio::test]
+async fn a_growing_codex_turn_is_announced_at_most_once_a_second_pg() {
+    use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
+    use sqlx::postgres::PgListener;
+
+    async fn op(listener: &mut PgListener) -> Value {
+        loop {
+            let notice = await_within(listener.recv(), WAIT_CAP).await.unwrap();
+            let notice: Value = serde_json::from_str(notice.payload()).unwrap();
+            if notice["topic"] == "turn" {
+                return notice["op"].clone();
+            }
+        }
+    }
+
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().canonicalize().unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let channel = 940_000_000_010_165;
+    let (shared, f, _, _owner) = codex_primary(&pool, &root, channel).await;
+    b2b_active(&f, &shared).await;
+    codex_rollout(&f);
+    let path = &f.ticket.source.as_ref().unwrap().transcript;
+    let closed = std::fs::read_to_string(path).unwrap();
+    let open = closed.trim_end().rfind('\n').unwrap() + 1;
+    let mut rollout = File::options().append(true).open(path).unwrap();
+    rollout.set_len(open as u64).unwrap();
+    let mut listener = PgListener::connect_with(&pool).await.unwrap();
+    listener.listen("adk_dashboard").await.unwrap();
+    let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
+    let began = std::time::Instant::now();
+    native_poll(&mut capture, &shared).await;
+    assert_eq!(op(&mut listener).await, "created");
+    for text in ["more", "still more"] {
+        let row = json!({"type":"response_item","payload":{"type":"message","role":"assistant",
+            "content":[{"type":"output_text","text":text}]}});
+        writeln!(rollout, "{row}").unwrap();
+        native_poll(&mut capture, &shared).await;
+    }
+    assert_eq!(op(&mut listener).await, "updated");
+    assert!(began.elapsed() >= Duration::from_secs(1));
+    let turns = live(&shared, channel).await;
+    let events = turns[0]["events"].as_array().unwrap().iter();
+    let said: Vec<_> = events.filter(|e| e["kind"] == "assistant").collect();
+    let said: Vec<_> = said.iter().map(|e| e["content"].clone()).collect();
+    assert_eq!(said, ["codex answer", "more", "still more"]);
+    drop(listener);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
 async fn codex_rollout_completes_and_marks_the_original_input_pg() {
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let root = runtime.path().canonicalize().unwrap();
@@ -1706,7 +1842,7 @@ async fn an_interrupted_claude_turn_marks_every_original_stopped_pg() {
         if restarted {
             drop(capture);
             drop(token);
-            drop(shared);
+            stop_shared(shared).await;
             shared = r3_boot(&root, &authority, &pool, 2);
             shared
                 .turn_view_reconciler

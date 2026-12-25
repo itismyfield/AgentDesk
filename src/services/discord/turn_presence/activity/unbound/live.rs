@@ -99,7 +99,7 @@ pub fn registrations() -> Result<Arc<[RegisteredChannelBinding]>, String> {
 pub struct Files {
     fallback: Arc<[RegisteredChannelBinding]>,
     bindings: Vec<BindingEvent>,
-    metadata: binding_metadata::Snapshot,
+    metadata: Vec<crate::services::tui_prompt_dedupe::binding_events::BindingEvent>,
     pub candidates: Result<Candidates, String>,
     pristine_child: Option<crate::services::tui_o::store::Initialized>,
     seq: u64,
@@ -124,11 +124,7 @@ impl Files {
             let log = ChannelBindingLog::new(channel, shadow);
             let bindings = log.binding_events_since(channel, 0)?;
             let candidates = observe_candidates(channel, provider, core, &fallback, &bindings);
-            let metadata = binding_metadata::collect(channel, provider, &bindings, &candidates)?;
-            let candidates = candidates.and_then(|mut candidates| {
-                metadata.supplement(&mut candidates)?;
-                Ok(candidates)
-            });
+            let metadata = binding_metadata::collect(channel, provider)?;
             let traces = candidates
                 .as_ref()
                 .map(|c| {

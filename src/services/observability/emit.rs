@@ -75,25 +75,6 @@ pub fn record_cluster_event(
     );
 }
 
-pub fn emit_watcher_replaced(provider: &str, channel_id: u64, source: &str) {
-    metrics::record_watcher_replacement(channel_id, provider);
-    emit_event(
-        "watcher_replaced",
-        Some(provider),
-        Some(channel_id),
-        None,
-        None,
-        Some("replaced"),
-        CounterDelta {
-            watcher_replacements: 1,
-            ..CounterDelta::default()
-        },
-        json!({
-            "source": normalize_string(source),
-        }),
-    );
-}
-
 pub fn emit_turn_cancelled(
     provider: Option<&str>,
     channel_id: Option<u64>,
@@ -290,31 +271,6 @@ pub fn record_invariant_check_with_severity(
         }),
     );
     false
-}
-
-pub fn emit_intake_placeholder_post_failed(
-    provider: &str,
-    channel_id: u64,
-    user_msg_id: Option<u64>,
-    phase: &str,
-    recovery: &str,
-    error: &str,
-) {
-    emit_event(
-        "intake_placeholder_post_failed",
-        Some(provider),
-        Some(channel_id),
-        None,
-        None,
-        normalize_string(phase).as_deref(),
-        CounterDelta::default(),
-        json!({
-            "phase": normalize_string(phase),
-            "recovery": normalize_string(recovery),
-            "user_msg_id": user_msg_id,
-            "error": normalize_string(error),
-        }),
-    );
 }
 
 pub fn emit_intake_latency_spans(

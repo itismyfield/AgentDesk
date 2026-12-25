@@ -1,3 +1,4 @@
+use super::terminal_replay::read_ended;
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::HostedOwner;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -261,7 +262,7 @@ fn a_task_notification_turn_never_settles_a_herdr_claude_input() {
                 ));
             }
             let submitted = chrono::DateTime::UNIX_EPOCH;
-            let ended = ended_turn_read(&mut file, submitted, len).unwrap();
+            let ended = read_ended(&mut file, submitted, len, true).unwrap();
             if !matches!(&ended, TurnRead::Terminal(ended)
                 if ended.output == [TurnOutput::Text("own answer".into())])
             {
@@ -349,7 +350,7 @@ fn a_task_notification_answer_never_completes_an_unanswered_herdr_input() {
 }
 
 #[test]
-fn claude_replay_requires_the_sampled_extent_and_a_live_row_requires_complete_lines() {
+fn claude_replay_requires_the_sampled_extent() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("turn.jsonl");
     let submitted = chrono::DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")
@@ -367,20 +368,11 @@ fn claude_replay_requires_the_sampled_extent_and_a_live_row_requires_complete_li
         Some((0, NativeTerminalKind::Completed, len))
     );
     assert_eq!(replay_herdr_turn(&mut file, submitted, len + 1), None);
-    assert_eq!(closed_turn_read(&mut file, Some(submitted), len), None);
-    let TurnRead::Terminal(ended) = ended_turn_read(&mut file, submitted, len).unwrap() else {
+    let TurnRead::Terminal(ended) = read_ended(&mut file, submitted, len, true).unwrap() else {
         panic!("a complete terminal JSON record is accepted after the writer exits");
     };
     assert_eq!(ended.end, len);
     assert_eq!(ended.output, [TurnOutput::Text("partial".into())]);
-
-    std::fs::write(&path, format!("{body}\n{ASSISTANT}\n")).unwrap();
-    assert!(matches!(
-        closed_turn_read(&mut file, Some(submitted), len + 1),
-        Some(Some(TurnRead::Terminal(_)))
-    ));
-    let extended = file.metadata().unwrap().len();
-    assert_eq!(closed_turn_read(&mut file, Some(submitted), extended), None);
 }
 
 #[test]

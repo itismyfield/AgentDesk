@@ -28,7 +28,7 @@ pub mod dispatched_sessions;
 pub mod docs;
 mod domains;
 pub(crate) mod e2e_control;
-mod etag;
+pub(super) mod etag;
 mod execution_requirements;
 pub mod github;
 pub mod health_api;
@@ -63,6 +63,7 @@ pub mod stats;
 mod telemetry_latency;
 mod transcript_rotation;
 mod user_session;
+mod users;
 // Herdr hosting exists only on unix; elsewhere the route is absent.
 #[cfg(unix)]
 #[cfg(unix)]
@@ -80,6 +81,7 @@ use std::sync::Arc;
 use crate::error::{AppError, ErrorCode};
 use crate::services::discord::health::HealthRegistry;
 use crate::utils::loopback_url::is_loopback_host;
+use adk_runtime::services::transcript_view::LiveTranscriptView;
 
 /// Shared application state passed to all route handlers.
 ///
@@ -88,6 +90,17 @@ use crate::utils::loopback_url::is_loopback_host;
 /// shares one concrete state while service-layer handlers reference it without
 /// a service→server backflow (#3037).
 pub type AppState = crate::app_state::AppState<HealthRegistry>;
+
+impl agents::LiveTurns for HealthRegistry {
+    async fn live_turns(
+        &self,
+        provider: &crate::services::provider::ProviderKind,
+        channel: u64,
+        after: Option<u64>,
+    ) -> (Vec<LiveTranscriptView>, Option<String>) {
+        HealthRegistry::live_turns(self, provider, channel, after).await
+    }
+}
 
 pub(crate) type ApiRouter = Router<AppState>;
 

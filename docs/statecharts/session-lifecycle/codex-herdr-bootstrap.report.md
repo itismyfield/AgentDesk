@@ -83,7 +83,7 @@ Design and DesignLive reach 1,783 and 2,117 states, over the 500-state chart bud
 
 Boot reaches first_drain, the writer stays blocked by the old pin, the input is held forever. Replay:
 `actor.rs:357-361` resumes only while `sources_allowed()`; with `owed_delivery_ready` false that is
-`deliver.rs:140-148`; `verified_panes` adds the canary pane (`codex_policy.rs`); `disposition` with an
+`deliver.rs:140-148`; `verified_panes` adds the canary pane ([removed codex policy](https://github.com/itismyfield/AgentDesk/blob/3ff3cd9e3c346ed1bbde46b285a226433c966f71/src/services/tui_prompt_dedupe/runtime_binding/codex_policy.rs)); `disposition` with an
 absent marker returns VerifiedUnavailable from the durable pin (`:42-58`). Placement holds the input
 (`intake_route/input.rs:97-112`, `fresh_evidence_missing`). Confirmed against the live log.
 

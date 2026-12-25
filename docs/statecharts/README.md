@@ -76,7 +76,7 @@ The turn bridge, its watcher and the in-flight row file are deleted, so their mo
 `PreKeyHoldCapRowEnd`.
 `StaleTurnRelease` kept only its receipt budget half, now
 [`AdmissionReceiptCap`](input-single-path/admission-receipt-cap.report.md).
-`AtomicWrite`, `HerdrComposerWaitCause`, `ClaudeReadiness`, `DeleteOwnership`, `HerdrRootRecovery` and
+`AtomicWrite`, `HerdrComposerWaitCause`, `ClaudeReadiness`, `HerdrRootRecovery` and
 `WriterAdoption` lost only their row transitions.
 
 `NativeReceiptRestart`, `HerdrSyntheticStart`, `ThreadIngressTerminal`, `InputOwnership`,

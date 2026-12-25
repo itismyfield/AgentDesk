@@ -108,6 +108,11 @@ impl LedgerState {
         self.tool_cards.groups.iter()
     }
 
+    pub(crate) fn tool_card_released(&self, key: &UnitKey) -> bool {
+        let card = self.tool_cards.groups.get(key);
+        card.is_some_and(|card| card.original.is_empty())
+    }
+
     pub(crate) fn tool_card_message(&self, key: &UnitKey) -> Option<(u64, u64)> {
         let (serial, piece) = self.latest_piece(key, 0)?;
         match piece.outcome {

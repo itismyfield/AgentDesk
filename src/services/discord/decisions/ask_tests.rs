@@ -245,6 +245,7 @@ mod forum {
         lose_post: bool,
         refuse_moderation: bool,
         dms: Vec<Value>,
+        dm_recipients: Vec<String>,
         refuse_dm: bool,
         callbacks: usize,
         edits: Vec<Value>,
@@ -426,13 +427,15 @@ mod forum {
     }
 
     async fn open_dm(State(mock): State<Mock>, Json(body): Json<Value>) -> Response {
-        if mock.lock().unwrap().refuse_dm {
+        let mut forum = mock.lock().unwrap();
+        if forum.refuse_dm {
             return refused(StatusCode::FORBIDDEN);
         }
         let recipient = body["recipient_id"].to_string();
-        assert_eq!(recipient.trim_matches('"'), OWNER.to_string());
-        let recipient = message_json(1, OWNER, "")["author"].clone();
-        Json(json!({"id": DM.to_string(), "type": 1, "recipients": [recipient]})).into_response()
+        let recipient = recipient.trim_matches('"').to_owned();
+        let user = message_json(1, recipient.parse().unwrap(), "")["author"].clone();
+        forum.dm_recipients.push(recipient);
+        Json(json!({"id": DM.to_string(), "type": 1, "recipients": [user]})).into_response()
     }
 
     async fn send_dm(State(mock): State<Mock>, Json(body): Json<Value>) -> Json<Value> {

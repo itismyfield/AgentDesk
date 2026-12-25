@@ -132,13 +132,14 @@ pub use herdr::pane_probe::{EvidenceGap, PaneOccupant, START_SLACK};
 pub use herdr::provenance::{StartIdentity, boot_time};
 pub use model::{
     CreateError, CreateSpec, CreatedSession, HostCapabilities, HostError, HostKey, HostKind,
-    HostKindResolution, HostKindSource, HostLiveness, HostMutation, HostOscEvent, HostPresence,
-    HostRefusal, HostResumeObservation, HostSessionRef, HostStatusObservation,
-    HostedRuntimeLocator, InterruptOutcome, LiveSetting, Osc7501Record, Osc7501State,
-    Osc7577ResumeRecord, SettingApplied, SettingRequest, SubmitAck, TerminateOutcome,
+    HostLiveness, HostMutation, HostOscEvent, HostPresence, HostRefusal, HostResumeObservation,
+    HostSessionRef, HostStatusObservation, HostedRuntimeLocator, InterruptOutcome, LiveSetting,
+    Osc7501Record, Osc7501State, Osc7577ResumeRecord, SettingApplied, SettingRequest, SubmitAck,
+    TerminateOutcome,
 };
 pub use pane_state::{HostKindMarker, SessionPresence, read_host_kind_marker};
-pub use resolve::{HostEvidence, HostWitness, SessionTargetEvidence, resolve_host_kind};
+pub use resolve::{HostWitness, SessionTargetEvidence};
+pub use session_record::session_record_witness;
 pub(crate) use source_fence::session_temp_prefix;
 pub use source_fence::{
     CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT, TmuxSourceAuthority, agentdesk_temp_dir,
@@ -151,12 +152,3 @@ pub use source_fence::{
 pub use source_fence::{SOURCE_AUTHORITY_CONTENDED, source_authority_contention_key_for_tests};
 pub use submit::{AuthorizedHostTarget, InputSource, SubmitPayload};
 pub use traits::{HostOscEventStream, InteractiveSessionHost};
-// Only the keyed teardown gate consumes the resolver and guard so far.
-#[cfg_attr(not(test), allow(unused_imports))]
-pub use {
-    resolve::{
-        ResolvedSessionTarget, SessionTargetEvidenceSource, SessionTargetInput, TargetHost,
-        TargetSource, UnknownHost, resolve_session_target,
-    },
-    session_record::session_record_witness,
-};

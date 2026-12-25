@@ -1,4 +1,5 @@
 <!-- doc-path-refs: removed src/services/discord/router/message_handler/intake_turn/stale_dispatch_guard.rs -->
+<!-- doc-path-refs: removed src/services/discord/tui_direct_pending_start.rs -->
 <!-- doc-path-refs: removed src/services/discord/relay_recovery/apply.rs -->
 <!-- doc-path-refs: removed src/services/claude_tui/readiness/compact.rs src/services/discord/turn_bridge/finalize_epilogue.rs -->
 <!-- doc-path-refs: removed src/services/discord/turn_finalizer/completion_admission_actor.rs src/services/discord/turn_finalizer/reconcile.rs -->
@@ -14,7 +15,7 @@
 
 | 경계 | 기준 코드 | 모델 입력과 값 범위 |
 | --- | --- | --- |
-| 새 V2 원본 수락과 합성 시작 | `src/services/discord/queue_io/input_owner/ingress.rs:429-467`, `src/services/discord/queue_io/input_owner/start.rs:56-77`, `src/services/discord/router/message_handler/provider_dispatch/owner_input/native_input.rs:211`, `src/services/discord/queue_io/input_owner/routine.rs:394-399`, `src/services/routines/agent_executor/owner_input.rs:195-203,352` | `original` ∈ {items, head, delivered, removed}. 최초 수락 pass는 이미 시작되었고 뒤따른 수락·외부 wake들은 합쳐진다. |
+| 새 V2 원본 수락과 합성 시작 | `src/services/discord/queue_io/input_owner/ingress.rs:429-467`, `src/services/discord/queue_io/input_owner/start.rs:56-77`, `src/services/discord/router/message_handler/provider_dispatch/owner_input/native_input.rs:211`, `src/services/discord/queue_io/input_owner/routine.rs`, `src/services/routines/agent_executor/owner_input.rs:195-203,352` | `original` ∈ {items, head, delivered, removed}. 최초 수락 pass는 이미 시작되었고 뒤따른 수락·외부 wake들은 합쳐진다. |
 | wake 포트, 실행 소유권, 도중 wake, 종료 직전 wake | `src/services/discord/router/ports.rs:17`, `src/services/discord/router_ports.rs:57`, `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:679-703`, `src/services/discord/queue_io/input_owner/drive.rs:64-98,123-128` | `wake` ∈ BOOLEAN. 같은 lane에서 직렬 실행한다. `hints` ∈ 0..2로 reset과 wake 중첩을 확인한다. |
 | 재시작 seed/boot·writer placement 보류, 재검사 wake | `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:190-222,1071-1109,1125-1167`, `src/services/discord/queue_io/input_owner/restart_gate.rs:133`, `src/services/discord/runtime_bootstrap/queued_recovery.rs:57,342`, `src/services/discord/queue_io/input_owner/recovery.rs:8-43` | `held` ∈ BOOLEAN. 앞 원본을 계속 관찰하고 외부 publish가 빠진 경우를 포함한다. |
 | target 판정, 합성 입력이 busy에서 대기, Person busy 준비, 늦은 start unwind | `src/services/discord/queue_io/input_owner/target.rs:63-102`, `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:224-323,772-928,952-969,1220-1235,1293-1305,1454-1511,1749-1751`, `src/services/discord/router/message_handler/provider_dispatch/owner_input_start_wait.rs:39-129`, `src/services/discord/router/message_handler/intake_turn/owned_busy.rs:29-91,95-202,204-267,320-390,454-499` | `hostReady` ∈ BOOLEAN. 호스트의 현재 turn·source·readiness 근거와 경로의 전달 자격을 투영한다. 모형은 지속된 준비의 경우를 확인한다. 화면 데이터는 모델 입력에 없다. |

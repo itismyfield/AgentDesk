@@ -1,4 +1,3 @@
-//! Create and edit routine definitions.
 #[cfg(any(test, feature = "test-support"))]
 use super::super::execution_mode::DEFAULT_HEADLESS_FAILURE_NOTICE_LIMIT;
 use super::super::{
@@ -18,7 +17,6 @@ impl RoutineStore {
             .await
     }
 
-    /// `None` keeps the legacy null-mode contract; an explicit definition stores a fresh routine.
     #[cfg(any(test, feature = "test-support"))]
     pub async fn attach_routine_with_execution(
         &self,
@@ -89,9 +87,10 @@ impl RoutineStore {
                 id, agent_id, script_ref, name, status, execution_strategy,
                 schedule, next_due_at, checkpoint, discord_thread_id, timeout_secs,
                 fallback_agent_id, max_retries, execution_mode, runner,
-                headless_failure_notice_limit, provider, model, wake_on_check, one_shot, expires_at, post_prompt
+                headless_failure_notice_limit, provider, model, wake_on_check, one_shot, expires_at, post_prompt,
+                requester_user_id, requester_agent_id, requester_channel_id
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
             RETURNING "#,
             routine_columns!()
         ))
@@ -117,6 +116,9 @@ impl RoutineStore {
         .bind(lifecycle.one_shot)
         .bind(lifecycle.expires_at)
         .bind(new_routine.post_prompt.unwrap_or(true))
+        .bind(lifecycle.requester.user_id)
+        .bind(lifecycle.requester.agent_id)
+        .bind(lifecycle.requester.channel_id)
         .fetch_one(&*self.pool)
         .await
         .map_err(|e| map_definition_write_error("attach routine", e))

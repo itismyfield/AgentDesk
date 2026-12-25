@@ -223,6 +223,13 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
         sqlx::query(moved).execute(&pool).await.unwrap();
     }
 
+    sqlx::query(
+        "UPDATE turns SET terminal_confirmed_at = terminal_confirmed_at - INTERVAL '10 minutes'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
     assert_eq!(publish_result_cards(&pool, None).await.unwrap(), 6);
     let refused = [not_its_worker.clone(), stray, unrecorded, caller_id.clone()];
     assert_eq!(withheld().await, refused);
@@ -248,7 +255,7 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
         ("✅ 완료", "Final: 42", &done),
         ("⏹ 중단됨", "<#7340901>", &stopped),
         ("❌ 실패", "<#7340902>", &failed),
-        ("∅ 빈 응답", "<#7340901>", &queued_before),
+        ("∅ 빈 응답", "실행 기록 없음", &queued_before),
         (
             "⚠️ 부분 결과 · ⛔ 막힘",
             "Draft ready\n다음 조치: Approve the draft",
@@ -380,10 +387,7 @@ async fn a_delegation_handoff_carries_the_origin_and_requester_route_pg() {
         user: 7,
         channel: 7_100_001,
     };
-    for (button, label) in [
-        (Click::Status, "실행 중"),
-        (Click::Stop, "중단을 요청했습니다"),
-    ] {
+    for (button, label) in [(Click::Status, "실행 중"), (Click::Stop, "중단했습니다")] {
         let (click, route) = parse_click(&button.custom_id(&caller_delegation.origin)).unwrap();
         let origin = route.resolve(Some(&pool)).await.unwrap();
         assert_eq!(click, button);
@@ -393,12 +397,7 @@ async fn a_delegation_handoff_carries_the_origin_and_requester_route_pg() {
                 .contains(label)
         );
     }
-    let fenced = ["9", "G-1", "discord:9:5"].map(str::to_string);
-    let [channel, origin, execution] = fenced;
-    assert_eq!(
-        *control.stopped.lock().unwrap(),
-        [(channel, origin, Some(execution))]
-    );
+    assert_eq!(*control.stopped.lock().unwrap(), ["G-1"]);
     let (_, retry) = admit_origin(&pool, "sec", "worker-a", true, supplied, None)
         .await
         .unwrap();
@@ -460,7 +459,7 @@ async fn delegation_reserved_origins_do_not_block_result_cards_pg() {
         &pool,
         "discord:7340901:minted",
         &[&carried],
-        TerminalOutcome::Completed,
+        TerminalOutcome::Cancelled,
     )
     .await;
 
@@ -495,7 +494,7 @@ struct FakeControl {
     state: Mutex<Option<Value>>,
     reads: AtomicUsize,
     stops: AtomicUsize,
-    stopped: Mutex<Vec<(String, String, Option<String>)>>,
+    stopped: Mutex<Vec<String>>,
     answer: Mutex<Option<Value>>,
 }
 
@@ -512,19 +511,11 @@ impl DelegationControl for FakeControl {
             .clone()
             .ok_or("input_result_unavailable".into())
     }
-    async fn stop(
-        &self,
-        channel_id: &str,
-        origin_id: &str,
-        expected_execution_id: Option<&str>,
-    ) -> Result<Value, String> {
+    async fn stop(&self, origin_id: &str) -> Result<Value, String> {
         self.stops.fetch_add(1, Ordering::SeqCst);
-        self.stopped.lock().unwrap().push((
-            channel_id.to_string(),
-            origin_id.to_string(),
-            expected_execution_id.map(str::to_string),
-        ));
-        Ok(self.answer.lock().unwrap().clone().unwrap_or_default())
+        self.stopped.lock().unwrap().push(origin_id.to_string());
+        let answer = self.answer.lock().unwrap().clone();
+        Ok(answer.unwrap_or_else(|| json!({"result": "stopped"})))
     }
 }
 
@@ -616,18 +607,13 @@ async fn card_controls_obey_only_the_owner_and_stop_only_a_running_delegation() 
         "execution_id": "discord:9:5", "terminal": null});
     *control.state.lock().unwrap() = Some(running);
     assert!(press(Click::Status, 7, 42).await.contains("실행 중"));
-    assert!(
-        press(Click::Stop, 7, 42)
-            .await
-            .contains("중단을 요청했습니다")
-    );
-    let fenced =
-        |execution: Option<&str>| ("9".to_string(), origin.id(), execution.map(str::to_string));
-    assert_eq!(
-        *control.stopped.lock().unwrap(),
-        [fenced(Some("discord:9:5"))]
-    );
-    let refused = json!({"turn_status": "refused", "intent": "not_recorded"});
+    assert!(press(Click::Stop, 7, 42).await.contains("중단했습니다"));
+    assert_eq!(*control.stopped.lock().unwrap(), [origin.id()]);
+    let unconfirmed = json!({"result": "unconfirmed", "reason": "still_running"});
+    *control.answer.lock().unwrap() = Some(unconfirmed);
+    let unsure = press(Click::Stop, 7, 42).await;
+    assert!(unsure.contains("확인하지 못했습니다"), "{unsure}");
+    let refused = json!({"result": "failed", "reason": "not_recorded"});
     *control.answer.lock().unwrap() = Some(refused);
     let kept = press(Click::Stop, 7, 42).await;
     assert!(
@@ -643,15 +629,14 @@ async fn card_controls_obey_only_the_owner_and_stop_only_a_running_delegation() 
         again.contains("중단할 실행이 없습니다") && again.contains("중단됨"),
         "{again}"
     );
-    assert_eq!(count(&control.stops), 2);
+    assert_eq!(count(&control.stops), 3);
 
     let waiting = json!({"consumption": "accepted", "channel_id": "9", "execution_id": null,
         "terminal": null});
     *control.state.lock().unwrap() = Some(waiting);
-    let removed = json!({"turn_status": "cancelled_before_start"});
+    let removed = json!({"result": "cancelled_before_start"});
     *control.answer.lock().unwrap() = Some(removed);
     assert!(press(Click::Stop, 7, 42).await.contains("시작 전에 취소"));
-    assert_eq!(control.stopped.lock().unwrap().last(), Some(&fenced(None)));
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -716,7 +701,7 @@ agents:
     assert!(
         press(Click::Stop, &origin, 8, 42)
             .await
-            .contains("중단을 요청했습니다")
+            .contains("중단했습니다")
     );
     assert_eq!(calls(), (2, 1));
 
@@ -830,7 +815,7 @@ async fn a_thread_worker_is_reused_and_cannot_delegate_pg() {
         session_key: None,
         started_at: None,
         consumed_origin_ids: &origins,
-        outcome: TerminalOutcome::Completed,
+        outcome: TerminalOutcome::Cancelled,
         confirmed_at: chrono::Utc::now(),
     };
     record_turn_receipt(&pool, &ended).await.unwrap();
@@ -928,6 +913,69 @@ async fn a_requester_that_cannot_be_woken_still_gets_the_result_and_the_check_pg
         assert!(cards[0].1.contains("Final: 42"), "{}", cards[0].1);
     }
     assert_eq!(refusing.wakes.lock().unwrap().len(), 2);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_claude_result_card_waits_for_its_record_and_then_shows_the_answer_pg() {
+    use crate::db::agents::insert_agent_channels_for_tests as seed_agent;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    seed_agent(&pool, "requester", Some("7000001"), None).await;
+    seed_agent(&pool, "worker-a", Some("7340901"), None).await;
+    let secretary = Some(ReportBy::Secretary);
+    let terms = DelegationTerms::from_request(true, "requester", secretary, None, None);
+    let origin = delegated(&pool, &terms.unwrap()).await;
+    let origins = [origin.clone()];
+    let receipt = TurnReceipt {
+        turn_id: "discord:7340901:401",
+        channel_id: "7340901",
+        agent_id: Some("worker-a"),
+        provider: "claude",
+        session_key: None,
+        started_at: None,
+        consumed_origin_ids: &origins,
+        outcome: TerminalOutcome::Completed,
+        confirmed_at: chrono::Utc::now(),
+    };
+    record_turn_receipt(&pool, &receipt).await.unwrap();
+    let waker = FakeWaker {
+        refuses: true,
+        ..Default::default()
+    };
+
+    let early = publish_result_cards(&pool, Some(&waker)).await.unwrap();
+    let early_cards = staged(&pool, &origin, "delegation.result").await;
+    assert_eq!((early, early_cards), (0, Vec::new()));
+    assert!(waker.wakes.lock().unwrap().is_empty());
+
+    let events = json!([
+        {"kind": "assistant", "status": "success", "content": "progress"},
+        {"kind": "tool_use", "tool_name": "Read"},
+        {"kind": "assistant", "status": "success", "content": "Final: 42"},
+    ]);
+    sqlx::query(
+        "INSERT INTO session_transcripts (turn_id, channel_id, provider, events_json)
+         VALUES ('discord:7340901:401', '7340901', 'claude', $1)",
+    )
+    .bind(events)
+    .execute(&pool)
+    .await
+    .unwrap();
+    for expected in [1, 0] {
+        let published = publish_result_cards(&pool, Some(&waker)).await.unwrap();
+        assert_eq!(published, expected);
+    }
+    let cards = staged(&pool, &origin, "delegation.result").await;
+    let [(_, card)] = cards.as_slice() else {
+        panic!("{cards:?}");
+    };
+    assert!(
+        card.contains("✅ 완료") && card.contains("Final: 42"),
+        "{card}"
+    );
+    assert_eq!(waker.wakes.lock().unwrap().len(), 1);
     pool.close().await;
     db.drop().await;
 }

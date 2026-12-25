@@ -13,7 +13,7 @@ mod placeholder_tests {
     };
     use std::sync::Mutex;
 
-    pub(super) async fn exercise(fail: bool) -> (Vec<String>, Vec<(String, String, String)>) {
+    pub(super) async fn exercise(fail: bool) -> (bool, Vec<(String, String, String)>) {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let recorded = calls.clone();
         let app = Router::new().route("/{*path}", any(move |method: Method, uri: Uri, body: Bytes| {
@@ -44,17 +44,9 @@ mod placeholder_tests {
             axum::serve(listener, app).await.unwrap();
         });
         let shared = crate::services::discord::make_shared_data_for_tests();
-        let post = send_intake_placeholder(
-            http.clone(),
-            shared.clone(),
-            ChannelId::new(7),
-            Some((ChannelId::new(7), MessageId::new(8))),
-        )
-        .await;
         let patch =
             edit_intake_placeholder(http, shared, ChannelId::new(7), MessageId::new(99)).await;
         server.abort();
-        let result = vec![format!("{post:?}"), format!("{}", patch.is_ok())];
         let writes = calls
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -62,7 +54,7 @@ mod placeholder_tests {
             .filter(|(method, _, _)| method != "GET")
             .cloned()
             .collect();
-        (result, writes)
+        (patch.is_ok(), writes)
     }
 
     pub(super) fn runtime() -> tokio::runtime::Runtime {
@@ -81,31 +73,19 @@ mod placeholder_tests {
             dir.path().as_os_str(),
         );
         for fail in [false, true] {
-            let (results, calls) = runtime().block_on(exercise(fail));
-            let [
-                (post_method, post_path, post),
-                (patch_method, patch_path, patch),
-            ] = calls.as_slice()
-            else {
-                panic!("expected one placeholder POST and one PATCH: {calls:?}");
+            let (edited, calls) = runtime().block_on(exercise(fail));
+            let [(patch_method, patch_path, patch)] = calls.as_slice() else {
+                panic!("expected one placeholder PATCH: {calls:?}");
             };
-            assert_eq!(post_method, "POST");
-            assert_eq!(post_path, "/api/v10/channels/7/messages");
             assert_eq!(patch_method, "PATCH");
             assert_eq!(patch_path, "/api/v10/channels/7/messages/99");
-            assert_eq!(results[0].starts_with("Ok("), !fail, "{results:?}");
-            assert_eq!(results[1], (!fail).to_string());
-            let post: serde_json::Value = serde_json::from_str(post).unwrap();
-            assert_eq!(post["content"], "⠋ 계속 처리 중");
-            assert_eq!(post["message_reference"]["message_id"], "8");
+            assert_eq!(edited, !fail);
             let patch: serde_json::Value = serde_json::from_str(patch).unwrap();
             assert_eq!(patch["content"], "⠋ 계속 처리 중");
-            for payload in [post, patch] {
-                assert_eq!(
-                    payload["flags"],
-                    serenity::MessageFlags::SUPPRESS_EMBEDS.bits()
-                );
-            }
+            assert_eq!(
+                patch["flags"],
+                serenity::MessageFlags::SUPPRESS_EMBEDS.bits()
+            );
         }
     }
 }
@@ -122,25 +102,6 @@ pub async fn edit_intake_placeholder(
 ) -> Result<(), ClassifiedOutboundEditError> {
     let placeholder = super::super::formatting::build_processing_status_block("⠋");
     edit_outbound_message_classified(http, shared, channel_id, message_id, &placeholder).await
-}
-
-pub async fn send_intake_placeholder(
-    http: Arc<serenity::Http>,
-    shared: Arc<SharedData>,
-    channel_id: ChannelId,
-    reference: Option<(ChannelId, MessageId)>,
-) -> Result<MessageId, String> {
-    let client = SerenityOutboundClient::new(http, shared);
-    let placeholder = super::super::formatting::build_processing_status_block("⠋");
-    let mut msg = gateway_outbound_message(channel_id, &placeholder);
-    if let Some((reference_channel, reference_message)) = reference {
-        msg = msg.with_reference(OutboundReferenceContext::reply_to(
-            reference_channel,
-            reference_message,
-        ));
-    }
-    outbound_delivery_error(deliver_outbound(&client, shared_outbound_deduper(), msg).await)
-        .and_then(|id| id.ok_or_else(|| "intake placeholder delivery was skipped".to_string()))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

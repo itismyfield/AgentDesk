@@ -55,7 +55,7 @@ pub(super) async fn handle_text_message(
             request_owner,
             request_owner_name: request_owner_name_owned,
             user_text: user_text_owned,
-            reply_to_user_message,
+            reply_to_user_message: _,
             defer_watcher_resume: _,
             wait_for_completion,
             merge_consecutive,
@@ -130,7 +130,7 @@ pub(super) async fn handle_text_message(
         let agy_ready = None;
         let inbound = (channel_id, channel_id, _queued_drain);
         let input = (preloaded_uploads, agy_ready);
-        let admitted = host_refusal::admitted_owner_uploads(http, shared, &settings_provider, inbound, owner.as_ref(), input);
+        let admitted = host_refusal::admitted_owner_uploads(http, shared, (&settings_provider, channel_lookup.as_ref()), inbound, owner.as_ref(), input);
         let Some(preloaded_uploads) = admitted.await? else {
             return Ok(IntakeExecution::Executed);
         };
@@ -381,11 +381,10 @@ pub(super) async fn handle_text_message(
         let Some(intake_runtime_transition) = runtime_transition::acquire_after_redirect_or_requeue(
             (http, shared, token, &provider),
             channel_id,
-            (turn_kind, request_owner, user_msg_id, user_text),
+            (request_owner, user_msg_id, user_text),
             (&reply_context, has_reply_boundary, merge_consecutive),
             &mut pending_uploads,
             (
-                reply_to_user_message,
                 preserve_on_cancel,
                 verified_single_human_origin,
                 (_queued_drain, route),
@@ -549,9 +548,9 @@ pub(super) async fn handle_text_message(
                     let _ = (reason, taken_upload_count);
                     super::super::intake_dispatch::hand_back_race_lost(_queued_drain, &mut pending_uploads)?;
                     return race_loss::handle_race_loss_enqueue(
-                        http, shared, token, &provider, channel_id, channel_id,
-                        turn_kind, request_owner, user_msg_id, user_text, &reply_context,
-                        has_reply_boundary, merge_consecutive, &pending_uploads, reply_to_user_message,
+                        http, shared, token, &provider, channel_id,
+                        request_owner, user_msg_id, user_text, &reply_context,
+                        has_reply_boundary, merge_consecutive, &pending_uploads,
                         preserve_on_cancel, verified_single_human_origin, race_loss::QueuedIntakeCause::ExpiryDeferred,
                         route,
                     ).await.map(|_| IntakeExecution::Executed);
@@ -593,12 +592,6 @@ pub(super) async fn handle_text_message(
 
         let turn_id = format!("discord:{}:{}", channel_id.get(), user_msg_id.get());
 
-        // #1332: probe turn liveness BEFORE posting any placeholder so a queued
-        // message renders the dedicated `📬 메시지 대기 중` card instead of the
-        // misleading `🔄 백그라운드 처리 중` Active card. The previous order
-        // (send_intake_placeholder → mailbox_try_start_turn) made every queued
-        // message look like processing had already begun.
-        //
         // Create cancel token — with second check to close the TOCTOU race window.
         // Multiple messages can pass the initial cancel_tokens check (line 169) concurrently
         // because the async gap between check and insert allows interleaving.
@@ -658,8 +651,6 @@ pub(super) async fn handle_text_message(
                 token,
                 &provider,
                 channel_id,
-                channel_id,
-                turn_kind,
                 request_owner,
                 user_msg_id,
                 user_text,
@@ -667,7 +658,6 @@ pub(super) async fn handle_text_message(
                 has_reply_boundary,
                 merge_consecutive,
                 &pending_uploads,
-                reply_to_user_message,
                 preserve_on_cancel,
                 verified_single_human_origin,
                 race_loss::QueuedIntakeCause::RaceLoss,
@@ -763,8 +753,6 @@ pub(super) async fn handle_text_message(
             }
         };
         let context_prompt = TurnContext {
-            provider: &provider,
-            session_id: session_id.as_deref(),
             uploads: &materialized_uploads.records,
             trigger: None,
             reply: reply_context.as_deref(),

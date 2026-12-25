@@ -140,10 +140,9 @@ pub use v2::actor::v2_queue;
 pub use v2::claude_handoff::Held as HandoffHeld;
 pub(super) use v2::clear::clear_channel as clear_v2_channel;
 pub use v2::decision::Held as DecisionHeld;
-pub use v2::origin::{Waiting, waiting_origin};
+pub use v2::origin::{Waiting, live_origins, waiting_origin};
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use v2::retry_wait_test_support::assert_original_and_ticket_kept;
-pub use v2::routine_settlement::Disposition as RoutineInputSettlement;
 pub use v2::source_admission::TurnBind;
 pub use v2::source_admission::restart_seed::{
     SOURCE as RESTART_SEED_SOURCE, SeedStatus, SeedStopAuthority,

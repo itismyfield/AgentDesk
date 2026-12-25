@@ -14,7 +14,6 @@ pub fn every_emit_surface_records_one_recent_event_scenario(before_observe: impl
         false,
         Some("manual"),
     );
-    emit_watcher_replaced("Codex", 42, "stale_cancel");
     emit_turn_cancelled(
         Some("Codex"),
         Some(42),
@@ -44,14 +43,6 @@ pub fn every_emit_surface_records_one_recent_event_scenario(before_observe: impl
             details: json!({"test": true}),
         },
     ));
-    emit_intake_placeholder_post_failed(
-        "Codex",
-        42,
-        Some(1234),
-        "queue",
-        "message_preserved",
-        "discord unavailable",
-    );
     emit_agent_quality_event(AgentQualityEvent {
         source_event_id: Some("turn-quality".to_string()),
         correlation_id: Some("dispatch-quality".to_string()),
@@ -67,10 +58,8 @@ pub fn every_emit_surface_records_one_recent_event_scenario(before_observe: impl
     let events = crate::services::observability::events::test_capture::snapshot();
     for expected in [
         "turn_finished",
-        "watcher_replaced",
         "turn_cancelled",
         "invariant_violation",
-        "intake_placeholder_post_failed",
         "agent_quality_event",
     ] {
         let count = events
