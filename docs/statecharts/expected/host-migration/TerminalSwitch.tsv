@@ -5,6 +5,6 @@ host-migration/TerminalSwitchMutCreateBeforeEnd.cfg	TerminalSwitch	CreateIndeter
 host-migration/TerminalSwitchMutKeepMove.cfg	TerminalSwitch	-	EventualRecovery,InputsDelivered,MoveSettles
 host-migration/TerminalSwitchMutNoHandOn.cfg	TerminalSwitch	SessionIdPreserved	-
 host-migration/TerminalSwitchMutNoKeyLookup.cfg	TerminalSwitch	CreateIndeterminateRecovered,NoDualLiveHost	-
-host-migration/TerminalSwitchMutNoRestore.cfg	TerminalSwitch	-	EventualRecovery,InputsDelivered
+host-migration/TerminalSwitchMutNoRestore.cfg	TerminalSwitch	SessionIdPreserved	EventualRecovery,InputsDelivered
 host-migration/TerminalSwitchMutRestorePlacedOnly.cfg	TerminalSwitch	-	EventualRecovery,InputsDelivered
 host-migration/TerminalSwitchMutSaveAtCommand.cfg	TerminalSwitch	PreferenceMatchesCommittedBind	EventualRecovery,InputsDelivered
