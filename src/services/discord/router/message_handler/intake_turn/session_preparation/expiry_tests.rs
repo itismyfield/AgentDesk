@@ -599,13 +599,36 @@ async fn an_old_agy_conversation_is_handed_over_and_never_resumed_pg() -> anyhow
         .acquire(channel)
         .await
         .unwrap();
-    for (age, expires) in [
-        (MAX_IDLE / 4, false),
-        (MAX_IDLE + Duration::from_secs(3600), true),
+    let rebound = uuid::Uuid::new_v4().to_string();
+    let old = MAX_IDLE + Duration::from_secs(3600);
+    let mut seen = Vec::new();
+    let select = "UPDATE sessions SET raw_provider_session_id = $2 WHERE session_key = $1";
+    let unidentify = "UPDATE sessions SET raw_provider_session_id = $2, identity_kind = NULL,
+         channel_id = NULL, discord_token_hash = NULL, hosted_execution = NULL
+         WHERE session_key = $1";
+    for (age, before) in [
+        (MAX_IDLE / 4, select),
+        (old, select),
+        (old, select),
+        (old, unidentify),
     ] {
         std::fs::File::open(&path)?.set_modified(SystemTime::now() - age)?;
+        sqlx::query(before)
+            .bind(&key)
+            .bind(&current)
+            .execute(&pool)
+            .await?;
+        let mut rebind = pool.begin().await?;
+        let racing = seen.len() == 2;
+        if racing {
+            sqlx::query(select)
+                .bind(&key)
+                .bind(&rebound)
+                .execute(&mut *rebind)
+                .await?;
+        }
         let (mut session, mut memento, mut reason) = (Some(superseded.clone()), true, "resume");
-        let expired = expire_before_resume(
+        let expire = expire_before_resume(
             &shared,
             &provider,
             channel,
@@ -619,12 +642,37 @@ async fn an_old_agy_conversation_is_handed_over_and_never_resumed_pg() -> anyhow
                 queued: None,
             },
             (&mut session, &mut memento, &mut reason),
-        )
-        .await;
-        assert_eq!(expired, Ok(expires), "{age:?}");
-        assert_eq!(reason == EXPIRED && session.is_none(), expires);
-        assert_eq!(resumes().await, (!expires).then(|| current.clone()));
+        );
+        let rebind_while_clearing = async {
+            while racing
+                && !sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+                     WHERE datname = current_database() AND wait_event_type = 'Lock')",
+                )
+                .fetch_one(&pool)
+                .await?
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            rebind.commit().await
+        };
+        let (expired, rebind) = tokio::join!(
+            expire,
+            tokio::time::timeout(Duration::from_secs(20), rebind_while_clearing)
+        );
+        rebind??;
+        assert_eq!(reason == EXPIRED && session.is_none(), expired == Ok(true));
+        seen.push((expired, resumes().await));
     }
+    assert_eq!(
+        seen,
+        [
+            (Ok(false), Some(current)),
+            (Ok(true), None),
+            (Err("expired_session_row_changed"), Some(rebound)),
+            (Ok(true), None),
+        ]
+    );
     pool.close().await;
     db.drop().await;
     Ok(())
