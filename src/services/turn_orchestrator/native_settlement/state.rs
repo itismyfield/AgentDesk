@@ -158,7 +158,7 @@ pub struct Attribution {
     pub(super) source: Option<Source>,
     pub(super) extra: crate::domain::human_input::native_source::Extra,
     pub(super) exact_frame_hash: String,
-    pub(super) frame_class_hash: String,
+    pub frame_class_hash: String,
     pub(super) receipts: Vec<(String, Receipt)>,
     pub(super) absorbed_membership: Option<(u64, u64)>,
     pub(super) queue_refusal: Option<NoKeyQueueDebt>,
@@ -274,6 +274,7 @@ impl From<Attribution> for StoredAttribution {
 pub(super) enum NoKeyQueueDebt {
     Refused(String),
     Interrupted,
+    Restart,
 }
 
 impl Attribution {
@@ -285,7 +286,7 @@ impl Attribution {
         std::iter::once(&self.key.identity).chain(&self.followers)
     }
 
-    pub(super) fn originals(&self) -> impl Iterator<Item = u64> + '_ {
+    pub fn originals(&self) -> impl Iterator<Item = u64> + '_ {
         self.members()
             .flat_map(|m| &m.sources)
             .map(|s| s.message_id)
@@ -1696,7 +1697,7 @@ impl Attribution {
 
 #[cfg(unix)]
 impl ChannelSettlement {
-    fn control_holds_input(&self, id: &AttemptId, attempt: &Attempt) -> bool {
+    pub(super) fn control_holds_input(&self, id: &AttemptId, attempt: &Attempt) -> bool {
         self.committed.clear.as_ref().is_some_and(|clear| {
             clear.withholds_wake(id) || attempt.originals().any(|input| clear.protects_input(input))
         }) || self.committed.controls.has_intent(id)
@@ -1930,12 +1931,7 @@ impl ChannelStore {
             .settlement()
             .attempt(attempt)
             .ok_or(StoreError::Refused(Refusal::UnknownAttempt))?;
-        if current
-            .attribution
-            .as_ref()
-            .filter(|a| a.channel.is_some())
-            .is_some_and(|a| a.source_grant.is_some())
-        {
+        if current.live().is_some_and(|a| a.source_grant.is_some()) {
             return Err(StoreError::Refused(Refusal::AdmissionHeld));
         }
         if let Some(source) = current.phase.source() {
@@ -2001,63 +1997,91 @@ impl ChannelStore {
         if captured {
             return Ok(());
         }
-        let key = key.clone();
-        let named =
-            |attempt: &Attempt| (attempt.attribution.as_ref()).is_some_and(|attr| attr.key == key);
-        if !self.settlement().attempts().any(|(_, a)| named(a)) {
+        let state = self.settlement();
+        let Some((id, input, attr)) = state.attempts().find_map(|(id, input)| {
+            let attr = input.attribution.as_ref()?;
+            (&attr.key == key).then_some((id.clone(), input, attr))
+        }) else {
+            let key = key.clone();
             return mailbox
                 .v2_request(move |slot| {
-                    slot.as_mut()
-                        .ok_or("native queue owner unavailable")?
-                        .release_reserved(&key)
-                        .map(drop)
+                    let queue = slot.as_mut().ok_or("native queue owner unavailable")?;
+                    queue.release_reserved(&key).map(drop)
                 })
                 .await
                 .map_err(StoreError::Reservation);
-        }
-        let Some((id, members, ticket, restored, abandoned)) =
-            self.settlement().attempts().find_map(|(id, attempt)| {
-                let attr = attempt.attribution.as_ref()?;
-                if attr.key != key {
-                    return None;
-                }
-                let ticket = attr.native_ticket()?;
-                let abandoned = matches!(attempt.phase, AttemptPhase::Abandoned { .. })
-                    && matches!(&attr.queue_refusal, Some(NoKeyQueueDebt::Interrupted));
-                (abandoned
-                    || matches!(
-                        attempt.phase,
-                        AttemptPhase::Planned { .. } | AttemptPhase::Bound { .. }
-                    ))
-                .then(|| {
-                    (
-                        id.clone(),
-                        attr.members().cloned().collect::<Vec<_>>(),
-                        ticket,
-                        attr.planned_epoch < self.settlement().epoch(),
-                        abandoned,
-                    )
-                })
-            })
-        else {
-            return Ok(());
         };
-        if !abandoned {
-            self.commit_event(SettlementEvent::AbandonNativeUnkeyed(NativeUnissued {
-                attempt: id.clone(),
-                restored,
-            }))
-            .await?;
+        use AttemptPhase::*;
+        match input.phase {
+            Planned { .. } | Bound { .. } if attr.channel.is_some() => {
+                let restored = attr.planned_epoch != 0 && attr.planned_epoch < state.epoch();
+                let release = NativeUnissued {
+                    attempt: id.clone(),
+                    restored,
+                };
+                self.commit_event(SettlementEvent::AbandonNativeUnkeyed(release))
+                    .await?;
+            }
+            Abandoned { .. } if attr.queue_refusal == Some(NoKeyQueueDebt::Interrupted) => (),
+            _ => return Ok(()),
         }
+        self.finish_return(mailbox, &id).await
+    }
+
+    #[cfg(unix)]
+    pub fn restart_group(&self, id: &AttemptId, nonce: &str) -> Option<(&Attribution, bool)> {
+        use AttemptPhase::{Keyed, Receipted};
+        let state = self.settlement();
+        let input = state.attempt(id)?;
+        let attr = input.live()?;
+        let pending = attr.queue_refusal == Some(NoKeyQueueDebt::Restart);
+        (attr.owning_episode.is_none()
+            && attr.key.attempt.target.execution_nonce == nonce
+            && (pending || matches!(input.phase, Keyed { .. } | Receipted { .. }))
+            && !state.control_holds_input(id, input))
+        .then_some((attr, pending))
+    }
+
+    #[cfg(unix)]
+    pub async fn return_ended(
+        &mut self,
+        mailbox: &ChannelMailboxHandle,
+        attempt: AttemptId,
+    ) -> Result<(), StoreError> {
+        self.commit_event(SettlementEvent::ConfirmNativeRefusal(NativeRefusal {
+            attempt: attempt.clone(),
+            debt: NoKeyQueueDebt::Restart,
+        }))
+        .await?;
+        self.finish_return(mailbox, &attempt).await
+    }
+
+    #[cfg(unix)]
+    async fn finish_return(
+        &mut self,
+        mailbox: &ChannelMailboxHandle,
+        id: &AttemptId,
+    ) -> Result<(), StoreError> {
+        let missing = StoreError::Refused(Refusal::UnknownAttempt);
+        let Some(attr) = self.settlement().attempt(id).and_then(Attempt::live) else {
+            return Err(missing);
+        };
+        let ticket = attr.native_ticket().ok_or(missing)?;
+        let (key, members) = attr.original_group();
+        let restart = attr.queue_refusal == Some(NoKeyQueueDebt::Restart);
+        let reason = match &attr.queue_refusal {
+            Some(NoKeyQueueDebt::Refused(reason)) => Some(reason.clone()),
+            _ => None,
+        };
         mailbox
             .v2_request(move |slot| {
                 slot.as_mut()
                     .ok_or("native queue owner unavailable")?
-                    .recover_native_no_key(&key, &members, &ticket, None)
+                    .recover_native_no_key(&key, &members, &ticket, reason, restart)
             })
             .await
             .map_err(StoreError::Reservation)?;
-        self.ack_no_first_key(&id).await
+        self.ack_no_first_key(id).await
     }
 
     #[cfg(unix)]
@@ -2113,8 +2137,7 @@ impl ChannelStore {
             return Ok(());
         }
         let attr = input
-            .attribution
-            .as_ref()
+            .live()
             .ok_or(StoreError::Refused(Refusal::UnknownAttempt))?;
         let (key, originals) = attr.original_group();
         mailbox
@@ -2169,77 +2192,40 @@ impl ChannelStore {
                 "expired replay evidence remains after boot"
             );
         }
-        let live = self
-            .settlement()
-            .attempts()
-            .filter(|(_, input)| {
-                input.phase.unresolved()
-                    && input.phase.may_have_sent()
-                    && input
-                        .attribution
-                        .as_ref()
-                        .is_some_and(|attr| attr.channel.is_some())
-            })
-            .map(|(id, _)| id.clone())
-            .collect::<Vec<_>>();
+        let state = self.settlement();
+        let mut live = Vec::new();
+        let mut pending = Vec::new();
+        let mut outstanding = Vec::new();
+        for (id, a) in state.attempts() {
+            let Some(attr) = a.live() else {
+                continue;
+            };
+            if a.phase.unresolved() && a.phase.may_have_sent() {
+                live.push(id.clone());
+            } else if a.phase.unresolved()
+                && attr.planned_epoch != 0
+                && attr.planned_epoch < state.epoch()
+                && !state.control_holds_input(id, a)
+            {
+                pending.push(id.clone());
+            } else if attr.queue_refusal.is_some() {
+                outstanding.push(id.clone());
+            }
+        }
         for id in live {
             self.retain_native_custody(mailbox, &id).await?;
         }
-        let previous_epoch: Vec<_> = self
-            .settlement()
-            .committed
-            .attempts
-            .iter()
-            .filter_map(|(id, a)| {
-                let live = a.attribution.as_ref().filter(|a| a.channel.is_some())?;
-                (live.planned_epoch != 0
-                    && live.planned_epoch < self.settlement().epoch()
-                    && matches!(
-                        a.phase,
-                        AttemptPhase::Planned { .. } | AttemptPhase::Bound { .. }
-                    )
-                    && !self.settlement().control_holds_input(id, a))
-                .then(|| id.clone())
-            })
-            .collect();
-        for id in previous_epoch {
-            self.commit_event(SettlementEvent::AbandonNativeUnkeyed(NativeUnissued {
-                attempt: id,
+        for attempt in pending {
+            outstanding.push(attempt.clone());
+            let release = NativeUnissued {
+                attempt,
                 restored: true,
-            }))
-            .await?;
+            };
+            self.commit_event(SettlementEvent::AbandonNativeUnkeyed(release))
+                .await?;
         }
-        let outstanding: Vec<_> = self
-            .settlement()
-            .committed
-            .attempts
-            .iter()
-            .filter_map(|(id, a)| {
-                let attribution = a.attribution.as_ref()?;
-                let debt = attribution.queue_refusal.as_ref()?;
-                let reason = match debt {
-                    NoKeyQueueDebt::Refused(reason) => Some(reason.clone()),
-                    NoKeyQueueDebt::Interrupted => None,
-                };
-                Some((
-                    id.clone(),
-                    attribution.key.clone(),
-                    attribution.members().cloned().collect::<Vec<_>>(),
-                    attribution.native_ticket()?,
-                    reason,
-                ))
-            })
-            .collect();
-        for (id, key, members, ticket, reason) in outstanding {
-            mailbox
-                .v2_request(move |slot| {
-                    slot.as_mut()
-                        .ok_or("native queue owner unavailable")?
-                        .recover_native_no_key(&key, &members, &ticket, reason)
-                })
-                .await
-                .map_err(StoreError::Reservation)?;
-            self.ack_no_first_key(&id).await?;
+        for id in outstanding {
+            self.finish_return(mailbox, &id).await?;
         }
         Ok(())
     }

@@ -197,6 +197,16 @@ stateDiagram-v2
     ob2 --> ob4: After, initial floor 0
     ob4 --> ob5: Exact bound evidence and own offset guard
   }
+  state "Confirmed restart of a retained follower (#7583)" as restartHeld {
+    [*] --> Follower: Keyed or Receipted
+    Follower --> Returning: Absent or silent through verified EOF
+    Returning --> Queued: Restore after greeting, resume on boot
+    Follower --> Replied: Output or unreadable source
+    Follower --> Cancelled: Stop or clear
+    Queued --> [*]
+    Replied --> [*]
+    Cancelled --> [*]
+  }
   class ob3 breaks
   class s1 breaks
   class h3 breaks

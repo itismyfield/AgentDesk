@@ -36,7 +36,7 @@ impl SnapshotV2 {
     }
 
     /// The queued greeting, if one waits: at most one is ever queued.
-    fn queued_seed(&self) -> Option<usize> {
+    pub(in super::super) fn queued_seed(&self) -> Option<usize> {
         (0..self.items.len()).find(|index| self.seed_bind(*index).is_some())
     }
 }
@@ -50,13 +50,21 @@ fn waits_as_verified_human(item: &PendingQueueItem) -> bool {
 }
 
 impl Owner {
+    pub fn restarting(&self, nonce: &str) -> bool {
+        self.snapshot
+            .queued_seed()
+            .and_then(|i| self.snapshot.seed_bind(i))
+            .and_then(|b| b.context.as_ref()?.execution.as_ref())
+            .is_some_and(|c| c["metadata"]["restart_seed"]["target_nonce"] == nonce)
+    }
+
     /// Whether the unattempted front is a restart's greeting, which nothing may overtake.
     pub(in super::super) fn seed_front(&self) -> bool {
         self.snapshot.seed_bind(0).is_some()
     }
 
     /// The members the owner already sends or a turn already claimed; the greeting follows them.
-    fn protected_unit(&self) -> usize {
+    pub(in super::super) fn protected_unit(&self) -> usize {
         match &self.snapshot.head_injection {
             Some(head) => head.members().count(),
             None if self.front_claim.is_some() => 1 + self.claimed_followers.len(),

@@ -34,7 +34,7 @@ fn data(node: &Node) -> crate::services::discord::Data {
     crate::services::discord::Data {
         shared: node.shared.clone(),
         token: "restart-common-fixture".into(),
-        provider: ProviderKind::Claude,
+        provider: node.shared.provider.clone(),
     }
 }
 
@@ -85,7 +85,7 @@ async fn install_owner(node: &Node) {
     assert_ne!(runtime_store::allocate_process_generation(), 0);
     let persistence = crate::services::discord::queue_persistence_context(
         &node.shared,
-        &ProviderKind::Claude,
+        &node.shared.provider,
         channel(),
     );
     node.shared
@@ -114,7 +114,8 @@ impl Wakes {
                     .lock(channel())
                     .try_lock_owned()
                     .is_ok();
-                let gated = restart_gate::inflight("claude", &shared.token_hash, CHANNEL);
+                let gated =
+                    restart_gate::inflight(shared.provider.as_str(), &shared.token_hash, CHANNEL);
                 saved.lock().unwrap().push((free, gated));
             })),
         );
@@ -723,7 +724,8 @@ async fn prior_of(node: &Node, id: u64) -> Result<SeedStatus, String> {
 }
 
 fn operation(node: &Node, id: u64) -> Operation {
-    Operation::new("claude", &node.shared.token_hash, CHANNEL, &id.to_string()).unwrap()
+    let provider = node.shared.provider.as_str();
+    Operation::new(provider, &node.shared.token_hash, CHANNEL, &id.to_string()).unwrap()
 }
 
 /// The texts the owner holds queued, in order.
@@ -804,7 +806,7 @@ async fn crashed_after_commit_owning(node: &Node, id: u64, dispatch: Option<&str
 async fn gateway(node: &Node) -> impl Sized + use<> {
     use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
     let (proxy, gateway, server) = discord_mock::start(discord_mock::DiscordMockState::new()).await;
-    let context = discord_mock::serenity_context(proxy, gateway).await;
+    let context = crate::services::discord::test_fixtures::serenity_context(proxy, gateway).await;
     crate::services::discord::ready_gateway_for_test(&node.shared, context);
     server
 }
@@ -1051,7 +1053,7 @@ async fn owner_pass(node: &Node) {
     });
     let mut drive = owner_drive_for_test(
         (node.shared.mailbox(channel()), Some(node.pool.clone())),
-        (ProviderKind::Claude, CHANNEL),
+        (node.shared.provider.clone(), CHANNEL),
         idle,
         Some(node.shared.clone()),
     );
@@ -1535,7 +1537,7 @@ fn resume_closes_herdr_and_pins_the_exact_previous_or_named_source_pg() {
         mock.add_thread(CHANNEL, parent.get());
         mock.name_channel(parent.get(), parent_name);
         let (proxy, gateway, server) = discord_mock::start(mock.clone()).await;
-        let context = discord_mock::serenity_context(proxy, gateway).await;
+        let context = crate::services::discord::test_fixtures::serenity_context(proxy, gateway).await;
         crate::services::discord::ready_gateway_for_test(&node.shared, context);
         let logical = node.key.rsplit_once(':').unwrap().1;
         let held_opts = ResumePreviousOptions::default();
@@ -1957,6 +1959,202 @@ fn restart_closes_a_rowless_active_herdr_turn_pg() {
         );
         ended(&node, &rig, 1, true).await;
         assert!(test_turn::active(&node.shared, channel()).await.is_none());
+        node.finish().await;
+    });
+}
+
+#[test]
+fn restart_keeps_claude_inputs_until_a_failed_settlement_recovers_pg() {
+    failed_settlement_recovers(
+        "restart_channel_tests::restart_keeps_claude_inputs_until_a_failed_settlement_recovers_pg",
+        ProviderKind::Claude,
+    );
+}
+
+#[test]
+fn restart_keeps_codex_inputs_until_a_failed_settlement_recovers_pg() {
+    failed_settlement_recovers(
+        "restart_channel_tests::restart_keeps_codex_inputs_until_a_failed_settlement_recovers_pg",
+        ProviderKind::Codex,
+    );
+}
+
+use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
+use crate::services::turn_orchestrator::queued_head::v2::Fault;
+
+async fn steer_inputs(node: &Node, root: &std::path::Path) {
+    use crate::services::discord::dl_turn_finalizer_unix_test_host::native_input_tests::native_receipt_tests::answered_then_waiting_inputs;
+    node.shared
+        .turn_view_reconciler
+        .record_test_reactions(Arc::new(serenity::Http::new("")));
+    crate::services::discord::turn_finalizer::native_prepare::fixtures::activate(
+        &node.shared,
+        root,
+    );
+    let target = json!({"host":"herdr", "root":crate::config::runtime_root().unwrap(),
+        "owner":node.key.rsplit_once(':').unwrap().1, "execution_nonce":herdr::EXECUTION});
+    answered_then_waiting_inputs(&node.shared, root, CHANNEL, target).await;
+}
+
+fn fail_the_queue_after_the_close(node: &Node) {
+    let mailbox = node.shared.mailbox(channel());
+    probe_before_postlude(Box::new(move || {
+        Box::pin(async move { queue_fault(&mailbox, Fault::Before).await })
+    }));
+}
+
+async fn refusing_gateway(
+    node: &Node,
+) -> (discord_mock::DiscordMockState, tokio::task::JoinHandle<()>) {
+    let discord = discord_mock::DiscordMockState::new();
+    let (proxy, gateway, server) = discord_mock::start(discord.clone()).await;
+    let context = crate::services::discord::test_fixtures::serenity_context(proxy, gateway).await;
+    crate::services::discord::ready_gateway_for_test(&node.shared, context);
+    (discord, server)
+}
+
+fn told_once(discord: &discord_mock::DiscordMockState) {
+    let posts = discord.channel_posts.lock().unwrap();
+    let told = posts
+        .iter()
+        .filter(|(_, text)| text.contains("이 글의 답을 받지 못했어요"));
+    assert_eq!(
+        told.count(),
+        1,
+        "only the answered input is told to resend: {posts:?}"
+    );
+}
+
+async fn queue_fault(
+    mailbox: &crate::services::turn_orchestrator::ChannelMailboxHandle,
+    fault: Fault,
+) {
+    mailbox
+        .v2_request(move |slot| {
+            slot.as_mut().ok_or("owner missing")?.fault = fault;
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+fn complete_launches(launched: Arc<Mutex<Vec<String>>>) {
+    let guard = install_root_recovery_launch(
+        channel(),
+        Box::new(move |owner, text| {
+            launched.lock().unwrap().push(text.to_owned());
+            complete_launches(launched);
+            tokio::spawn(owner.complete_locally());
+            Ok(())
+        }),
+    );
+    std::mem::forget(guard);
+}
+
+fn failed_settlement_recovers(test: &str, provider: ProviderKind) {
+    use crate::services::discord::turn_finalizer::active_supply;
+    let Some((rig, runtime)) = rig_child(test) else {
+        return;
+    };
+    let guard = crate::config::TestRuntimeRootGuard::new();
+    let root = guard.path().canonicalize().unwrap();
+    runtime.block_on(async {
+        let node = Node::bind_for(&rig, Some(herdr::HostedState::Bound), None, &provider).await;
+        install_owner(&node).await;
+        steer_inputs(&node, &root).await;
+        fail_the_queue_after_the_close(&node);
+        let wakes = Wakes::observe(&node.shared);
+        let response = invoke_command(&node, 900_812_830, "/restart").await;
+        assert!(
+            response
+                .last()
+                .is_some_and(|text| text.contains("답변 중 받은 글을 정리하고 있습니다")),
+            "{response:?}"
+        );
+        wakes.after_reopen().await;
+        queue_fault(&node.shared.mailbox(channel()), Fault::None).await;
+        let (discord, server) = refusing_gateway(&node).await;
+        let launched = Arc::new(Mutex::new(Vec::new()));
+        complete_launches(launched.clone());
+        owner_pass(&node).await;
+        active_supply::retry_channels(&node.shared).await;
+        assert_eq!(
+            prior_of(&node, 900_812_830).await,
+            Ok(SeedStatus::Queued),
+            "an unfinished settlement keeps the greeting: {:?}",
+            retained(&node).await
+        );
+        assert_eq!(items(&node).await, [GREETING, "later"]);
+        assert!(launched.lock().unwrap().is_empty());
+
+        discord.allow_channel(CHANNEL);
+        wake_drive_for_test(&node.shared, channel());
+        until("the greeting and the waiting input start", async || {
+            launched.lock().unwrap().len() >= 2 && items(&node).await.is_empty()
+        })
+        .await;
+        active_supply::retry_channels(&node.shared).await;
+        assert_eq!(*launched.lock().unwrap(), [GREETING, "later"]);
+        told_once(&discord);
+        drop(wakes);
+        server.abort();
+        node.finish().await;
+    });
+}
+
+#[test]
+fn terminal_keeps_claude_inputs_until_a_failed_settlement_recovers_pg() {
+    use crate::services::discord::turn_finalizer::active_supply;
+    let Some((rig, cores, runtime, _guard)) = terminal_child(
+        "restart_channel_tests::terminal_keeps_claude_inputs_until_a_failed_settlement_recovers_pg",
+        None,
+    ) else {
+        return;
+    };
+    runtime.block_on(async {
+        let root = crate::config::runtime_root()
+            .unwrap()
+            .canonicalize()
+            .unwrap();
+        let (node, _hosts) = terminal_node(&rig, &cores, None).await;
+        steer_inputs(&node, &root).await;
+        fail_the_queue_after_the_close(&node);
+        let wakes = Wakes::observe(&node.shared);
+        let data = data(&node);
+        let asked = switch_terminal_for_tests(&data, channel(), "rex", "900812831");
+        let told = tokio::time::timeout(WAIT, asked).await.unwrap().unwrap();
+        assert!(
+            told.iter()
+                .any(|text| text.contains("답변 중 받은 글을 정리하고 있습니다")),
+            "{told:?}"
+        );
+        assert_eq!(switching(CHANNEL), Some(HostKind::Rex));
+        wakes.after_reopen().await;
+        queue_fault(&node.shared.mailbox(channel()), Fault::None).await;
+        let (discord, server) = refusing_gateway(&node).await;
+        let launched = Arc::new(Mutex::new(Vec::new()));
+        complete_launches(launched.clone());
+        active_supply::retry_channels(&node.shared).await;
+        assert_eq!(items(&node).await, ["later"]);
+        owner_pass(&node).await;
+        assert!(
+            launched.lock().unwrap().is_empty(),
+            "no input opens the next session before the old inputs are settled"
+        );
+
+        discord.allow_channel(CHANNEL);
+        active_supply::retry_channels(&node.shared).await;
+        wake_drive_for_test(&node.shared, channel());
+        until("the waiting input starts", async || {
+            !launched.lock().unwrap().is_empty() && items(&node).await.is_empty()
+        })
+        .await;
+        active_supply::retry_channels(&node.shared).await;
+        assert_eq!(*launched.lock().unwrap(), ["later"]);
+        told_once(&discord);
+        end_switch(CHANNEL, false);
+        drop(wakes);
+        server.abort();
         node.finish().await;
     });
 }
