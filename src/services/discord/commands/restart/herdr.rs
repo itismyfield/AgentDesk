@@ -728,16 +728,9 @@ async fn prepare_resume_target(
         (None, None, false)
     };
     let target = tokio::task::spawn_blocking(move || {
-        let inherited = parent
-            .as_ref()
-            .map(|(id, name)| (*id, name.as_deref()))
-            .filter(|(id, name)| {
-                crate::services::discord::agentdesk_config::thread_inheritance_enabled(*id, *name)
-            });
-        let launch_role = crate::services::discord::org_schema::launch_role;
         let role = match alternate {
-            Some(role) => Some(launch_role(role, None, None).ok_or_else(resume_refusal)?),
-            None => launch_role(channel, channel_name.as_deref(), inherited),
+            Some(role) => Some(inherited_launch_role(role, None, None).ok_or_else(resume_refusal)?),
+            None => inherited_launch_role(channel, channel_name.as_deref(), parent),
         };
         if (alternate.is_some() || live_route)
             && role
@@ -783,7 +776,21 @@ async fn prepare_resume_target(
 
 type ResumeParent = (ChannelId, Option<String>);
 
-async fn resume_channel_labels(
+pub(in crate::services::discord::commands) fn inherited_launch_role(
+    channel: ChannelId,
+    channel_name: Option<&str>,
+    parent: Option<ResumeParent>,
+) -> Option<crate::services::channel_roles::RoleProjection> {
+    let inherited = parent
+        .as_ref()
+        .map(|(id, name)| (*id, name.as_deref()))
+        .filter(|(id, name)| {
+            crate::services::discord::agentdesk_config::thread_inheritance_enabled(*id, *name)
+        });
+    crate::services::discord::org_schema::launch_role(channel, channel_name, inherited)
+}
+
+pub(in crate::services::discord::commands) async fn resume_channel_labels(
     shared: &SharedData,
     channel: ChannelId,
 ) -> Result<(Option<String>, Option<ResumeParent>, bool), HostedResumeError> {

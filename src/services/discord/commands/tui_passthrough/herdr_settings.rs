@@ -177,8 +177,18 @@ pub(super) async fn target_at(
         .get(&channel)
         .map_or(channel, |v| *v);
     let agent = crate::services::discord::settings::resolve_role_binding(role, Some(&name))
-        .map(|b| b.role_id)
-        .or(shared.settings.read().await.agent.clone());
+        .map(|b| b.role_id);
+    #[cfg(unix)]
+    let agent = match agent {
+        Some(agent) => Some(agent),
+        None => {
+            use super::super::restart::herdr::{inherited_launch_role, resume_channel_labels};
+            let labels = resume_channel_labels(shared, channel).await;
+            let (_, parent, _) = labels.unwrap_or_default();
+            inherited_launch_role(role, Some(&name), parent).map(|b| b.role_id)
+        }
+    };
+    let agent = agent.or(shared.settings.read().await.agent.clone());
     let metadata: (Option<String>, Option<String>, Option<String>) = sqlx::query_as(
         "SELECT cwd, agent_id, claude_session_id FROM sessions WHERE id = $1 AND hosted_execution = $2 AND provider = $3",
     )
