@@ -29,6 +29,7 @@ async fn native_turn_receipt_keeps_the_first_terminal_and_rejects_a_foreign_turn
             &[origin.into()],
             at,
             TerminalOutcome::Completed,
+            None,
         )
         .await
         .unwrap();
@@ -57,7 +58,7 @@ async fn native_turn_receipt_keeps_the_first_terminal_and_rejects_a_foreign_turn
             _ => unreachable!(),
         }
         assert_eq!(
-            commit_native_receipt(&pool, &forged, &[axis.into()], confirmed, outcome)
+            commit_native_receipt(&pool, &forged, &[axis.into()], confirmed, outcome, None)
                 .await
                 .is_err(),
             matches!(axis, "channel" | "provider"),

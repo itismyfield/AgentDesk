@@ -93,10 +93,12 @@ pub(super) async fn record_metadata(
     let provider = &shared.provider;
     let key = turn.session_key.as_deref();
     let name = turn.channel_name.as_deref();
-    let Some((_, start)) = shared.turn_start_times.remove(&channel) else {
-        return;
-    };
-    let duration = i64::try_from(start.elapsed().as_millis()).unwrap_or(i64::MAX);
+    let recorded_duration = shared
+        .turn_start_times
+        .remove(&channel)
+        .map(|(_, start)| i64::try_from(start.elapsed().as_millis()).unwrap_or(i64::MAX))
+        .or_else(|| metrics::recovered_turn_duration_ms(Some(&turn.started_at)));
+    let duration = recorded_duration.unwrap_or_default();
     let turn_id = crate::db::turns::discord_turn_id(turn.channel_id, turn.user_msg_id);
     let pool = shared.pg_pool.as_ref();
     if let Ok(mut last) = shared.last_turn_at.lock() {
@@ -147,7 +149,7 @@ pub(super) async fn record_metadata(
                 .or_else(|| turn.session_id.clone()),
             started_at: Some(turn.started_at.clone()),
             finished_at: Some(chrono::Utc::now().to_rfc3339()),
-            duration_ms: Some(duration),
+            duration_ms: recorded_duration,
             token_usage: usage,
         };
         tokio::spawn(async move {

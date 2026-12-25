@@ -294,7 +294,7 @@ class Lane:
 
     def select(self, current, previous):
         check = {"previous_session": previous, "previous_session_dir": str(self.root / ".sessions" / previous)} if previous else {}
-        view = observation([*self.command, "snapshot"], {"host": self.host, "provider": self.provider, **check})
+        view = observation([*self.command, "snapshot"], {"host": self.host, "provider": self.provider, "run": self.run, **check})
         if view.get("host", self.host) != self.host:
             raise Unobserved()
         resumable = view.get("resumable", True)

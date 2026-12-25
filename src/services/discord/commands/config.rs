@@ -501,20 +501,23 @@ pub(in crate::services::discord) fn build_model_picker_action_rows(
     ]
 }
 
-pub(in crate::services::discord) fn build_model_picker_components_from_snapshot(
-    snapshot: &EffectiveModelSnapshot,
+pub(in crate::services::discord) async fn build_model_picker_components_from_snapshot(
+    snapshot: EffectiveModelSnapshot,
     target_channel_id: serenity::ChannelId,
-    provider: &ProviderKind,
-    pending_model: Option<&str>,
-) -> Vec<serenity::CreateActionRow> {
-    build_model_picker_action_rows(
-        target_channel_id,
-        provider,
-        pending_model,
-        snapshot.override_model.as_deref(),
-        &snapshot.default_model,
-        snapshot.default_source,
-    )
+    provider: ProviderKind,
+    pending_model: Option<String>,
+) -> Result<Vec<serenity::CreateActionRow>, tokio::task::JoinError> {
+    tokio::task::spawn_blocking(move || {
+        build_model_picker_action_rows(
+            target_channel_id,
+            &provider,
+            pending_model.as_deref(),
+            snapshot.override_model.as_deref(),
+            &snapshot.default_model,
+            snapshot.default_source,
+        )
+    })
+    .await
 }
 
 /// `/allowall` action; `status` reports the setting without changing it.

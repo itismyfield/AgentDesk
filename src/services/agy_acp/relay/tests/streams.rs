@@ -196,6 +196,7 @@ impl Stream {
             prompt: "followup",
             system: None,
             model: None,
+            effort: None,
             resume: Some(self.agent.session()),
             cancel: None,
             budget: WAIT_CAP,

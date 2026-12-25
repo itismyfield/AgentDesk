@@ -949,7 +949,7 @@ pub(super) async fn handle_text_message(
                     candidate.stamp_target(&mut turn);
                     let input = agy_recorded::Input {
                         prompt: &context_prompt, system: &system_prompt_owned, model: model_for_turn.as_deref(),
-                        cwd: &current_path, allowed_tools: &allowed_tools, cancel: &cancel_token,
+                        effort: effort_for_turn.as_deref(), cwd: &current_path, allowed_tools: &allowed_tools, cancel: &cancel_token,
                         context: &provider_execution_context,
                     };
                     candidate.prepare(http, shared, &turn, input).await
