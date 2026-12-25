@@ -648,6 +648,7 @@ class CellResetTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
+        self.enterContext(patch.dict(os.environ, {"HOME": str(self.root)}))
         self.config = self.root / "cells.yaml"
         self.status_bin = self.root / "status"
         self.status_bin.write_text('#!/bin/sh\ncat <<\'EOF\'\n{"executions":[],"other_input_holds":[]}\nEOF\n')
@@ -1088,6 +1089,48 @@ exit "$rc"
         return subprocess.run(["/bin/bash", "-c", script, "fixture", str(ROOT), str(self.root),
                                str(self.server.server_port), "all" if run_all else "e1", str(smoke)],
                               capture_output=True, text=True, timeout=120)
+
+    def test_operator_pause_skips_only_e65_and_records_the_deadline(self):
+        pause = self.root / ".adk/e2e-continuous/provider-pause.json"
+        pause.parent.mkdir(parents=True)
+        entry = {"until": f"{time.gmtime().tm_year + 1}-12-27T14:10:00Z", "reason": "weekly quota reserved"}
+        self.persisted_queues["antigravity"] = {}
+        self.config.write_text(self.config.read_text().replace("session_hosts:", """  - id: adk-agy-e2e
+    channels: {antigravity: {id: '444'}}
+session_hosts:"""))
+        for content, paused in ((json.dumps({"antigravity": entry}), True), ("{", False),
+                                (json.dumps({"antigravity": {**entry, "until": "2000-01-01T00:00:00Z"}}), False)):
+            with self.subTest(content=content):
+                pause.write_text(content)
+                (self.root / "injected").write_text("")
+                self.calls.clear()
+                result = self.deploy_round_trip(run_all=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                status = "skipped" if paused else "pass"
+                self.assertIn(f"COVERAGE=E-50=pass E-51=pass E-65={status}", result.stdout)
+                self.assertEqual("E-65" in (self.root / "injected").read_text().splitlines(), not paused)
+                self.assertEqual(("GET", "/api/rate-limits?channel_id=444", None) in self.calls, not paused)
+                if paused:
+                    self.assertIn("E-65=skipped: provider quota exhausted "
+                                  "(antigravity paused: weekly quota reserved reset=12-27 23:10 KST)", result.stdout)
+
+    def test_quota_command_checks_the_named_provider_and_keeps_server_limits_for_invalid_entries(self):
+        pause = self.root / ".adk/e2e-continuous/provider-pause.json"
+        pause.parent.mkdir(parents=True)
+        self.codex_exhausted = True
+        for provider, channel, until, expected in (
+            ("claude", "222", "1970-01-01T00:01:00Z", "claude paused: reserved reset=01-01 09:01 KST"),
+            ("codex", "333", "1970-01-01T09:01:00+09:00", "codex paused: reserved reset=01-01 09:01 KST"),
+            ("codex", "333", "1970-01-01T00:01:00", "codex 7d reset=01-01 10:00 KST"),
+            ("codex", "333", None, "codex 7d reset=01-01 10:00 KST"),
+        ):
+            with self.subTest(provider=provider, until=until), patch("time.time", return_value=0):
+                pause.write_text(json.dumps({provider: {"until": until, "reason": "reserved"}}))
+                output = io.StringIO()
+                with redirect_stdout(output):
+                    rc = turn_smoke.main(["quota", "--base-url", self.base_url, "--cell", f"{provider}-herdr",
+                                          "--channel-id", channel])
+                self.assertEqual((rc, output.getvalue().strip()), (0, expected))
 
     def test_quota_skips_report_the_limit_without_changing_the_idle_streak(self):
         self.writers.remove(self.codex_writer)

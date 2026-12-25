@@ -311,19 +311,12 @@ fn ownerless_v2_queue_keeps_a_new_input_and_its_retained_record() {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let seeded = fixture(channel.get(), 0);
     std::fs::write(&path, serde_json::to_vec_pretty(&seeded).unwrap()).unwrap();
-    let input = |id| {
-        let item = serde_json::from_value(item(channel.get(), id)).unwrap();
-        pending_queue_item_to_intervention(
-            item,
-            std::time::SystemTime::now(),
-            std::time::Instant::now(),
-        )
-    };
     run(async {
         let handle = ChannelMailboxRegistry::default().handle(channel);
-        let queued = handle.enqueue(input(301), agy.clone()).await;
-        assert!(queued.enqueued, "{:?}", queued.persistence_error);
-        assert!(queued.persistence_error.is_none());
+        handle.v2_ensure_drained(&agy, channel).await.unwrap();
+        let input = serde_json::from_value(item(channel.get(), 301)).unwrap();
+        let queued = handle.v2_admit_ticket(input, "agy-301".into()).await;
+        assert_eq!(queued.unwrap(), v2::source_admission::Admitted::Queued);
         let after: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(after["version"], 2);
         assert_eq!(after["items"][0]["message_id"], 301);
@@ -336,20 +329,14 @@ fn ownerless_v2_queue_keeps_a_new_input_and_its_retained_record() {
         let held = super::super::v2_held_sources(&agy.provider, &agy.token_hash, channel);
         assert!(held.owed.contains(&100) && held.owed.contains(&301));
 
-        let boot = persistence::load_pending_queues_checked(&agy.provider, &agy.token_hash);
-        let restored = boot
-            .queues
-            .get(&channel)
-            .map(|queue| queue[0].message_id.get());
-        assert_eq!(restored, Some(301));
+        let (_, owners) = persistence::boot_queue_channels(&agy.provider, &agy.token_hash);
+        assert_eq!(owners, [channel]);
         let restarted = ChannelMailboxRegistry::default().handle(channel);
-        let hydrated = restarted.hydrate_pending_queue_from_disk(agy.clone()).await;
-        assert!(hydrated.persistence_error.is_none());
-        let taken = restarted.take_next_soft(agy.clone()).await.intervention;
-        assert_eq!(taken.map(|taken| taken.message_id.get()), Some(301));
-        let drained: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(drained["items"], json!([]));
-        assert_eq!(drained["retained_inputs"].as_array().unwrap().len(), 1);
+        restarted.v2_ensure_drained(&agy, channel).await.unwrap();
+        let taken = restarted.v2_request(|slot| Ok(slot.as_ref().unwrap().front()));
+        let taken = taken.await.unwrap().map(|(_, input)| input.message_id);
+        assert_eq!(taken, Some(301));
+        assert!(restarted.take_next_soft(agy).await.intervention.is_none());
     });
 }
 
@@ -379,43 +366,6 @@ fn ownerless_v2_queue_refuses_a_purge_and_keeps_its_file() {
 }
 
 #[test]
-fn ownerless_v2_queue_with_a_head_stays_unloaded_and_restorable() {
-    let _root = TestRuntimeRootGuard::new();
-    let channel = ChannelId::new(7_299_030);
-    let mut held = fixture(channel.get(), 0);
-    held["items"] = json!([item(channel.get(), 100)]);
-    held["head_injection"] = held["retained_inputs"][0]["input"].clone();
-    held["retained_inputs"] = json!([]);
-    let (agy, path, before) = seed_ownerless(channel, &held);
-    let namespace = format!("{}/{}", agy.provider.as_str(), agy.token_hash);
-    assert!(v2::sources::restore(std::str::from_utf8(&before).unwrap(), &namespace).is_ok());
-    run(async {
-        let handle = ChannelMailboxRegistry::default().handle(channel);
-        let hydrated = handle.hydrate_pending_queue_from_disk(agy.clone()).await;
-        assert!(hydrated.persistence_error.is_some());
-        assert!(
-            handle
-                .take_next_soft(agy.clone())
-                .await
-                .intervention
-                .is_none()
-        );
-        let boot = super::super::pending_queue_persistence::load_pending_queues_checked(
-            &agy.provider,
-            &agy.token_hash,
-        );
-        assert!(!boot.queues.contains_key(&channel));
-        assert_eq!(
-            handle.clear(agy).await.persistence.failed,
-            ["queue_read_only"]
-        );
-        let raw = std::fs::read(&path).unwrap();
-        assert_eq!(raw, before);
-        assert!(v2::sources::restore(std::str::from_utf8(&raw).unwrap(), &namespace).is_ok());
-    });
-}
-
-#[test]
 fn ownerless_v2_queue_clear_discards_retained_then_accepts_new_input() {
     let _root = TestRuntimeRootGuard::new();
     let channel = ChannelId::new(7_299_040);
@@ -438,28 +388,18 @@ fn ownerless_v2_queue_clear_discards_retained_then_accepts_new_input() {
                     .is_none_or(Vec::is_empty)
             );
         }
-        let input = pending_queue_item_to_intervention(
-            serde_json::from_value(item(channel.get(), 301)).unwrap(),
-            std::time::SystemTime::now(),
-            std::time::Instant::now(),
-        );
-        let queued = handle.enqueue(input, agy.clone()).await;
-        assert!(
-            queued.enqueued && queued.persistence_error.is_none(),
-            "{:?}",
-            queued.persistence_error
-        );
+        let input = serde_json::from_value(item(channel.get(), 301)).unwrap();
+        let queued = handle.v2_admit_ticket(input, "agy-301".into()).await;
+        assert_eq!(queued.unwrap(), v2::source_admission::Admitted::Queued);
         assert!(matches!(
             handle.agy_queue_evidence(agy.clone()).await,
             Ok(crate::services::tui_o::store::agy_delivery::QueueEvidence::DurableHandoff)
         ));
-        let boot = super::super::pending_queue_persistence::load_pending_queues_checked(
-            &agy.provider,
-            &agy.token_hash,
-        );
-        let restored = &boot.queues[&channel];
-        assert_eq!(restored.len(), 1);
-        assert_eq!(restored[0].message_id.get(), 301);
+        let restarted = ChannelMailboxRegistry::default().handle(channel);
+        restarted.v2_ensure_drained(&agy, channel).await.unwrap();
+        let front = restarted.v2_request(|slot| Ok(slot.as_ref().unwrap().front()));
+        let front = front.await.unwrap().map(|(_, input)| input.message_id);
+        assert_eq!(front, Some(301));
     });
 }
 

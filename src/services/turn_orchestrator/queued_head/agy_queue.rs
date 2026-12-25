@@ -49,9 +49,15 @@ fn judge_head(
             .last_persistence
             .as_ref()
             .is_some_and(|actor| actor.provider != *provider || actor.token_hash != *token)
-        || state.queued_head.v2.is_some()
     {
-        return Err("agy queue is outside the legacy actor namespace".into());
+        return Err("agy queue is outside its actor namespace".into());
+    }
+    if let Some(owner) = &state.queued_head.v2 {
+        return Ok(if owner.snapshot.items.is_empty() {
+            QueueEvidence::CheckedEmpty
+        } else {
+            QueueEvidence::DurableHandoff
+        });
     }
     let (queued, _) = load_channel_pending_queue_checked(provider, token, channel)?;
     let marker = load_channel_pending_dispatch_marker_checked(provider, token, channel)?;
