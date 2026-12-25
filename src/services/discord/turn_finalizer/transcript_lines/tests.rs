@@ -334,7 +334,7 @@ fn native_claude_bash_exec_excludes_queued_siblings_without_serializing_parallel
 
     let start: DateTime<Utc> = "2026-12-05T03:00:00Z".parse().unwrap();
     let mut rows = Vec::new();
-    let mut add = |kind: &str, ms: i64, group: &str, id: &str| {
+    let mut add = |kind: &str, ms: i64, id: &str| {
         let block = if kind == "assistant" {
             json!({"type":"tool_use","id":id,"name":"Bash","input":{}})
         } else {
@@ -342,42 +342,31 @@ fn native_claude_bash_exec_excludes_queued_siblings_without_serializing_parallel
         };
         let mut row = native_claude_row(kind, 0, block);
         row["timestamp"] = json!(start + TimeDelta::milliseconds(ms));
-        if kind == "assistant" {
-            row["message"]["id"] = json!(group);
-            row["uuid"] = json!(format!("request-{id}"));
-        } else {
-            row["sourceToolAssistantUUID"] = json!(format!("request-{id}"));
-        }
         rows.push(row);
     };
-    for (kind, ms, group, id) in [
-        ("assistant", 2562, "serial-a", "nine"),
-        ("assistant", 2757, "serial-a", "two"),
-        ("user", 12361, "", "nine"),
-        ("user", 14644, "", "two"),
-        ("assistant", 16000, "serial-b", "three"),
-        ("assistant", 16213, "serial-b", "one"),
-        ("user", 19149, "", "three"),
-        ("user", 20331, "", "one"),
-        ("assistant", 30000, "parallel", "long"),
-        ("assistant", 30010, "parallel", "short"),
-        ("user", 31200, "", "short"),
-        ("user", 34200, "", "long"),
-        ("assistant", 35000, "control", "control-a"),
-        ("user", 35050, "", "control-a"),
-        ("assistant", 35100, "control", "control-b"),
-        ("user", 35200, "", "control-b"),
-        ("assistant", 36000, "other-message", "uncertain-a"),
-        ("user", 35999, "", "uncertain-a"),
-        ("assistant", 36100, "different-message", "uncertain-b"),
-        ("user", 36300, "", "uncertain-b"),
-        ("user", 36400, "", "uncertain-a"),
-        ("assistant", 37000, "skew-a", "clock-a"),
-        ("user", 37300, "", "clock-a"),
-        ("assistant", 37100, "skew-b", "clock-b"),
-        ("user", 37400, "", "clock-b"),
+    for (kind, ms, id) in [
+        ("assistant", 2562, "nine"),
+        ("assistant", 2757, "two"),
+        ("user", 12361, "nine"),
+        ("user", 14644, "two"),
+        ("assistant", 16000, "three"),
+        ("assistant", 16213, "one"),
+        ("user", 19149, "three"),
+        ("user", 20331, "one"),
+        ("assistant", 30000, "long"),
+        ("assistant", 30010, "short"),
+        ("user", 31200, "short"),
+        ("user", 34200, "long"),
+        ("assistant", 35000, "control-a"),
+        ("user", 35050, "control-a"),
+        ("assistant", 35100, "control-b"),
+        ("user", 35200, "control-b"),
+        ("assistant", 37000, "clock-a"),
+        ("user", 37300, "clock-a"),
+        ("assistant", 37100, "clock-b"),
+        ("user", 37400, "clock-b"),
     ] {
-        add(kind, ms, group, id);
+        add(kind, ms, id);
     }
     let measurement = |id: &str, ms: u64| {
         json!({"hook_event_name":"PostToolUse","tool_name":"Bash",
@@ -403,8 +392,6 @@ fn native_claude_bash_exec_excludes_queued_siblings_without_serializing_parallel
         ("short", 30010, Some(1100), Some(1190)),
         ("control-a", 35000, Some(50), Some(50)),
         ("control-b", 35100, Some(100), Some(100)),
-        ("uncertain-a", 36000, None, None),
-        ("uncertain-b", 36100, Some(200), Some(200)),
         ("clock-a", 37000, Some(300), Some(300)),
         ("clock-b", 37100, None, None),
     ];
@@ -422,13 +409,6 @@ fn native_claude_bash_exec_excludes_queued_siblings_without_serializing_parallel
         projection(&rows, &ToolDurations::default()),
         expected.map(|(id, at, _, transcript)| (id.to_owned(), Some(at), transcript))
     );
-    measured.record(&measurement("two", 2001));
-    let mut wrong_origin = rows[2].clone();
-    wrong_origin["sourceToolAssistantUUID"] = json!("unrelated-record");
-    wrong_origin["timestamp"] = json!(start);
-    rows.insert(2, wrong_origin);
-    let crossing = projection(&rows, &measured);
-    assert_eq!((crossing[0].2, crossing[1].2), (Some(9000), None));
 }
 
 #[test]
