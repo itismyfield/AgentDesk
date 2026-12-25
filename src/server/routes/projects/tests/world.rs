@@ -555,6 +555,7 @@ impl World {
             let woken = || subscribe(&pool, Topic::ProjectEngine).into_stream();
             let engine = Engine {
                 pool: pool.clone(),
+                node: node.clone(),
                 bots: Some(bots),
                 post: Box::new(move |question| {
                     let pool = asking.clone();
