@@ -71,6 +71,7 @@ fn command_supports_json(command: &Commands) -> bool {
         | Commands::Decision(_)
         | Commands::Project(_)
         | Commands::ForceKill(_)
+        | Commands::GlobalStop(_)
         | Commands::Discord { .. }
         | Commands::Status
         | Commands::Agents
@@ -235,6 +236,14 @@ pub(crate) fn execute(
                 &format!("/api/sessions/{key}/force-kill"),
                 serde_json::json!({"reason": "CLI force-kill 명령 실행"}),
                 "request",
+            ))
+        }
+        Commands::GlobalStop(GlobalStopArgs { resume, reason }) => {
+            let action = if resume { "resume" } else { "stop" };
+            exit_for_cli(super::client::post_full(
+                "/api/automations/control",
+                serde_json::json!({"action": action, "scope": "all", "reason": reason}),
+                "global-stop",
             ))
         }
         Commands::Diag(DiagArgs { identifier }) => {

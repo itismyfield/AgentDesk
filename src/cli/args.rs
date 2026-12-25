@@ -69,6 +69,10 @@ pub(crate) enum Commands {
     Guide(GuideArgs),
     #[command(about = "Force-kill a session through the loopback Full server")]
     ForceKill(ForceKillArgs),
+    #[command(
+        about = "Interrupt running turns and hold queues, routines, watches and projects on every node"
+    )]
+    GlobalStop(GlobalStopArgs),
     /// intake_outbox operator tools (Phase 5 of intake-node-routing)
     IntakeOutbox {
         #[command(subcommand)]
@@ -1107,6 +1111,7 @@ mod tests {
             "docs",
             "guide",
             "force-kill",
+            "global-stop",
             "intake-outbox",
             "discord",
             "claude-hook-relay",
