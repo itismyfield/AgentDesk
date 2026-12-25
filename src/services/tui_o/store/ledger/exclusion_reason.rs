@@ -18,7 +18,7 @@ pub(super) static INPUT_NOTICE_LEGACY_IMPORTED: &str = "input_notice_legacy_impo
 pub(crate) const INPUT_NOTICE_MIGRATION_FLOOR: &str = "input_notice_migration_floor";
 pub(crate) static INPUT_NOTICE_SOURCE: &str = "input_notice_source";
 
-static SHARED_REASONS: [&str; 10] = [
+static SHARED_REASONS: &[&str] = &[
     TOOL_CALL_PANEL,
     TOOL_CALL_CARD,
     THINKING_OFF,
