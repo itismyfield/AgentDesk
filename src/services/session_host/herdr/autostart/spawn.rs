@@ -305,7 +305,7 @@ pub(crate) fn server_env(home: &Path) -> Vec<(String, String)> {
         ),
         ("TERM".to_owned(), "xterm-256color".to_owned()),
     ];
-    if let Some((user, shell)) = passwd() {
+    if let Some((user, shell)) = crate::utils::home_path::effective_login() {
         env.push(("USER".to_owned(), user.clone()));
         env.push(("LOGNAME".to_owned(), user));
         env.push(("SHELL".to_owned(), shell));
@@ -322,37 +322,6 @@ pub(crate) fn server_env(home: &Path) -> Vec<(String, String)> {
         }
     }
     env
-}
-
-/// The effective user's login name and shell from the password database.
-fn passwd() -> Option<(String, String)> {
-    let mut entry = std::mem::MaybeUninit::<libc::passwd>::zeroed();
-    let mut buffer = vec![0 as libc::c_char; 4096];
-    let mut found = std::ptr::null_mut();
-    // SAFETY: getpwuid_r writes into `entry` and `buffer`, both sized as passed, and sets `found`.
-    let status = unsafe {
-        libc::getpwuid_r(
-            libc::geteuid(),
-            entry.as_mut_ptr(),
-            buffer.as_mut_ptr(),
-            buffer.len(),
-            &mut found,
-        )
-    };
-    if status != 0 || found.is_null() {
-        return None;
-    }
-    // SAFETY: a found entry's strings point into `buffer`, which outlives these reads.
-    let read = |field: *const libc::c_char| unsafe {
-        (!field.is_null()).then(|| {
-            std::ffi::CStr::from_ptr(field)
-                .to_string_lossy()
-                .into_owned()
-        })
-    };
-    // SAFETY: getpwuid_r returned 0 with `found` set, so it filled `entry`.
-    let entry = unsafe { entry.assume_init() };
-    Some((read(entry.pw_name)?, read(entry.pw_shell)?))
 }
 
 /// Waits for the started server to answer: its own pid is a start, another accepting server

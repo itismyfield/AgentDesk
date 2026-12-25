@@ -50,6 +50,8 @@ async fn an_item_moves_from_making_to_verifying_on_its_own_pg() {
         (&lane[0]["mode"], &given["model"], &given["effort"]),
         (&json!("run"), &json!("claude-opus-5-6"), &json!("max"))
     );
+    let env = lane[0]["env"].as_array().unwrap();
+    assert!(env.contains(&json!("USER")) && env.contains(&json!("LOGNAME")));
     let inherited = lane[0]["env"].as_array().unwrap().iter();
     let mut ours = inherited.filter(|name| name.as_str().unwrap().starts_with("AGENTDESK"));
     assert_eq!(ours.next(), None);
