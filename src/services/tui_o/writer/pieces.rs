@@ -28,6 +28,7 @@ use crate::services::tui_o::store::ledger::SettledCoord;
 use crate::services::tui_turn_state::TuiTurnState;
 use crate::utils::format::is_no_reply_only;
 
+use crate::services::tui_o::store::ledger::exclusion_reason::THINKING_OFF;
 pub use crate::services::tui_o::store::ledger::exclusion_reason::{
     TOOL_CALL_CARD, TOOL_CALL_PANEL, TOOL_RESULT_INTERNAL,
 };
@@ -111,6 +112,7 @@ pub struct UnitDeriver {
     classifier_prompts: HashMap<Option<SourceId>, OpenPrompts>,
     user_uploads: UserUploads,
     started_bodies: HashSet<UnitKey>,
+    thinking: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     owed_coords: Option<HashMap<OwedCoordKey, Option<SettledCoord>>>,
 }
 
@@ -144,6 +146,7 @@ impl UnitDeriver {
             classifier_prompts: HashMap::new(),
             user_uploads: UserUploads::default(),
             started_bodies: HashSet::new(),
+            thinking: None,
             owed_coords: None,
         }
     }
@@ -151,6 +154,14 @@ impl UnitDeriver {
     /// Delivery actors opt in; identity and fork-boundary scratch derivation stays unchanged.
     pub fn with_tool_cards(mut self, inputs: ToolCardInputs) -> Self {
         self.cards = Some(ToolCardRun::new(inputs));
+        self
+    }
+
+    pub(super) fn with_thinking_switch(
+        mut self,
+        switch: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Self {
+        self.thinking = Some(switch);
         self
     }
 
@@ -936,6 +947,12 @@ impl UnitDeriver {
                 if !self.started_bodies.contains(&unit_key) =>
             {
                 Some("pre_v14_codex_async_message")
+            }
+            (_, _, UnitContent::Thinking(_))
+                if !self.started_bodies.contains(&unit_key)
+                    && self.thinking.as_ref().is_some_and(|enabled| !enabled()) =>
+            {
+                Some(THINKING_OFF)
             }
             _ => None,
         };
