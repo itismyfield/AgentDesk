@@ -676,7 +676,7 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 | `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:107` | `read_as` | 관찰 → `pane_liveness` | 아니오 · T |
 | `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:1173` | `native_read` | 관찰 → `pane_liveness` | 아니오 · T |
 | `src/services/discord/router/message_handler/tui_followup.rs` (T3 이전 276행) | `claude_session_launch_mtime_cutoff` | 관찰 → `pane_pid` | 아니오 · T |
-| `src/services/discord/router/turn_start.rs:439` | `log_session_strategy_diagnostic` | 관찰 → `has_session` | 아니오 · T |
+| `src/services/discord/router/turn_start.rs` | `log_session_strategy_diagnostic` | 관찰 → `has_session` | 아니오 · T |
 | [pre-T3 session runtime L231](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/session_runtime.rs#L231) | `auto_restore_session_force` | 관찰 → `pane_current_path` | 아니오 · T |
 | [pre-T3 liveness L313](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher/liveness.rs#L313) | `pane_streaming` | 관찰 → `capture_pane` | 아니오 · T |
 | [pre-T3 post stream exit L197](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/discord/tmux_watcher/post_stream_exit.rs#L197) | `run_post_stream_exit` | 관찰 → `capture_pane` | 아니오 · T |
