@@ -63,6 +63,20 @@ export async function getRoutineRunArchive(from: string, to: string, date: strin
 
 const ROUTINE_MUTATION = { method: "POST", maxRetries: 0, suppressErrorToast: true } as const;
 
+const executionMode = z.enum(["channel", "thread", "script"]);
+export type RoutineExecutionMode = z.infer<typeof executionMode>;
+const patchRoutineResponse = z.object({ routine: z.object({
+  id: z.string(), execution_mode: executionMode, effective_execution_mode: executionMode, execution_compatibility: z.string(),
+}) });
+
+export async function patchRoutine(routineId: string, patch: { execution_mode: RoutineExecutionMode }) {
+  const data = await request(`/api/routines/${encodeURIComponent(routineId)}`, {
+    ...ROUTINE_MUTATION, method: "PATCH", body: JSON.stringify(patch),
+  }, patchRoutineResponse);
+  if (data.routine.id !== routineId) throw new Error("Routine update returned a different routine");
+  return data.routine;
+}
+
 /** Stops automatic runs of an enabled routine (404 when it is not enabled). */
 export async function pauseRoutine(routineId: string): Promise<RoutineLifecycleResult> {
   return request(`/api/routines/${encodeURIComponent(routineId)}/pause`, ROUTINE_MUTATION, "RoutineLifecycleResult");

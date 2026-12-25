@@ -563,3 +563,131 @@ async fn routine_archive_kst_date_boundary_pg() {
         "{plan:#?}"
     );
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn check_and_wake_diagnostics_show_only_bounded_safe_output_pg() {
+    use crate::services::routines::execution_mode::{
+        ExecutionDefinition, RoutineExecutionMode, RunnerSpec,
+    };
+    use crate::services::routines::store::RoutineLifecycle;
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::set_agentdesk_root_for_test(root.path());
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let store = store(&pool);
+    let secret = format!("fixture-private-value-{}", uuid::Uuid::new_v4());
+    crate::utils::redact::register_known_secret(&secret);
+    let loader = RoutineScriptLoader::new().unwrap();
+    let regular = root.path().join("regular.js");
+    std::fs::write(&regular, r#"agentdesk.routines.register({name:"fixture", metadata:{check:{entrypoint:"probe"}}, tick(ctx){return {action:"complete"};}});"#).unwrap();
+    let probe = root.path().join("probe");
+    std::fs::write(&probe, format!("#!/bin/sh\nprintf 'visible stdout %s' '{secret}'\nprintf 'visible stderr %s' '{secret}' >&2\nexit 3\n")).unwrap();
+    std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut definition = new_routine("regular", None, None);
+    definition.script_ref = Some(loader.load_script(root.path(), &regular).unwrap());
+    let regular = store.attach_routine(definition).await.unwrap();
+
+    let (_, outcomes) = run_due_tick(&store, &loader, None, None, 1, false)
+        .await
+        .unwrap();
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].routine_id, regular.id);
+    assert_eq!(outcomes[0].status, "succeeded");
+    let rows = store.list_runs(&regular.id, 10).await.unwrap();
+    let section = rows[0].discord_log_sections["js_inputs"].as_str().unwrap();
+    assert!(section.contains("exitCode: 3"));
+    assert!(section.contains("stdout: visible stdout ***"));
+    assert!(section.contains("stderr: visible stderr ***"));
+    assert!(!section.contains(&secret));
+
+    for source in ["hook", "human_gate"] {
+        let claim = store.claim_run_now(&regular.id).await.unwrap().unwrap();
+        let fake = json!({"source":source,"body":"private payload","stdout":"private payload",
+            "stderr":"private payload","exitCode":99});
+        crate::services::routines::run_diagnostics::inputs(&store, &claim, 0, 0, None, Some(&fake))
+            .await;
+        let rows = store.list_runs(&regular.id, 10).await.unwrap();
+        let row = rows.iter().find(|row| row.id == claim.run_id).unwrap();
+        let section = row.discord_log_sections["js_inputs"].as_str().unwrap();
+        assert!(section.contains(&format!("trigger: {source}")));
+        assert!(!section.contains("private payload"));
+        assert!(!section.contains("exitCode:"));
+        store
+            .finish_run(&claim.run_id, None, None, None, None)
+            .await
+            .unwrap();
+    }
+
+    let claim = store.claim_run_now(&regular.id).await.unwrap().unwrap();
+    let oversized = json!({"source":"check","status":"exited","exitCode":3,
+        "stdout":"한".repeat(4096),"stderr":"한".repeat(1024)});
+    crate::services::routines::run_diagnostics::inputs(
+        &store,
+        &claim,
+        0,
+        0,
+        None,
+        Some(&oversized),
+    )
+    .await;
+    let rows = store.list_runs(&regular.id, 10).await.unwrap();
+    let row = rows.iter().find(|row| row.id == claim.run_id).unwrap();
+    let section = row.discord_log_sections["js_inputs"].as_str().unwrap();
+    assert!(section.contains("stdout: [truncated output omitted]"));
+    assert!(section.contains("stderr: [truncated output omitted]"));
+    store
+        .finish_run(&claim.run_id, None, None, None, None)
+        .await
+        .unwrap();
+
+    assert!(store.pause_routine(&regular.id).await.unwrap());
+    sqlx::query("INSERT INTO agents (id,name,provider,discord_channel_id) VALUES ('watch-agent','watch agent','claude','6551999')")
+        .execute(&pool).await.unwrap();
+    let wake = root.path().join("wake.js");
+    std::fs::write(&wake, r#"agentdesk.routines.register({metadata:{check:{wake_on_check:true,entrypoint:"probe",prompt:"Inspect."}}});"#).unwrap();
+    std::fs::write(&probe, format!("#!/bin/sh\nprintf 'hidden wake stdout'\nprintf 'visible wake stderr %s' '{secret}' >&2\nexit 1\n")).unwrap();
+    let script_ref = loader.load_script(root.path(), &wake).unwrap();
+    let mut definition = new_routine("wake", Some("watch-agent"), None);
+    definition.script_ref = Some(script_ref.clone());
+    let wake = store
+        .attach_routine_with_choice(
+            definition,
+            Some(&ExecutionDefinition {
+                mode: RoutineExecutionMode::Channel,
+                runner: RunnerSpec::quickjs(&script_ref),
+            }),
+            3,
+            &Default::default(),
+            None,
+            RoutineLifecycle {
+                wake_on_check: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let (_, outcomes) = run_due_tick(&store, &loader, None, None, 1, false)
+        .await
+        .unwrap();
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].routine_id, wake.id);
+    assert_eq!(outcomes[0].status, "skipped");
+    let rows = store.list_runs(&wake.id, 10).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    let result = rows[0].result_json.as_ref().unwrap();
+    assert_eq!(result["reason"], "check_not_met");
+    assert_eq!(result["exitCode"], 1);
+    assert_eq!(result["stderr"], "visible wake stderr ***");
+    assert!(result.get("stdout").is_none());
+    assert!(
+        !serde_json::to_string(&rows)
+            .unwrap()
+            .contains("hidden wake stdout")
+    );
+    assert!(!serde_json::to_string(&rows).unwrap().contains(&secret));
+    pool.close().await;
+    db.drop().await;
+}

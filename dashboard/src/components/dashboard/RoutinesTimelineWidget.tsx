@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { CalendarDays, FileText, MessageSquare, Play, RefreshCw } from "lucide-react";
 import { getDiscordChannelInfo, getRoutineRuns, getRoutines, pauseRoutine, resumeRoutine, type RoutineRecord, type RoutineRunRecord } from "../../api";
 import { request } from "../../api/httpClient";
-import { runNowResponse } from "../../api/routines";
+import { patchRoutine, runNowResponse, type RoutineExecutionMode } from "../../api/routines";
 import { useWorkspaceAgents } from "../../contexts/WorkspaceContext";
 import { Button } from "../../kit/free/button-clean";
 import { EmptyState } from "../../kit/free/empty-state-clean";
@@ -54,7 +54,7 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
   const [runningIds, setRunningIds] = useState<ReadonlySet<string>>(() => new Set());
   const listGeneration = useRef(0);
   const now = useNow(60_000);
-  const optimistic = useRef(new Map<string, string>());
+  const optimistic = useRef(new Map<string, Partial<RoutineRecord>>());
   const listRef = useRef<HTMLUListElement>(null);
   const routinesRef = useRef<RoutineRecord[]>([]);
   routinesRef.current = routines;
@@ -84,7 +84,7 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
         const next = await getRoutines(filter === "all" ? undefined : { status: filter });
         if (!mounted || requestId !== listGeneration.current) return;
         const p = optimistic.current;
-        setRoutines(p.size ? next.map((item) => (p.has(item.id) ? { ...item, status: p.get(item.id)! } : item)) : next);
+        setRoutines(p.size ? next.map((item) => ({ ...item, ...p.get(item.id) })) : next);
         setError(false);
         setRefreshFailed(false);
       } catch {
@@ -108,6 +108,8 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
   }, [routines]);
   const activeCount = routines.filter((r) => r.status === "enabled").length;
   const selectedRoutine = selectedRoutineId ? routines.find((r) => r.id === selectedRoutineId) ?? null : null;
+  const selectedAgent = selectedRoutine?.agent_id ? workspaceAgents?.find((agent) => agent.id === selectedRoutine.agent_id || agent.role_id === selectedRoutine.agent_id) : undefined;
+  const editable = (routine: RoutineRecord) => !archive && !isRoutineClosed(routine) && (routine.status === "enabled" || routine.status === "paused");
   const board = useMemo(() => buildRoutineBoard(routines, now, language, t, workspaceAgents), [language, now, routines, t, workspaceAgents]);
   const threadOf = (r: RoutineRecord | null) => {
     const result = r?.last_run?.result_json;
@@ -166,12 +168,15 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
     setSelection(null);
   };
 
+  const updateRoutine = (routineId: string, fields: Partial<RoutineRecord>) =>
+    setRoutines((list) => list.map((item) => (item.id === routineId ? { ...item, ...fields } : item)));
+
   const toggleRoutine = async (routineId: string) => {
     const routine = routines.find((item) => item.id === routineId);
-    if (!routine || isRoutineClosed(routine) || pendingIds.has(routineId) || (routine.status !== "enabled" && routine.status !== "paused")) return;
+    if (!routine || isRoutineClosed(routine) || optimistic.current.has(routineId) || (routine.status !== "enabled" && routine.status !== "paused")) return;
     const previous = routine.status, pausing = previous === "enabled", next = pausing ? "paused" : "enabled";
-    optimistic.current.set(routineId, next);
-    setRoutines((list) => list.map((item) => (item.id === routineId ? { ...item, status: next } : item)));
+    optimistic.current.set(routineId, { status: next });
+    updateRoutine(routineId, { status: next });
     setPendingIds((cur) => new Set(cur).add(routineId));
     try {
       await (pausing ? pauseRoutine(routineId) : resumeRoutine(routineId));
@@ -179,14 +184,37 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
       setReloadKey((v) => v + 1);
     } catch (err) {
       optimistic.current.delete(routineId);
-      setRoutines((list) => list.map((item) => (item.id === routineId ? { ...item, status: previous } : item)));
+      updateRoutine(routineId, { status: previous });
       const reason = err instanceof Error ? err.message : String(err);
       toast.show({ variant: "error", message: pausing ? m(`${routine.name} 일시정지하지 못했어요: ${reason}`, `Could not pause ${routine.name}: ${reason}`) : m(`${routine.name} 다시 켜지 못했어요: ${reason}`, `Could not resume ${routine.name}: ${reason}`) });
     } finally { setPendingIds((cur) => { const c = new Set(cur); c.delete(routineId); return c; }); }
   };
 
+  const changeMode = async (routineId: string, mode: RoutineExecutionMode) => {
+    const routine = routinesRef.current.find((item) => item.id === routineId);
+    if (!routine || !editable(routine) || optimistic.current.has(routineId) || mode === routine.effective_execution_mode ||
+        (mode === "script" && (routine.wake_on_check || routine.one_shot))) return;
+    const previous = { execution_mode: routine.execution_mode, effective_execution_mode: routine.effective_execution_mode, execution_compatibility: routine.execution_compatibility };
+    const next = { execution_mode: mode, effective_execution_mode: mode, execution_compatibility: "explicit" };
+    optimistic.current.set(routineId, next);
+    updateRoutine(routineId, next);
+    setPendingIds((cur) => new Set(cur).add(routineId));
+    try {
+      const saved = await patchRoutine(routineId, { execution_mode: mode });
+      optimistic.current.delete(routineId);
+      ++listGeneration.current;
+      updateRoutine(routineId, saved);
+      setReloadKey((v) => v + 1);
+    } catch (err) {
+      optimistic.current.delete(routineId);
+      updateRoutine(routineId, previous);
+      const reason = err instanceof Error ? err.message : String(err);
+      toast.show({ variant: "error", message: m(`${routine.name} 실행 방식을 바꾸지 못했어요: ${reason}`, `Could not change input target for ${routine.name}: ${reason}`) });
+    } finally { setPendingIds((cur) => { const c = new Set(cur); c.delete(routineId); return c; }); }
+  };
+
   const runNow = async (routine: RoutineRecord) => {
-    if (routine.wake_on_check || runningIds.has(routine.id) || routine.status !== "enabled" || Boolean(routine.in_flight_run_id)) return;
+    if (routine.wake_on_check || optimistic.current.has(routine.id) || runningIds.has(routine.id) || routine.status !== "enabled" || Boolean(routine.in_flight_run_id)) return;
     setRunningIds((cur) => new Set(cur).add(routine.id));
     try {
       const res = await request(`/api/routines/${encodeURIComponent(routine.id)}/run-now`, { method: "POST", body: "{}", timeoutMs: 60_000, maxRetries: 0, suppressErrorToast: true }, runNowResponse);
@@ -212,8 +240,10 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
           runs={selectedRuns.filter((run) => run.routine_id === selectedRoutine.id)} runsLoading={runsLoading} runsError={runsError}
           t={t} localeTag={localeTag} language={language} now={now}
           agentName={selectedRoutine.agent_id ? resolveRoutineAgent(selectedRoutine.agent_id, language, workspaceAgents).name : undefined}
+          agent={selectedAgent} modePending={pendingIds.has(selectedRoutine.id)}
+          onModeChange={editable(selectedRoutine) ? (mode) => void changeMode(selectedRoutine.id, mode) : undefined}
           action={archive ? null : (
-            <Button size="sm" variant="primary" icon={<Play size={14} aria-hidden />} loading={runningIds.has(selectedRoutine.id)} disabled={selectedRoutine.status !== "enabled" || Boolean(selectedRoutine.in_flight_run_id) || runningIds.has(selectedRoutine.id) || selectedRoutine.wake_on_check} className="min-h-11 min-[900px]:min-h-0" data-testid="routine-detail-run-now" onClick={() => void runNow(selectedRoutine)}>
+            <Button size="sm" variant="primary" icon={<Play size={14} aria-hidden />} loading={runningIds.has(selectedRoutine.id)} disabled={selectedRoutine.status !== "enabled" || pendingIds.has(selectedRoutine.id) || Boolean(selectedRoutine.in_flight_run_id) || runningIds.has(selectedRoutine.id) || selectedRoutine.wake_on_check} className="min-h-11 min-[900px]:min-h-0" data-testid="routine-detail-run-now" onClick={() => void runNow(selectedRoutine)}>
               {m("지금 실행", "Run now", "今すぐ実行", "立即运行")}
             </Button>
           )} />
@@ -305,7 +335,7 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
                         </span>
                     </button>
                     <div className="ml-auto flex shrink-0 items-center">
-                      <Button size="sm" variant="ghost" icon={<Play size={14} aria-hidden />} loading={runningIds.has(routine.id)} disabled={!enabled || runningNow || routine.wake_on_check} className="min-h-11! min-w-11! shrink-0" data-testid={`routine-run-now-${routine.id}`} title={m("지금 실행", "Run now", "今すぐ実行", "立即运行")} aria-label={m(`${routine.name} 지금 실행`, `Run ${routine.name} now`)} onClick={() => void runNow(routine)} />
+                      <Button size="sm" variant="ghost" icon={<Play size={14} aria-hidden />} loading={runningIds.has(routine.id)} disabled={!enabled || switchPending || runningNow || routine.wake_on_check} className="min-h-11! min-w-11! shrink-0" data-testid={`routine-run-now-${routine.id}`} title={m("지금 실행", "Run now", "今すぐ実行", "立即运行")} aria-label={m(`${routine.name} 지금 실행`, `Run ${routine.name} now`)} onClick={() => void runNow(routine)} />
                       {threadUrl ? <a href={threadUrl} target="_blank" rel="noreferrer" data-testid={`routine-thread-${routine.id}`} aria-label={m(`${routine.name} 디스코드 스레드 열기`, `Open ${routine.name} Discord thread`)} className="inline-flex size-11 shrink-0 items-center justify-center rounded-[var(--r-sm)] text-[var(--fg-muted)] hover:text-[var(--fg)] @max-[36rem]/routine-list:hidden"><MessageSquare size={16} aria-hidden /></a> : null}
                       {sourceUrl ? <a href={sourceUrl} target="_blank" rel="noopener noreferrer" data-testid={`routine-source-${routine.id}`} aria-label={m(`${routine.name} 디스코드 원본 메시지 열기`, `Open ${routine.name} original Discord message`, `${routine.name} の Discord 元メッセージを開く`, `打开 ${routine.name} 的 Discord 原始消息`)} title={m("디스코드 원본 메시지", "Original Discord message", "Discord 元メッセージ", "Discord 原始消息")} className="inline-flex size-11 shrink-0 items-center justify-center rounded-[var(--r-sm)] text-[var(--fg-muted)] hover:text-[var(--fg)] @max-[36rem]/routine-list:hidden"><FileText size={16} aria-hidden /></a> : null}
                       <span className="inline-flex size-11 shrink-0 items-center justify-center">
