@@ -826,7 +826,7 @@ async fn claude_exit_mid_turn(row: RowAtNotice) {
         false,
     );
     if matches!(row, RowAtNotice::Retired | RowAtNotice::Replaced) {
-        use crate::services::session_host::registry::{Scope, retire};
+        use crate::services::{herdr_launch::retire::Scope, session_host::registry::retire};
         let ended = hosted_row(&shared, &pool, channel).await;
         retire(&pool, &ended, Scope::Missing).await.unwrap();
     }
