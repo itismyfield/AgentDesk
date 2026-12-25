@@ -1290,9 +1290,8 @@ async fn deployment_receipt_starts_the_headless_verifier_without_a_coordinator_p
     world.close(server).await;
 }
 
-#[tokio::test]
-async fn ci_history_from_another_item_allows_only_one_retry_on_the_same_input_pg() {
-    let mut world = World::with(|source| {
+async fn ci_history() -> World {
+    let world = World::with(|source| {
         source["workspaces"]["lab"]["tools"]["ci_status"] = json!({
             "argv": ["worker.py"], "measures": ["required_failed", "required_missing"], "fail_classes": ["common"]
         });
@@ -1304,7 +1303,16 @@ async fn ci_history_from_another_item_allows_only_one_retry_on_the_same_input_pg
             {"id": "ci", "name": "CI", "judges": "land", "run": {"tool": "ci_status"}, "pass": [{"measure": "required_failed", "op": "==", "value": 0}, {"measure": "required_missing", "op": "==", "value": 0}], "on_fail": {"default": "make", "common": "ci"}}
         ]);
     }).await;
-    let failed = |tests: &[&str]| json!({"status": "ok", "measures": {"required_failed": 1, "required_missing": 0, "ci_failure_evidence": {"complete": true, "observations": []}}, "failures": [{"class": "default", "tests": tests, "reasons": ["failed tests"]}]});
+    world
+}
+
+fn ci_failed(tests: &[&str]) -> Value {
+    json!({"status": "ok", "measures": {"required_failed": 1, "required_missing": 0, "ci_failure_evidence": {"complete": true, "observations": []}}, "failures": [{"class": "default", "tests": tests, "reasons": ["failed tests"]}]})
+}
+
+#[tokio::test]
+async fn ci_history_from_another_item_allows_only_one_retry_on_the_same_input_pg() {
+    let mut world = ci_history().await;
     let passed = json!({"status": "ok", "measures": {"required_failed": 0, "required_missing": 0}});
     let server = world.serve(SOON);
     for (item, tests, count) in [
@@ -1313,7 +1321,7 @@ async fn ci_history_from_another_item_allows_only_one_retry_on_the_same_input_pg
         ("mixed", vec!["suite::old", "suite::new"], 1),
     ] {
         let name = format!("ci_status-{item}");
-        world.answers(&name, &failed(&tests));
+        world.answers(&name, &ci_failed(&tests));
         world.add("ci-history", item, item).await;
         let first = world.turn().await;
         world.write(&first).await;
@@ -1338,5 +1346,55 @@ async fn ci_history_from_another_item_allows_only_one_retry_on_the_same_input_pg
         assert_eq!(classes, expected);
         world.called(&name, count + 1).await;
     }
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn a_coordinator_ci_report_is_judged_by_the_stored_history_of_other_items_pg() {
+    let mut world = ci_history().await;
+    let server = world.serve(SOON);
+    world.answers("ci_status-other", &ci_failed(&["suite::old"]));
+    world.add("ci-history", "other", "other").await;
+    let first = world.turn().await;
+    world.write(&first).await;
+    let repair = world.turn().await;
+    let passed = json!({"status": "ok", "measures": {"required_failed": 0, "required_missing": 0}});
+    world.answers("ci_status-other", &passed);
+    world.write(&repair).await;
+    world.status("ci-history", "other", "done").await;
+    let owner = json!({"owner": "coord", "reason": "이관"});
+    let path = "/projects/ci-history/stages/ci/owner";
+    world.site.done("PUT", path, owner).await;
+
+    let mut forged = ci_failed(&["suite::never_seen"]);
+    forged["measures"]["ci_failure_evidence"] = json!({"complete": true, "repo": "Owner/Repo", "observations": [{
+        "test": "suite::never_seen", "repo": "Owner/Repo", "source": "item",
+        "item_uid": "00000000-0000-0000-0000-000000000099", "run_id": "forged", "failed_at": Utc::now()
+    }]});
+    let reports = [("forged", forged), ("known", ci_failed(&["suite::old"]))];
+    for (item, _) in &reports {
+        world.add("ci-history", item, item).await;
+        let turn = world.turn().await;
+        world.write(&turn).await;
+        let path = format!("/projects/ci-history/items/{item}");
+        let uid = world.site.get(&path).await["item"]["uid"].take();
+        let landed = |runs: &Value| {
+            let mut runs = runs.as_array().unwrap().iter();
+            runs.any(|run| {
+                run["item_uid"] == uid && run["stage_id"] == "land" && run["outcome"] == "passed"
+            })
+        };
+        world.until("/project-runs", "runs", landed).await;
+    }
+    let mut classes = Vec::new();
+    for (item, report) in reports {
+        let path = format!("/projects/ci-history/items/{item}/runs");
+        let claimed = world.site.done("POST", &path, json!({"stage": "ci"})).await;
+        let id = claimed["run"]["id"].as_str().unwrap();
+        let path = format!("/project-runs/{id}/result");
+        let sent = world.site.done("POST", &path, json!({"report": report}));
+        classes.push(sent.await["run"]["failures"][0]["class"].clone());
+    }
+    assert_eq!(classes, ["default", "common"]);
     world.close(server).await;
 }

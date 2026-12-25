@@ -420,7 +420,10 @@ fn video_redoes_only_the_failed_scene() {
 
 #[test]
 fn a_failed_frame_cannot_authorize_paid_video_even_at_its_retry_limit() {
-    let mut flow = Flow::new("youtube_video", 0);
+    let mut source = yaml(FLOWS[2].2);
+    let mut stages = source["stages"].as_array_mut().unwrap().iter_mut();
+    stages.find(|by| by["id"] == "frame").unwrap()["on_limit"] = json!(["retry", "stop"]);
+    let mut flow = Flow::of(source, FLOWS[2].1, 0);
     let mut stopped = false;
     let status = flow.drive(|flow, id| {
         let run = flow.run(id);
