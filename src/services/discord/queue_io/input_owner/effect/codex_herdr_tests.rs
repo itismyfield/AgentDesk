@@ -359,7 +359,17 @@ fn owner_ready_refusal_pins_the_physical_pane_and_sends_nothing() {
             Err("the physical lease is taken".into())
         }),
         Arc::new(|_| Ok(())),
-        || leaf(pane.frame()),
+        || {
+            let nonce = pane.nonce();
+            let owner = ("codex", pane.logical.as_str(), nonce.as_str(), "7");
+            crate::services::tui_input::human_frame::history::v2::in_attempt(
+                owner,
+                &pane.rollout,
+                0,
+                &pane.frame(),
+                || leaf(pane.frame()),
+            )
+        },
     );
     assert_eq!(
         completion,
@@ -371,6 +381,24 @@ fn owner_ready_refusal_pins_the_physical_pane_and_sends_nothing() {
     assert_eq!(
         *pinned.lock().unwrap(),
         [format!("herdr:{}", pane.physical())]
+    );
+    assert!(pane.rig.sends().is_empty(), "{:?}", pane.rig.sends());
+    assert!(pane.ledger_free());
+}
+
+#[test]
+fn a_busy_codex_input_outside_a_channel_attempt_sends_no_key() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let pane = Pane::start(7_272_553);
+    let _registry = pane.rig.registry_on_this_thread();
+    open();
+    let completion = pane.leaf(T)(pane.frame());
+    assert!(
+        matches!(
+            completion,
+            Ok(Completion::Held(_) | Completion::NotSent(_) | Completion::Refused(_))
+        ),
+        "{completion:?}"
     );
     assert!(pane.rig.sends().is_empty(), "{:?}", pane.rig.sends());
     assert!(pane.ledger_free());

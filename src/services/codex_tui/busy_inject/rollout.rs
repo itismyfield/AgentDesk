@@ -521,13 +521,6 @@ pub fn submitted(path: &Path, offset: u64, nonce: &str) -> Option<Option<String>
             && let Ok(record) = serde_json::from_slice::<Value>(&line)
             && let Some((input, turn)) = user_input(&record)
         {
-            if let Some(receipt) = super::observe_native_record(path, start, &record) {
-                if receipt.attempt.id == nonce {
-                    return Some(receipt.native_turn);
-                }
-                line.clear();
-                continue;
-            }
             // The UserMessage completion owns a native item id; its paired response item does not.
             if text(&record, "type") != Some("event_msg") {
                 line.clear();
@@ -546,24 +539,19 @@ pub fn submitted(path: &Path, offset: u64, nonce: &str) -> Option<Option<String>
                 line.clear();
                 continue;
             }
-            let Some(row) = record
+            if record
                 .pointer("/payload/item/id")
                 .and_then(Value::as_str)
-                .filter(|id| !id.trim().is_empty())
-            else {
+                .is_none_or(|id| id.trim().is_empty())
+            {
                 line.clear();
                 continue;
-            };
+            }
             let ledger = crate::services::tui_input::human_frame::history::registered;
             if ledger(nonce, path, &input)
                 && crate::services::tui_input::human_frame::history::receipt(
-                    nonce,
-                    path,
-                    start,
-                    "codex",
-                    Some(row),
-                    &input,
-                ) == Some(true)
+                    nonce, path, start, &input,
+                )
             {
                 return Some(turn);
             }

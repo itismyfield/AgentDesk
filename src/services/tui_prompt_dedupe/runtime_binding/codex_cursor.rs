@@ -68,12 +68,9 @@ pub fn prepare_codex_restore(tmux: &str, source: Source) -> io::Result<RestorePl
             return Ok(kept);
         }
     }
-    let input_start =
-        crate::services::tui_input::human_frame::history::append::replay_start(tmux, &source.path)
-            .map_or(source.complete_end, |start| start.min(source.complete_end));
     Ok(RestorePlan {
+        input_start: source.complete_end,
         source,
-        input_start,
     })
 }
 

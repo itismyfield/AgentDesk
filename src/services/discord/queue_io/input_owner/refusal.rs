@@ -22,7 +22,6 @@ pub enum Cause {
     NotSteerable,
     BufferUnavailable,
     LedgerUnavailable,
-    PriorPending,
     IdleUnobserved,
     CustodyRetry,
     WriterBoot,

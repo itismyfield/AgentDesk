@@ -9,7 +9,6 @@ use std::sync::{Arc, Mutex};
 mod channel_views;
 mod collision;
 mod journal;
-pub(super) mod keyless;
 mod migration;
 pub mod native;
 #[cfg(all(any(test, feature = "test-support"), unix))]
@@ -24,6 +23,8 @@ pub mod transcript_evidence;
 #[cfg(any(test, feature = "test-support"))]
 mod writer_test_support;
 use slots::Slots;
+#[cfg(any(test, feature = "test-support"))]
+pub use writer_test_support::{in_attempt, seed_old_entry, seed_old_receipt};
 
 pub use crate::domain::human_input::native_source::{Expected, Extra, Key, Source};
 
@@ -238,7 +239,6 @@ impl Registry {
     #[track_caller]
     fn locked<T>(
         &self,
-        keyless: bool,
         check: impl FnOnce(&Snapshot) -> Result<(), String>,
         apply: impl FnOnce(&mut Snapshot) -> Result<T, String>,
     ) -> Result<T, String> {
@@ -260,8 +260,7 @@ impl Registry {
         let state = cached.state_mut().ok_or("history cache unavailable")?;
         let pruned = present && self.prune_due(state);
         let result = apply(state).and_then(|result| {
-            self.commit_journal(&mut cached, &mut pending, keyless)?;
-            #[cfg(unix)]
+            self.commit_journal(&mut cached, &mut pending)?;
             if pruned {
                 cached.reap_orphans(&self.path);
             }
@@ -395,15 +394,10 @@ pub(super) fn scoped_registered(id: &str, path: &Path, frame: &str) -> Option<bo
     Some(context()?.registered(id, path, frame).is_some())
 }
 
-pub(super) fn scoped_receipt(
-    id: &str,
-    path: &Path,
-    offset: u64,
-    frame: &str,
-) -> Option<Option<bool>> {
+pub(super) fn scoped_receipt(id: &str, path: &Path, offset: u64, frame: &str) -> Option<bool> {
     let c = context()?;
     let source = c.registered(id, path, frame);
-    Some(source.filter(|s| offset >= s.offset).map(|_| true))
+    Some(source.is_some_and(|s| offset >= s.offset))
 }
 
 pub(super) fn scoped_observed(
@@ -428,32 +422,26 @@ pub(super) fn scoped_observed(
     })
 }
 
-pub(super) fn scoped() -> bool {
-    context().is_some()
-}
-
-/// Live, unabandoned passive and stand-in unbound entries as one V1 list, each beside the passive
-/// slot of a keyless entry (no registration), the only kind a non-scoped writer may change.
 fn owned(
     state: &Snapshot,
     include: impl Fn(&OwnedEntry<'_>) -> bool,
     mut on_materialize: impl FnMut(),
-) -> impl Iterator<Item = (Entry, Option<usize>)> {
+) -> impl Iterator<Item = Entry> {
     candidates(state)
-        .filter(move |(candidate, _)| include(candidate))
-        .map(move |(candidate, slot)| (materialize(candidate, &mut on_materialize), slot))
+        .filter(move |candidate| include(candidate))
+        .map(move |candidate| materialize(candidate, &mut on_materialize))
 }
 
-fn candidates(state: &Snapshot) -> impl Iterator<Item = (OwnedEntry<'_>, Option<usize>)> {
-    let live = (state.live.iter()).map(|b| (OwnedEntry::Bound(&b.entry), None));
-    let planned = state.planned.iter().map(|r| (OwnedEntry::Unbound(r), None));
-    let passive = state.passive.iter().enumerate().filter_map(|(at, p)| {
+fn candidates(state: &Snapshot) -> impl Iterator<Item = OwnedEntry<'_>> {
+    let live = state.live.iter().map(|b| OwnedEntry::Bound(&b.entry));
+    let planned = state.planned.iter().map(OwnedEntry::Unbound);
+    let passive = state.passive.iter().filter_map(|p| {
         if p.state == collision::ABANDONED {
             return None;
         }
         match (&p.entry, &p.registration) {
-            (Some(e), r) => Some((OwnedEntry::Bound(e), r.is_none().then_some(at))),
-            (None, Some(r)) => Some((OwnedEntry::Unbound(r), None)),
+            (Some(e), _) => Some(OwnedEntry::Bound(e)),
+            (None, Some(r)) => Some(OwnedEntry::Unbound(r)),
             (None, None) => None,
         }
     });
@@ -498,6 +486,8 @@ mod carried_tests;
 #[cfg(all(test, unix))]
 #[path = "v2_compaction_tests.rs"]
 mod compaction_tests;
+#[cfg(test)]
+mod platform_tests;
 #[cfg(all(test, unix))]
 #[path = "v2_tests.rs"]
 mod tests;
