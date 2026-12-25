@@ -1111,6 +1111,7 @@ mod tests {
             "docs",
             "guide",
             "force-kill",
+            "global-stop",
             "intake-outbox",
             "discord",
             "claude-hook-relay",
