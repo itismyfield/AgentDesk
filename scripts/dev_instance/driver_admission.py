@@ -6,7 +6,7 @@ import uuid
 from . import identity, keeper
 from .files import InstanceError, instance_root
 from .manifest import read_json, validate
-from .profile import profile_spec, snowflake
+from .profile import PROVIDERS, snowflake
 
 # Existing relay author defaults are release identities, never instance fallbacks.
 OPERATING_BOT_IDS = frozenset({'1479017284805722200', '1474932782395293736', '1479425196824989758',
@@ -45,7 +45,7 @@ def admit(base, instance_id, deadline, request=None):
         stage = "manifest and author IDs"
         manifest = validate(base, instance_id, {}, check_ports=False, live_sockets=sockets)
         bots = manifest['profile']['bots']
-        authors = [snowflake(bots[role]) for role in (*profile_spec(manifest['profile'])['providers'], 'driver')]
+        authors = [snowflake(bots[role]) for role in (*PROVIDERS, 'driver')]
         if len(set(authors)) != len(authors) or OPERATING_BOT_IDS.intersection(authors):
             raise IdentityRefused('instance author IDs are invalid')
         stage = "runtime receipt"

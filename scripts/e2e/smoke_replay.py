@@ -10,7 +10,7 @@ from pathlib import Path
 
 KST = dt.timezone(dt.timedelta(hours=9))
 STAMP = re.compile(r'post-deploy-smoke(?:-turns)?-(\d{8}T\d{6}Z-\d+)')
-RESULT = re.compile(r'relay (E-5[01]) cell=(\S+) result=(\S+)')
+RESULT = re.compile(r'relay (E-(?:50|51|65)) cell=(\S+) result=(\S+)')
 SKIP_REASON_DISCORD_ID = re.compile(
     r'(?P<prefix>'
     r'\bpending_queue:[^;\r\n)]*?[/\\](?=[0-9]+\.json(?=[:;,\s)]|$))'
@@ -84,7 +84,7 @@ def parse(text, host, source, sha, cutoff):
     stamp = dt.datetime.strptime(run[:16], '%Y%m%dT%H%M%SZ').replace(tzinfo=dt.timezone.utc)
     head = re.search(r'Deploy target pinned: ([a-f0-9]{40})', text)
     short_head = re.search(r'Build source:.*? head=([a-f0-9]+)', text)
-    summaries = re.findall(r'turn scenarios: E-50=(\S+) E-51=(\S+)', text)
+    summaries = re.findall(r'turn scenarios: E-50=(\S+) E-51=(\S+)(?: E-65=(\S+))?', text)
     found = {}
     for number, line in enumerate(text.splitlines(), 1):
         match = RESULT.search(line)
@@ -94,7 +94,9 @@ def parse(text, host, source, sha, cutoff):
                 raise ValueError(f'duplicate result in {source}: {scenario}')
             found[scenario] = (cell, result.upper(), line, number)
     rows = []
-    for index, scenario in enumerate(('E-50', 'E-51')):
+    for index, scenario in enumerate(('E-50', 'E-51', 'E-65')):
+        if scenario == 'E-65' and scenario not in found and not (summaries and summaries[-1][index]):
+            continue
         cell, result, line, number = found.get(scenario, (None, summaries[-1][index].upper() if summaries else 'UNKNOWN', '', next((i for i, x in enumerate(text.splitlines(), 1) if 'turn scenarios:' in x), None)))
         if not found and not summaries:
             continue
@@ -104,7 +106,7 @@ def parse(text, host, source, sha, cutoff):
                 if needle in line:
                     witness = name
                     break
-        skip = next((x.split('=skipped:', 1)[-1].strip() for x in text.splitlines() if '=skipped:' in x and (f'relay {scenario}=' in x or 'relay E-50/E-51=' in x)), None)
+        skip = next((x.split('=skipped:', 1)[-1].strip() for x in text.splitlines() if '=skipped:' in x and (f'relay {scenario}=' in x or re.search(r'relay E-50/E-51(?:/E-65)?=', x))), None)
         steps = re.findall(r'(\w+) ([0-9.]+)s', line.split('steps:', 1)[-1]) if 'steps:' in line else []
         markers = re.search(r'deliveries T1=(\S+) T2=(\S+) AFTER_CLEAR=(\S+)', line)
         path = re.search(r' path=(\S+)', line)
