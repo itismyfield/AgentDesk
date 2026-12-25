@@ -1086,8 +1086,7 @@ fn osc7501_supervisor_reads_quiet_work_and_completion_without_settling_input_pg(
             .build()
             .unwrap();
         runtime.block_on(async {
-            let make = crate::services::discord::make_shared_data_for_tests_with_storage;
-            let rig = Rig::new_on(make, id, true, false).await;
+            let rig = Rig::hosted_for(id, &provider).await;
             let path = rig.root.path().join("parent.jsonl");
             if provider == ProviderKind::Codex {
                 write(&path, &[json!({"type":"session_meta","payload":{"id":"parent","source":"cli","originator":"codex-tui","cwd":rig.root.path()}}), codex("task_started", "a")]);
@@ -1106,6 +1105,10 @@ fn osc7501_supervisor_reads_quiet_work_and_completion_without_settling_input_pg(
             if provider == ProviderKind::Codex {
                 companion_age_open_watch(id, STALE_OPEN_AFTER + Duration::from_secs(1));
             }
+            supervisor.tick_at(now).await;
+            let fallback = if provider == ProviderKind::Codex { "open_without_progress" } else { "open" };
+            assert_eq!(supervisor.state()["reason"], fallback);
+            now += LiveSupervisor::SUPERVISOR_TICK;
             for report in ["working", "blocked", "done", "error", "idle"] {
                 core.world().sessions[0].report(report);
                 supervisor.tick_at(now).await;
@@ -1113,6 +1116,10 @@ fn osc7501_supervisor_reads_quiet_work_and_completion_without_settling_input_pg(
                 seen.push(json!([state["activity"], state["reason"]]));
                 now += LiveSupervisor::SUPERVISOR_TICK;
             }
+            core.reachable(false);
+            supervisor.tick_at(now).await;
+            assert_eq!(supervisor.state()["reason"], fallback);
+            core.reachable(true);
             let evidence = reading_now(&rig.shared, &provider, rig.channel).await;
             assert!(evidence.closed_boundary().is_err());
             assert_ne!(evidence.observed.activity, Activity::Idle);
