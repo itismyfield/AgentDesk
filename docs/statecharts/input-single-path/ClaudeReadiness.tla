@@ -420,7 +420,7 @@ CompactApprove ==
     /\ r' = RecordCompactStep([r EXCEPT !.compactEpoch = r.epoch])
 CompactReplaceExecution ==
     /\ DiscordCompact /\ ~r.compactEvidence /\ r.compactEpoch = r.epoch
-    /\ r' = RecordCompactStep([r EXCEPT !.epoch = @ + 1])
+    /\ r' = RecordCompactStep([r EXCEPT !.epoch = @ + 1, !.compactFence = FALSE])
 CompactRefuse ==
     /\ DiscordCompact /\ r.compactPending /\ r.compactEpoch # r.epoch
     /\ r' = RecordCompactStep([r EXCEPT !.compactPending = FALSE,
@@ -450,10 +450,10 @@ AutoCompactSubmit ==
 CompactSubmit ==
     /\ r.compactPending /\ r.compactEpoch = r.epoch
     /\ IF DiscordCompact
-          THEN /\ r.compactKeys = 1
+          THEN /\ r.compactKeys = 1 /\ CompactReady
                /\ r' = RecordCompactStep([r EXCEPT !.compactPending = FALSE, !.compacts = 1,
                                  !.compactKeys = 2, !.compactKeyEpoch = r.epoch,
-                                 !.compactResult = "sent"])
+                                 !.compactFence = TRUE, !.compactResult = "sent"])
           ELSE AutoCompactSubmit
 \* A local command finishes without a native assistant/turn-duration record.
 CompactCompletionEvidence ==

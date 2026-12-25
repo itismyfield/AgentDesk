@@ -48,10 +48,12 @@ pub(super) async fn effort_save_notice(
         && !matches!(level, DEFAULT_EFFORT | "ultra")
     {
         return match save_dormant_effort(shared, token, channel_id, level).await {
-            Some(Ok(_)) => format!("effort를 `{level}`로 저장했습니다. 다음 글부터 적용됩니다."),
+            Some(Ok(_)) => {
+                format!("effort 설정을 저장했습니다: `{level}`. 다음 글부터 적용됩니다.")
+            }
             Some(Err(error)) => format!("effort 설정을 저장하지 못했습니다: {error}"),
             None => match command.effort(token, level).await {
-                Ok(()) => format!("effort를 `{level}`로 적용했습니다."),
+                Ok(()) => format!("effort 설정을 적용했습니다: `{level}`."),
                 Err(error) => format!("effort 적용 미확인: {error}"),
             },
         };
@@ -62,7 +64,7 @@ pub(super) async fn effort_save_notice(
         Hosted(_) => "다음 Claude TUI 기동부터 적용합니다.",
     };
     match super::config::update_channel_effort(shared, token, channel_id, provider, level).await {
-        Ok(true) => format!("effort를 `{level}`로 저장했습니다. {applies}"),
+        Ok(true) => format!("effort 설정을 저장했습니다: `{level}`. {applies}"),
         Ok(false) => format!("effort는 이미 `{level}`로 저장돼 있습니다. 바꾼 설정이 없습니다."),
         Err(error) => format!("effort 설정을 저장하지 못했습니다: {error}"),
     }
