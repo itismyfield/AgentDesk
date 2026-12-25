@@ -119,6 +119,14 @@ impl BootSessionHosts {
         self.local_node.as_deref()
     }
 
+    pub fn local_cores(&self) -> Vec<ChannelEndpoint> {
+        let Some(node) = self.local_node() else {
+            return Vec::new();
+        };
+        let cores = self.config.core_endpoints();
+        cores.filter(|core| core.execution_node == node).collect()
+    }
+
     pub fn channels(&self) -> &BTreeMap<u64, ChannelEndpoint> {
         &self.channels
     }
@@ -179,13 +187,7 @@ pub fn core_endpoint(channel: u64) -> Option<ChannelEndpoint> {
 }
 
 pub fn local_cores() -> Vec<ChannelEndpoint> {
-    with_boot(|boot| {
-        let Some((boot, node)) = boot.zip(boot.and_then(BootSessionHosts::local_node)) else {
-            return Vec::new();
-        };
-        let cores = boot.config.core_endpoints();
-        cores.filter(|core| core.execution_node == node).collect()
-    })
+    with_boot(|boot| boot.map_or_else(Vec::new, BootSessionHosts::local_cores))
 }
 
 pub(crate) fn configured_channel_ids() -> Vec<String> {
