@@ -6,7 +6,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use poise::serenity_prelude::ChannelId;
 use serde_json::Value;
 
-use super::super::config::provider_settings::{ProviderSettingsExt, herdr_claude_tui};
+use super::super::config::provider_settings::{
+    ProviderSettingsExt, herdr_claude_tui, inherited_launch_role, resume_channel_labels,
+};
 use super::SharedData;
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind,
@@ -178,11 +180,9 @@ pub(super) async fn target_at(
         .map_or(channel, |v| *v);
     let agent = crate::services::discord::settings::resolve_role_binding(role, Some(&name))
         .map(|b| b.role_id);
-    #[cfg(unix)]
     let agent = match agent {
         Some(agent) => Some(agent),
         None => {
-            use super::super::restart::herdr::{inherited_launch_role, resume_channel_labels};
             let labels = resume_channel_labels(shared, channel).await;
             let (_, parent, _) = labels.unwrap_or_default();
             inherited_launch_role(role, Some(&name), parent).map(|b| b.role_id)

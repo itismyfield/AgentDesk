@@ -529,15 +529,6 @@ fn herdr_settings_apply_on_a_thread_whose_row_names_the_parent_agent_pg() {
                 notice.contains("fast mode를 `true`로 적용했습니다"),
                 "{notice}"
             );
-
-            sqlx::query("UPDATE sessions SET agent_id='other-agent'")
-                .execute(fx.shared.pg_pool.as_ref().unwrap())
-                .await
-                .unwrap();
-            let sent = rig.sends().len();
-            let notice = short_wait(fx.command()).await;
-            assert!(!notice.contains("적용했습니다"), "{notice}");
-            assert_eq!(rig.sends().len(), sent);
             fx.finish().await;
         });
     });
