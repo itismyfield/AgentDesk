@@ -9,7 +9,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import run_tui_relay as driver
-from tui_relay import assertions, discord, known_gap as gap
+from tui_relay import assertions, known_gap as gap
 
 RUN = "offline-c5"
 
@@ -272,6 +272,10 @@ class ScenarioKnownFailingContract(unittest.TestCase):
     YAML = (Path(__file__).resolve().parents[3]
             / "tests/e2e/tui_relay/scenarios/retired/E-68-claude-tui-discord-during-terminal-turn.yaml")
 
+    @staticmethod
+    def e68_marker(template):
+        return driver.wait_timeout.expand_markers(template, RUN).replace("{run_id}", RUN)
+
     def run_e68(self, needle):
         scenario = yaml.safe_load(self.YAML.read_text())
         args = Namespace(cell="claude-herdr", channel_id="42", dry_run=False, allow_destructive=False,
@@ -281,7 +285,7 @@ class ScenarioKnownFailingContract(unittest.TestCase):
         client.send_control.return_value = {"id": "100"}
         client.send.return_value = {"id": "101"}
         author = {"id": assertions.provider_bot_id("claude"), "bot": True}
-        rows = [{"id": str(i), "author": author, "content": driver.wait_timeout.expand_markers(marker, RUN)}
+        rows = [{"id": str(i), "author": author, "content": self.e68_marker(marker)}
                 for i, marker in enumerate((step["wait_for_discord_text"] for step in waits), 102) if marker != needle]
         client.fetch_messages.return_value = rows
         client.wait_for_message.side_effect = lambda channel, predicate, **kw: (
@@ -292,7 +296,7 @@ class ScenarioKnownFailingContract(unittest.TestCase):
         with patch.object(driver.herdr, "observe", return_value={"herdr": {}}):
             result = driver.run_scenario(scenario, args=args, client=client, run_id=RUN)
         if needle:
-            self.assertIn(driver.wait_timeout.expand_markers(needle, RUN), result["reason"])
+            self.assertIn(self.e68_marker(needle), result["reason"])
         return result
 
     def test_a_missing_marker_fails_without_a_known_gap(self):

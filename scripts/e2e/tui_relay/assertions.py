@@ -335,6 +335,13 @@ class Window:
         if is_relay_response(message):
             self.messages.append(message)
 
+    def without_deleted(self) -> Window:
+        return dataclasses.replace(
+            self,
+            messages=[m for m in self.messages if str(m.get("id")) not in self.deleted_ids],
+            raw_messages=[m for m in self.raw_messages if str(m.get("id")) not in self.deleted_ids],
+        )
+
     def reconcile_snapshot(
         self, rows: Sequence[dict[str, Any]], *, after_id: str, complete: bool = False
     ) -> None:
