@@ -453,7 +453,7 @@ fn herdr_settings_reject_foreign_channel_cwd_or_agent_before_keys_pg() {
 
 #[test]
 fn herdr_settings_apply_on_a_thread_whose_row_names_the_parent_agent_pg() {
-    const PARENT: u64 = CHANNEL + 1;
+    const PARENT: u64 = 1_489_000_000_007_940_001;
     with_fast_rig(|rig, rt| {
         let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
         let mut config = crate::config::Config::default();
