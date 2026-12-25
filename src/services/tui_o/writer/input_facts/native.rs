@@ -7,11 +7,9 @@ use super::Ordered;
 use super::{ShadowProvider, SourceBinding};
 use crate::services::claude_tui::busy_inject::question_answer;
 #[cfg(unix)]
-use crate::services::tui_input::human_frame::history::v2::native::Disposition;
+use crate::services::tui_input::human_frame::history::v2::native::frame_hashes;
 #[cfg(unix)]
-pub(super) use crate::services::tui_input::human_frame::history::v2::native::{
-    Ticket, frame_hashes,
-};
+use crate::services::tui_input::human_frame::history::v2::native::{Disposition, Ticket};
 use serde_json::Value;
 #[cfg(unix)]
 mod codex;

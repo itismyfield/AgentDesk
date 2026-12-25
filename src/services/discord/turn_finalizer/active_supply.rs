@@ -2,7 +2,7 @@ use super::native_effects::{NativeEffectPorts, capture_evidence, drain_reactions
 use super::terminal_handler::native_supply::{
     check_origin, check_target,
     native_completion::persist_ticketless,
-    native_terminal::exact_tail,
+    native_terminal::{exact_tail, unanswered},
     source_binding::{bind_channel_pending, channel_attempt as attempt},
     source_evidence,
 };
@@ -173,7 +173,6 @@ pub async fn settle_restart(
     nonce: &str,
     reply: impl AsyncFn(u64) -> Result<(), String>,
 ) -> Result<(), String> {
-    use crate::services::tui_o::writer::input_facts::unanswered;
     let Some(owners) = shared.restart.native_channel_owners.get() else {
         return Ok(());
     };
@@ -202,7 +201,9 @@ pub async fn settle_restart(
         let ticket = store.native_ticket(&id).ok_or("missing restart input")?;
         if pending
             || matches!(
-                store.effect_io(move || unanswered(&ticket, &hash)).await,
+                store
+                    .effect_io(move || unanswered(ticket.source, &hash))
+                    .await,
                 Ok(Some(true))
             )
         {
