@@ -7,17 +7,6 @@ use crate::services::tui_o::writer::input_notices::NoticeOrigin;
 
 pub const WAIT_LIMIT_FOR_TEST: Duration = WAIT_LIMIT;
 
-/// The receipt boundary settlement derives from `events`, with the binding events it visited.
-pub fn notice_boundary_for_test(
-    events: &[super::super::binding::BindingEvent],
-    origin: &NoticeOrigin,
-) -> (Option<u64>, usize) {
-    use super::notice_settlement::{HISTORY_VISITS, boundary};
-    HISTORY_VISITS.with(|v| v.set(0));
-    let seq = boundary(events, origin);
-    (seq, HISTORY_VISITS.with(|v| v.get()))
-}
-
 #[cfg(unix)]
 impl<B: BindingEvents> Sources<B> {
     pub fn native_reply_for_test(&self, coord: super::super::reply_anchor::Coord) -> Option<u64> {
@@ -70,6 +59,17 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         self.writer.attach_reply_anchors(anchors.clone());
         let source = source.clone();
         Box::new(move |by| assert!(anchors.settle(&source, key(by), || Ok(Vec::new()))))
+    }
+
+    #[cfg(unix)]
+    pub fn answer_notices_for_test(
+        &mut self,
+        owner: impl Fn(&str) -> super::native_input::NoticeOwner + Send + Sync + 'static,
+    ) {
+        let lookup: super::super::input_notices::NativeNoticeLookup =
+            std::sync::Arc::new(move |_, _, input_uuid, _| Ok(owner(input_uuid)));
+        self.deriver.native_notices(Some(lookup.clone()));
+        self.writer.native_notices = Some(lookup);
     }
 
     pub fn deriver_mut_for_test(&mut self) -> &mut UnitDeriver {
