@@ -1766,12 +1766,13 @@ async fn dashboard_tracks_turn_presence_despite_stale_last_tool_pg() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn new_session_waits_for_the_running_turn_then_starts_the_handoff_pg() {
-    use crate::services::discord::OWNER_ADOPTS_FOR_TEST;
+    use crate::server::routes::agents_turn_target::rotation;
     use crate::services::discord::admin_host_guard::tests::api_child;
     use crate::services::discord::health::{
-        claim_kinded, queue_texts,
+        claim_kinded, end_turn, queue_texts,
         test_support::{HeadlessHost, admit_child_thread},
     };
+    use crate::services::discord::{OWNER_ADOPTS_FOR_TEST, input_mailbox_for_test};
     use crate::services::turn_orchestrator::ActiveTurnKind;
     use poise::serenity_prelude::ChannelId;
 
@@ -1833,6 +1834,76 @@ async fn new_session_waits_for_the_running_turn_then_starts_the_handoff_pg() {
     assert!(!crate::services::provider::cancel_requested(Some(&running)));
     assert_eq!(clears().await, 0);
     assert!(queue_texts(&host.shared, channel.get()).await.is_empty());
+
+    let node = "";
+    let mut unknown = std::collections::HashMap::new();
+    let mut advance = async || {
+        let step = rotation::advance_all(&host.registry, &host.pool, node, &mut unknown);
+        OWNER_ADOPTS_FOR_TEST
+            .scope(true, Box::pin(step))
+            .await
+            .unwrap()
+    };
+    let kept = async || -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT value::jsonb->>'prompt' FROM kv_meta
+             WHERE starts_with(key, 'session-rotation:') ORDER BY key",
+        )
+        .fetch_all(&host.pool)
+        .await
+        .unwrap()
+    };
+    let prompt = "handoff-9747 continue from the checkpoint";
+    assert!(advance().await);
+    assert_eq!((clears().await, kept().await), (0, vec![prompt.into()]));
+
+    let booted = &host.shared.restart.reconcile_done;
+    booted.store(false, std::sync::atomic::Ordering::Release);
+    end_turn(&host.shared, channel.get()).await;
+    assert!(advance().await, "a restarting node keeps the handoff");
+    assert_eq!((clears().await, kept().await), (0, vec![prompt.into()]));
+
+    booted.store(true, std::sync::atomic::Ordering::Release);
+    assert!(!advance().await);
+    assert_eq!(clears().await, 1);
+    assert!(kept().await.is_empty());
+    let owner = input_mailbox_for_test(&host.shared, channel.get())
+        .v2_request(|owner| owner.as_ref().unwrap().json())
+        .await
+        .unwrap();
+    let admitted = owner["admission_binds"].as_array().unwrap();
+    assert_eq!(admitted.len(), 1, "{owner}");
+    let text = admitted[0]["context"]["original"]["text"].as_str().unwrap();
+    assert!(text.contains(prompt), "{owner}");
+    let settled = ask().await;
+    assert_eq!(settled.1["turn_id"], first.1["turn_id"]);
+    assert_eq!((clears().await, kept().await.len()), (1, 0));
+
+    let _running = claim_kinded(&host.shared, thread.get(), ActiveTurnKind::UserOrAgent).await;
+    let refused = json!({
+        "channel_id":thread.to_string(), "new_session":true,
+        "prompt":"handoff-9747 kept on failure", "origin_id":"rotate-refused"
+    })
+    .to_string();
+    let answer = post(&app, &uri, &refused).await;
+    assert_eq!(answer.1["status"], "queued", "{}", answer.1);
+    end_turn(&host.shared, thread.get()).await;
+    sqlx::query("UPDATE agents SET discord_channel_id = NULL, discord_channel_cc = NULL")
+        .execute(&host.pool)
+        .await
+        .unwrap();
+    while advance().await {}
+    assert!(!advance().await);
+    assert_eq!(kept().await, ["handoff-9747 kept on failure"]);
+    let notices: Vec<(String, String)> = sqlx::query_as(
+        "SELECT target, content FROM message_outbox WHERE reason_code = 'session_rotation.kept'",
+    )
+    .fetch_all(&host.pool)
+    .await
+    .unwrap();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert_eq!(notices[0].0, format!("channel:{thread}"));
+    assert!(notices[0].1.contains("rotate-refused") && !notices[0].1.contains('\n'));
     drop(app);
     host.close().await;
 }

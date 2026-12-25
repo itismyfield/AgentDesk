@@ -9,6 +9,7 @@ use crate::services::agents::delegation::{
 };
 use crate::services::provider::ProviderKind;
 
+pub(in crate::server) mod rotation;
 mod thread;
 
 pub(super) use super::respond::fail as target_error;
@@ -210,27 +211,47 @@ impl AgentTurnTarget {
     }
 }
 
+async fn prepare_start(
+    pool: &sqlx::PgPool,
+    registry: &HealthRegistry,
+    (agent, provider, channel): (&str, Option<&str>, Option<&str>),
+    (source, metadata): (Option<String>, Option<serde_json::Value>),
+) -> Result<HttpStart, (StatusCode, String)> {
+    let refused =
+        |(status, body): (StatusCode, Json<serde_json::Value>)| (status, body.0.to_string());
+    let mut target = resolve_agent_turn_target(pool, Some(registry), agent, provider, channel)
+        .await
+        .map_err(refused)?;
+    let input = (source.as_deref(), metadata.as_ref());
+    if let Some(refusal) = check_http_start(&mut target, input, agent, channel).await {
+        return Err(refused(refusal));
+    }
+    target
+        .prepare_http_start(registry, source, metadata)
+        .await
+        .map_err(|error| {
+            use crate::services::discord::HeadlessTurnStartError::InvalidTarget;
+            let status = match error {
+                InvalidTarget(_) => StatusCode::UNPROCESSABLE_ENTITY,
+                _ => StatusCode::SERVICE_UNAVAILABLE,
+            };
+            (status, error.to_string())
+        })
+}
+
 #[async_trait::async_trait]
 impl RequesterWaker for HealthRegistry {
     async fn wake(&self, pool: &sqlx::PgPool, wake: RequesterWake) -> Result<(), String> {
-        let refused =
-            |(status, body): (StatusCode, Json<serde_json::Value>)| format!("{status}: {}", body.0);
-        let source = "delegation-wake";
-        let metadata = start_metadata(None, Some(wake.origin_id), None).map_err(refused)?;
+        let refused = |(status, error): (StatusCode, String)| format!("{status}: {error}");
+        let metadata = start_metadata(None, Some(wake.origin_id), None)
+            .map_err(|(status, body)| refused((status, body.0.to_string())))?;
         let metadata = Some(InterruptPolicy::NextTurn.place(metadata)?);
-        let (agent, channel) = (wake.requester_agent.as_str(), wake.channel.to_string());
-        let (registry, raw) = (Some(self), Some(channel.as_str()));
-        let mut target = resolve_agent_turn_target(pool, registry, agent, None, raw)
+        let channel = wake.channel.to_string();
+        let target = (wake.requester_agent.as_str(), None, Some(channel.as_str()));
+        let input = (Some("delegation-wake".to_owned()), metadata);
+        let start = prepare_start(pool, self, target, input)
             .await
             .map_err(refused)?;
-        let input = (Some(source), metadata.as_ref());
-        if let Some(refusal) = check_http_start(&mut target, input, agent, raw).await {
-            return Err(refused(refusal));
-        }
-        let start = target
-            .prepare_http_start(self, Some(source.into()), metadata)
-            .await
-            .map_err(|error| error.to_string())?;
         let started = start.start(wake.prompt).await;
         started.map(|_| ()).map_err(|error| error.to_string())
     }

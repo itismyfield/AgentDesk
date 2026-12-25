@@ -209,6 +209,35 @@ impl HttpStart {
         })
     }
 
+    pub(crate) fn turn_id(&self) -> String {
+        self.reservation.inner.turn_id(self.reservation.channel_id)
+    }
+
+    pub(crate) async fn hold(&self) -> Option<crate::domain::human_input::ExternalHold> {
+        use crate::domain::human_input::ExternalHold::Busy;
+        use std::sync::atomic::Ordering::Acquire;
+        let (shared, channel) = (&self.shared, self.reservation.channel_id);
+        let restart = &shared.restart;
+        if !restart.reconcile_done.load(Acquire)
+            || restart.restart_pending.load(Acquire)
+            || shared
+                .mailbox(channel)
+                .has_active_turn()
+                .await
+                .unwrap_or(true)
+        {
+            return Some(Busy);
+        }
+        super::turn_deliver::external_turn_hold(shared, &shared.provider, channel).await
+    }
+
+    pub(crate) async fn has_waiting_input(&self) -> bool {
+        let mailbox = self.shared.mailbox(self.reservation.channel_id);
+        mailbox.try_snapshot().await.map_or(true, |snapshot| {
+            snapshot.queue_depth() > 0 || snapshot.pending_user_dispatch.is_some()
+        })
+    }
+
     pub(crate) async fn previous(
         &self,
         pool: &sqlx::PgPool,
