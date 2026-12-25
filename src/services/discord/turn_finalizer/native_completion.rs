@@ -389,7 +389,7 @@ pub(in crate::services::discord::turn_finalizer) async fn persist_ticketless(
             .map(|opened| (closed_at - opened).num_milliseconds()),
         turn_started_at_millis: None,
     };
-    persist_ticketless_run_pg(pool, entry, &uuid, closed_at)
+    persist_ticketless_run_pg(pool, entry, &uuid, closed_at, payload.usage)
         .await
         .map_err(|error| error.to_string())
 }
