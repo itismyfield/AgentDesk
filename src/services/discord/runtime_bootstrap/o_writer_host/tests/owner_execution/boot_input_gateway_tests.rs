@@ -956,10 +956,11 @@ async fn writer_boot_startup_custody_refuses_damaged_store_pg() {
                     }
                     let path = pending_queue_file_path(&ProviderKind::Claude, &f.shared.token_hash, channel)
                         .unwrap().with_extension("custody-notices").join(format!("{input}.json"));
-                    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
                     let posted = f.message + 100;
                     f.gateway_posts.seed_message(posted, "custody notice from prior process");
+                    let lock = runtime_store::record_lock::lock_record_path(&path).unwrap();
                     std::fs::write(path, json!({"first_held_ms":0,"delivery":{"Posted":posted}}).to_string()).unwrap();
+                    drop(lock);
                     Some(posted)
                 } else {
                     crate::services::turn_orchestrator::ChannelMailboxRegistry::fail_next_marker_settle(channel);

@@ -1748,6 +1748,69 @@ async fn codex_rollout_completes_and_marks_the_original_input_pg() {
     );
 }
 
+#[tokio::test]
+async fn a_codex_exit_whose_row_the_next_input_replaced_posts_one_notice_pg() {
+    use super::terminal::{hosted_row, install_next_execution, serve_writer};
+    use crate::db::dispatched_sessions::hosted_execution::{
+        HostedCasOutcome, HostedRecord, retire_pg,
+    };
+    use crate::services::discord::turn_finalizer::active_supply::retry_channels;
+
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().canonicalize().unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let channel = 940_000_000_007_681;
+    let (shared, f, id, owner) = codex_primary(&pool, &root, channel).await;
+    let (_, prompt_end) = codex_rollout(&f);
+    File::options()
+        .write(true)
+        .open(&f.ticket.source.as_ref().unwrap().transcript)
+        .unwrap()
+        .set_len(prompt_end)
+        .unwrap();
+    let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
+    native_poll(&mut capture, &shared).await;
+    let finish_writer = serve_writer(
+        channel,
+        &shared,
+        ShadowProvider::Codex,
+        capture.writer,
+        capture.bindings,
+    );
+    let notices = async || -> Vec<String> {
+        sqlx::query_scalar("SELECT content FROM message_outbox WHERE target=$1 ORDER BY id")
+            .bind(format!("channel:{channel}"))
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+    };
+    crate::services::tui_o::writer::host::drained(channel, WAIT_CAP)
+        .await
+        .unwrap();
+    retry_channels(&shared).await;
+    assert!(notices().await.is_empty(), "a live provider ends no turn");
+
+    let row = hosted_row(&shared, &pool, channel).await;
+    let HostedRecord::Known(ended) = &row.record else {
+        panic!("{row:?}")
+    };
+    assert_eq!(
+        retire_pg(&pool, &row, &ended.owner, &ended.execution_nonce).await,
+        Ok(HostedCasOutcome::Written)
+    );
+    install_next_execution(&shared, &pool, channel).await;
+    retry_channels(&shared).await;
+    retry_channels(&shared).await;
+    finish_writer().await;
+    let notices = notices().await;
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains("공급자 프로세스가 종료되어"));
+    retired(&owner, &id, ResultKind::Cancelled).await;
+    pool.close().await;
+    db.drop().await;
+}
+
 fn hourglass_and_stop(shared: &SharedData, channel: u64, message: u64) -> [Option<bool>; 2] {
     let ops = shared.turn_view_reconciler.ops();
     ['⏳', '🛑'].map(|emoji| {
