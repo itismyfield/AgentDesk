@@ -656,7 +656,7 @@ mod tests {
             .iter()
             .find(|check| check.id == "provider_antigravity")
             .expect("doctor reports the agy CLI");
-        assert_eq!(agy.status, CheckStatus::Ok, "{}", agy.detail);
+        assert_eq!(agy.status, CheckStatus::Pass, "{}", agy.detail);
         assert!(agy.detail.contains("1.6.4"), "{}", agy.detail);
     }
 }
