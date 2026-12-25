@@ -270,15 +270,23 @@ impl Case {
     }
 
     fn starts(&self, board: &Board, desk: &Desk, plan: &mut Plan) -> Vec<Run> {
+        let mut asked = self.runs.iter().rev();
+        let held = asked
+            .find(|run| run.evidence["waiting_condition"] == true)
+            .filter(|run| run.open() || self.asks_again(board, run));
         let question = self.budget(board);
         let mut runs = Vec::new();
         for stage in &self.definition.stages {
             let owner = desk.owners.get(&stage.id).copied().unwrap_or_default();
             for (key, slot) in board.slots(&stage.id).into_iter().flatten() {
                 let place = (&*stage.id, &**key);
+                if held.is_some_and(|run| !run.at(place.0, place.1)) {
+                    continue;
+                }
                 let Some(step) = self.next(board, stage, key, slot, plan) else {
                     continue;
                 };
+                let owner = if held.is_some() { Owner::Server } else { owner };
                 if owner != desk.owner || desk.only.is_some_and(|only| only != place) {
                     plan.shadow.push((stage.id.clone(), key.clone()));
                     continue;
@@ -289,7 +297,12 @@ impl Case {
                     false => self.begin(stage, key, slot, step, desk),
                 };
                 match run {
-                    Ok(run) => runs.push(run),
+                    Ok(mut run) => {
+                        if held.is_some() {
+                            run.evidence["waiting_condition"] = json!(true);
+                        }
+                        runs.push(run);
+                    }
                     Err(reason) => plan.wait(place, reason, None),
                 }
             }
@@ -298,7 +311,7 @@ impl Case {
         let asked = self.runs.iter().filter(|run| run.at(BUDGET_STAGE, ""));
         let asked: Vec<_> = asked.collect();
         let unfunded = plan.waiting.iter().any(|by| by.reason == "budget");
-        if unfunded && !asked.iter().any(|run| run.open()) {
+        if held.is_none() && unfunded && !asked.iter().any(|run| run.open()) {
             let step = self.pace(place, &asked, Kind::Ask, question, plan);
             let ask = |step| self.reserve(place, step, "", Input::default(), Executor::Decision);
             runs.extend(step.map(ask));
@@ -371,15 +384,10 @@ impl Case {
             let ask = self.appeal(board, stage, key, targets);
             return self.pace(place, &history, Kind::Limit, Some(ask), plan);
         }
-        let judged = stage.judges().and_then(|id| board.slot(id, key));
-        let judged = judged.filter(|_| slot.failing.is_some());
-        let appealed = judged.is_some_and(|judged| judged.appeal.is_some());
-        if slot.made.is_some() || slot.input.is_none() || appealed {
+        if !self.vacant(board, stage, key, slot) {
             return None;
         }
-        let asks = |run: &Run| run.kind == Kind::Ask || run.ended(Outcome::NeedsDecision);
-        let asked = history.iter().rev().find(|run| asks(run));
-        if let Some(asked) = asked.filter(|run| !run.ended(Outcome::Granted)) {
+        if let Some(asked) = self.unanswered(stage, key, slot) {
             let step = self.pace(place, &history, Kind::Ask, asked.input.ask.clone(), plan);
             let digest = Some(asked.input_digest.clone());
             return step.map(|step| Step { digest, ..step });
@@ -408,6 +416,34 @@ impl Case {
         let asked = history.iter().any(|run| run.ended(Outcome::NotSkipped));
         let kind = [Kind::Work, Kind::Skip][usize::from(free && !asked)];
         self.pace(place, &history, kind, ask, plan)
+    }
+
+    fn vacant(&self, board: &Board, stage: &Stage, key: &str, slot: &Slot) -> bool {
+        let judged = stage.judges().and_then(|id| board.slot(id, key));
+        let judged = judged.filter(|_| slot.failing.is_some());
+        let appealed = [Some(slot), judged]
+            .into_iter()
+            .flatten()
+            .any(|by| by.appeal.is_some());
+        let open = |run: &Run| run.at(&stage.id, key) && run.open();
+        let empty = slot.made.is_none() && slot.input.is_some();
+        empty && !appealed && !self.runs.iter().any(open)
+    }
+
+    fn unanswered(&self, stage: &Stage, key: &str, slot: &Slot) -> Option<&Run> {
+        let asks = |run: &Run| run.kind == Kind::Ask || run.ended(Outcome::NeedsDecision);
+        let mut runs = self.runs.iter().rev().filter(|run| run.at(&stage.id, key));
+        let asked = runs.find(|run| run.fits(&slot.digest) && asks(run));
+        asked.filter(|run| !run.ended(Outcome::Granted))
+    }
+
+    fn asks_again(&self, board: &Board, run: &Run) -> bool {
+        let (stage, key) = (self.definition.stage(&run.stage_id), &*run.instance_key);
+        let place = stage.zip(board.slot(&run.stage_id, key));
+        place.is_some_and(|(stage, slot)| {
+            let asked = self.unanswered(stage, key, slot);
+            self.vacant(board, stage, key, slot) && asked.is_some_and(|by| by.id == run.id)
+        })
     }
 
     fn pace(
