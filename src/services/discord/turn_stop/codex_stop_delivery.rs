@@ -148,7 +148,7 @@ pub(super) async fn stop_restarted(
         Ok(Ok(None)) => return RestartedStop::Idle,
         _ => return RestartedStop::Refused,
     };
-    let lookup = crate::db::dispatched_sessions::hosted_execution::derive::derive_hosted_lookup;
+    let lookup = crate::services::discord::host_key_derivation::derive_hosted_lookup;
     let HostedLookup::Found(found) = lookup(
         pool,
         std::slice::from_ref(&shared.token_hash),

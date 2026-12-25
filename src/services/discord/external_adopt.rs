@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use super::SharedData;
+use super::adk_session::build_namespaced_session_key;
 use super::recovery_engine::herdr_reader::first_input_waits;
 use super::session_runtime::{is_actual_thread_kind, timed_channel_read};
 use super::shared_state::health_ports::RuntimeHealth;
@@ -18,7 +19,6 @@ use crate::db::dispatched_sessions::hosted_execution::external::{self, AdoptRefu
 use crate::db::dispatched_sessions::hosted_execution::{
     ExternalAdoption, HERDR_HOST, HOSTED_EXECUTION_SCHEMA, HostedExecution, HostedLocation,
     HostedObservation, HostedOwnership, HostedRecord, HostedState, SourceRef,
-    derive::build_namespaced_session_key,
 };
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::cluster::intake_router_hook::owner_record::plan::retire_external;

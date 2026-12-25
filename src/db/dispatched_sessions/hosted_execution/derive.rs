@@ -5,14 +5,14 @@ use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityConflictKind, SessionIdentityKind,
     resolve_session_row_pg,
 };
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 
 pub fn build_namespaced_session_key(
     token_hash: &str,
     provider: &ProviderKind,
+    hostname: &str,
     tmux_name: &str,
 ) -> String {
-    let hostname = crate::services::platform::session_host_label();
     format!(
         "{}/{}/{}:{}",
         provider.as_str(),
@@ -27,6 +27,7 @@ pub async fn derive_hosted_lookup(
     hashes: &[String],
     provider: &ProviderKind,
     channel_id: u64,
+    hostname: &str,
     tmux_name: &str,
 ) -> HostedLookup {
     if hashes.is_empty() {
@@ -38,7 +39,7 @@ pub async fn derive_hosted_lookup(
     let channel = channel_id.to_string();
     let mut lookups = Vec::with_capacity(hashes.len() * 2);
     for hash in hashes {
-        let key = build_namespaced_session_key(hash, provider, tmux_name);
+        let key = build_namespaced_session_key(hash, provider, hostname, tmux_name);
         let identity = CanonicalSessionIdentity {
             kind: SessionIdentityKind::DiscordChannel,
             discord_token_hash: hash,
