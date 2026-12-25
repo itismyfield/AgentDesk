@@ -260,6 +260,8 @@ pub mod projection {
     use std::time::Instant;
 
     use super::serenity::ChannelId;
+    #[cfg(unix)]
+    use crate::services::discord::turn_finalizer::execution_context::ExecutionContext;
     use crate::services::discord::{self, SharedData};
     use crate::services::provider::ProviderKind;
     use crate::services::tui_o::writer::agy_delivery::{
@@ -288,6 +290,41 @@ pub mod projection {
                 )
                 .await;
             }
+        }
+    }
+
+    #[cfg(unix)]
+    async fn completed_turn(
+        pool: &sqlx::PgPool,
+        token_hash: &str,
+        lease: TurnLease,
+        execution: uuid::Uuid,
+        source: &TranscriptSource,
+    ) -> ExecutionContext {
+        let channel = lease.key.destination.get();
+        let provider = ProviderKind::Antigravity;
+        let workspace = sqlx::query_scalar::<_, Option<String>>(
+            "SELECT cwd FROM sessions
+              WHERE provider='antigravity' AND identity_kind='discord_channel'
+                AND channel_id=$1 AND discord_token_hash=$2
+                AND hosted_execution->>'execution_nonce'=$3",
+        )
+        .bind(channel.to_string())
+        .bind(token_hash)
+        .bind(execution.simple().to_string())
+        .fetch_optional(pool)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(channel, %error, "agy completion workspace unavailable");
+            None
+        });
+        let id = lease.key.id.get();
+        ExecutionContext {
+            session_key: Some(source.session_key.clone()),
+            channel_name: source.channel_name.clone(),
+            worktree_path: workspace.flatten(),
+            followup_reply_context: source.prompt_context.clone(),
+            ..ExecutionContext::new(provider, channel, 0, id, source.user_text.clone())
         }
     }
 
@@ -335,7 +372,12 @@ pub mod projection {
                 capture_native_transcript_revision, discord_message_started_at_millis,
                 persist_native_completion_cas_db,
             };
+            use crate::services::api_friction::{
+                ApiFrictionRecordContext, extract_api_friction_reports, store_api_friction_reports,
+            };
             use crate::services::discord::metrics::recovered_turn_duration_ms;
+            use crate::services::discord::turn_finalizer::terminal_handler::native_supply::native_completion::{completion_event, record_effects};
+            use crate::services::observability::{record_agent_quality_event_once, show_recorded_quality_event};
             let channel = lease.key.destination.get();
             let id = lease.key.id.get();
             let pool = self
@@ -386,8 +428,16 @@ pub mod projection {
                 outcome,
                 confirmed_at: chrono::Utc::now(),
             };
+            let stopped = outcome == crate::db::turns::TerminalOutcome::Cancelled;
+            let friction = extract_api_friction_reports(body.unwrap_or_default());
+            let body = match friction.cleaned_response.as_str() {
+                _ if friction.reports.is_empty() => body,
+                "" => Some("NO_REPLY"),
+                cleaned => Some(cleaned),
+            };
+            let events = metadata.events(outcome, body);
             if let Some(row) = source
-                && let Some(events) = metadata.events(outcome, body)
+                && let Some(events) = &events
             {
                 let binding = crate::services::channel_roles::resolve_role_binding(
                     ChannelId::new(channel),
@@ -407,7 +457,7 @@ pub mod projection {
                         provider: Some(ProviderKind::Antigravity.as_str()),
                         user_message: &row.user_text,
                         assistant_message: body.unwrap_or_default(),
-                        events: &events,
+                        events,
                         duration_ms: recovered_turn_duration_ms(Some(&row.started_at)),
                         turn_started_at_millis: discord_message_started_at_millis(Some(
                             MessageId::new(id),
@@ -423,7 +473,6 @@ pub mod projection {
                     return Err("agy completion transcript was not stored".into());
                 }
             }
-            let stopped = outcome == crate::db::turns::TerminalOutcome::Cancelled;
             let messages = std::iter::once(id)
                 .chain(steered.iter().copied())
                 .filter(|id| {
@@ -450,13 +499,56 @@ pub mod projection {
                         .await;
                 }
             }
+            let completed = match source {
+                Some(row) => Some((
+                    completed_turn(pool, &self.0.token_hash, lease, execution, row).await,
+                    recovered_turn_duration_ms(Some(&row.started_at)).unwrap_or_default(),
+                )),
+                None => None,
+            };
+            let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
             crate::services::agy_acp::steering::delivered(
-                pool, lease.key, execution, &receipt, usage,
+                &mut tx, lease.key, execution, &receipt, usage,
             )
             .await
             .map_err(|error| error.to_string())?;
-            owner.receipt_committed(&self.0, delivery).await?;
-            Ok(())
+            let (mut pending, mut counted) = (Vec::new(), None);
+            if let Some((ended, duration)) = &completed {
+                let context = ApiFrictionRecordContext {
+                    channel_id: channel,
+                    session_key: ended.session_key.as_deref(),
+                    provider: ProviderKind::Antigravity.as_str(),
+                    turn_id: Some(&turn),
+                };
+                pending = store_api_friction_reports(&mut tx, &context, &friction.reports).await?;
+                if !stopped {
+                    let event =
+                        completion_event(&ProviderKind::Antigravity, ended, (outcome, *duration));
+                    counted = record_agent_quality_event_once(&mut tx, &event)
+                        .await
+                        .map_err(|error| error.to_string())?
+                        .then_some(event);
+                }
+            }
+            tx.commit().await.map_err(|error| error.to_string())?;
+            let newly_ended = counted.is_some();
+            if let Some(event) = counted {
+                show_recorded_quality_event(event);
+            }
+            let settled = owner.receipt_committed(&self.0, delivery).await;
+            if let Some((ended, duration)) = completed {
+                Box::pin(record_effects(
+                    &self.0,
+                    &ended,
+                    None,
+                    usage.unwrap_or_default(),
+                    (friction, pending),
+                    events.as_deref().unwrap_or_default(),
+                    newly_ended.then_some((outcome, duration)),
+                ))
+                .await;
+            }
+            settled
         }
 
         async fn apply(&self, lease: TurnLease, effect: Effect) -> Result<(), String> {
@@ -466,13 +558,13 @@ pub mod projection {
             let nonce = lease.key.nonce.to_string();
             let provider = ProviderKind::Antigravity;
             match effect {
-                Effect::SettleSession(execution) => {
+                Effect::SettleSession(execution, usage) => {
                     let pool = shared
                         .pg_pool
                         .as_ref()
                         .ok_or("agy completion pool is missing")?;
                     lease
-                        .settle_session(pool, &shared.token_hash, execution)
+                        .settle_session(pool, &shared.token_hash, execution, usage)
                         .await
                 }
                 Effect::ReleaseLease => {
@@ -718,6 +810,7 @@ mod tests {
             started_at: chrono::Utc::now().to_rfc3339(),
             channel_context: true,
             default_usage_profile: false,
+            prompt_context: None,
         };
         let whole = format!("first piece\n{}\nlast piece", "가".repeat(2_100));
         let whole = Some(whole.as_str());
@@ -822,6 +915,191 @@ mod tests {
                 shows_stopped(steered).await;
             }
         }
+        pool.close().await;
+        db.drop().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn recorded_completion_cut_after_its_receipt_is_finished_once_pg() {
+        use crate::db::test_postgres_db::TestPostgresDb;
+        use crate::db::turns::{TerminalOutcome, discord_turn_id};
+        use crate::services::discord::shared_state::ChannelOwners;
+        use crate::services::discord::turn_end_wip_warning::{stash_key, store};
+        use crate::services::tui_o::writer::agy_delivery::TranscriptSource;
+        use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
+        use adk_test_support::test_support::wait::{WAIT_CAP, poll_within};
+
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let base = root.path().canonicalize().unwrap();
+        let authority =
+            adk_runtime::services::dcserver_singleton::acquire_for_tests(&base).unwrap();
+        let mut shared = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Antigravity;
+        let namespace = format!("antigravity/{}", shared.token_hash);
+        let active = ActivationRoot::activate(&authority, &base, &namespace, || Ok(())).unwrap();
+        let owners = ChannelOwners::new(active).unwrap();
+        assert!(shared.restart.native_channel_owners.set(owners).is_ok());
+        shared
+            .turn_view_reconciler
+            .record_test_reactions(Arc::new(serenity::Http::new("fixture-token")));
+        let projection = AgyProjection(shared);
+        let provider = ProviderKind::Antigravity;
+        let channel = 8_340;
+        let source = TranscriptSource {
+            session_key: "acp-cut".into(),
+            logical_channel: channel,
+            channel_name: None,
+            dispatch_id: None,
+            user_text: "original input".into(),
+            started_at: chrono::Utc::now().to_rfc3339(),
+            channel_context: true,
+            default_usage_profile: false,
+            prompt_context: None,
+        };
+        let workspace = root.path().join("workspace").display().to_string();
+        std::fs::create_dir(&workspace).unwrap();
+        crate::services::git::GitCommand::new()
+            .repo(&workspace)
+            .arg("init")
+            .run_output()
+            .unwrap();
+        let clean = root.path().join("clean").display().to_string();
+        std::fs::create_dir(&clean).unwrap();
+        std::fs::write(root.path().join("workspace/left.txt"), "left").unwrap();
+        let marker = |id: u64| {
+            format!(
+                "API_FRICTION: {{\"endpoint\":\"/api/{id}\",\"friction_type\":\"docs\",\"summary\":\"gap\"}}"
+            )
+        };
+        let mut seen = Vec::new();
+        let (done, stopped) = (TerminalOutcome::Completed, TerminalOutcome::Cancelled);
+        for (id, outcome, cwd, body) in [
+            (201, done, &workspace, format!("answer\n{}", marker(201))),
+            (202, done, &workspace, marker(202)),
+            (203, stopped, &clean, format!("partial\n{}", marker(203))),
+            (204, done, &clean, "plain".to_string()),
+        ] {
+            let lease = TurnLease {
+                key: TurnKey {
+                    destination: ChannelId::new(channel).into(),
+                    id: MessageId::new(id).into(),
+                    nonce: uuid::Uuid::new_v4(),
+                },
+                revision: NonZeroU64::MIN,
+            };
+            let execution = uuid::Uuid::new_v4();
+            let turn = discord_turn_id(channel, id);
+            store(Some(&pool), &provider, channel, "unseen warning")
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO sessions
+                 (session_key, provider, status, identity_kind, discord_token_hash, channel_id,
+                  hosted_execution, cwd)
+                 VALUES ('acp-cut','antigravity','idle','discord_channel',$1,$2,
+                         jsonb_build_object('execution_nonce',$3::text),$4)
+                 ON CONFLICT (session_key) DO UPDATE
+                 SET hosted_execution=EXCLUDED.hosted_execution, cwd=EXCLUDED.cwd",
+            )
+            .bind(&projection.0.token_hash)
+            .bind(channel.to_string())
+            .bind(execution.simple().to_string())
+            .bind(cwd)
+            .execute(&pool)
+            .await
+            .unwrap();
+            let confirm = || {
+                Box::pin(projection.confirm_delivery(
+                    lease,
+                    (execution, &[], Some(&source)),
+                    outcome,
+                    Some(body.as_str()),
+                    (&[], [0; 32]),
+                    (None, Default::default()),
+                ))
+            };
+            let mut stalled = pool.begin().await.unwrap();
+            sqlx::query("LOCK TABLE kv_meta IN ACCESS EXCLUSIVE MODE")
+                .execute(&mut *stalled)
+                .await
+                .unwrap();
+            let receipt_stored = poll_within(
+                async || {
+                    sqlx::query_scalar::<_, bool>(
+                        "SELECT EXISTS(SELECT 1 FROM turns
+                          WHERE turn_id=$1 AND terminal_confirmed_at IS NOT NULL)
+                            AND EXISTS(SELECT 1 FROM pg_locks
+                          WHERE relation='kv_meta'::regclass AND NOT granted)",
+                    )
+                    .bind(&turn)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap()
+                    .then_some(())
+                    .ok_or_else(|| "the completion is not cut yet".to_string())
+                },
+                WAIT_CAP,
+                "the receipt is stored before the completion is cut",
+            );
+            tokio::select! {
+                done = confirm() => done.unwrap(),
+                stored = receipt_stored => stored.unwrap(),
+            }
+            stalled.rollback().await.unwrap();
+            for _ in 0..2 {
+                confirm().await.unwrap();
+            }
+            let (answer, results, reports, completions, warning): (
+                Option<String>,
+                i64,
+                i64,
+                i64,
+                Option<String>,
+            ) = sqlx::query_as(
+                "SELECT (SELECT assistant_message FROM session_transcripts WHERE turn_id=$1),
+                        (SELECT count(*) FROM session_transcripts,
+                                jsonb_array_elements(events_json) e
+                          WHERE turn_id=$1 AND e->>'kind'='result'),
+                        (SELECT count(*) FROM api_friction_events WHERE endpoint=$2),
+                        (SELECT count(*) FROM agent_quality_event
+                          WHERE source_event_id=$1 AND event_type='turn_complete'),
+                        (SELECT value FROM kv_meta WHERE key=$3)",
+            )
+            .bind(&turn)
+            .bind(format!("/api/{id}"))
+            .bind(stash_key(&provider, channel))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            let next = if cwd == &workspace {
+                workspace.as_str()
+            } else {
+                "unseen warning"
+            };
+            let warned = warning.is_some_and(|text| text.contains(next));
+            seen.push((answer, results, reports, completions, warned));
+        }
+        let expected = [
+            ("answer", 1, 1, 1, true),
+            ("NO_REPLY", 1, 1, 1, true),
+            ("partial", 0, 1, 0, true),
+            ("plain", 1, 0, 1, true),
+        ];
+        assert_eq!(
+            seen,
+            expected.map(|(answer, results, reports, completions, warned)| {
+                (
+                    Some(answer.to_string()),
+                    results,
+                    reports,
+                    completions,
+                    warned,
+                )
+            })
+        );
         pool.close().await;
         db.drop().await;
     }

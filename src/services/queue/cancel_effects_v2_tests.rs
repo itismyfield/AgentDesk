@@ -670,8 +670,9 @@ async fn agy_steering_member_cannot_get_a_waiting_drop_before_or_after_delivery_
             id: std::num::NonZeroU64::new(a).unwrap(),
             nonce,
         };
+        let mut tx = pool.begin().await.unwrap();
         adk_runtime::services::agy_acp::steering::delivered(
-            &pool,
+            &mut tx,
             key,
             execution,
             &TurnReceipt {
@@ -685,6 +686,7 @@ async fn agy_steering_member_cannot_get_a_waiting_drop_before_or_after_delivery_
         )
         .await
         .unwrap();
+        tx.commit().await.unwrap();
         commit_drop_for_test(&pool, &receipt).await.unwrap();
         assert_eq!(terminal_rows().await, 0);
     }

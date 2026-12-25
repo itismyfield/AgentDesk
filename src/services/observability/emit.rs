@@ -3,7 +3,7 @@ use std::sync::Arc;
 use serde_json::{Map, Value, json};
 
 use super::events;
-use super::helpers::normalize_string;
+use super::helpers::{normalize_string, queued_quality_event};
 use super::metrics;
 use super::turn_lifecycle;
 use super::{
@@ -353,25 +353,22 @@ pub fn emit_relay_delete_result<E: std::fmt::Display>(
 }
 
 pub fn emit_agent_quality_event(event: AgentQualityEvent) {
-    let Some(event_type) = super::helpers::normalize_quality_event_type(&event.event_type) else {
-        tracing::warn!(
-            event_type = %event.event_type,
-            "[quality] dropping unknown agent quality event type"
-        );
+    let Some(queued) = queued_quality_event(&event) else {
         return;
     };
+    show_quality_event(&queued, event.payload);
+    if let Some(sender) = super::worker::worker_sender() {
+        let _ = sender.send(WorkerMessage::QualityEvent(queued));
+    }
+}
 
-    let queued = QueuedQualityEvent {
-        source_event_id: event.source_event_id.as_deref().and_then(normalize_string),
-        correlation_id: event.correlation_id.as_deref().and_then(normalize_string),
-        agent_id: event.agent_id.as_deref().and_then(normalize_string),
-        provider: event.provider.as_deref().and_then(normalize_string),
-        channel_id: event.channel_id.as_deref().and_then(normalize_string),
-        card_id: event.card_id.as_deref().and_then(normalize_string),
-        event_type,
-        payload_json: serde_json::to_string(&event.payload).unwrap_or_else(|_| "{}".to_string()),
-    };
+pub fn show_recorded_quality_event(event: AgentQualityEvent) {
+    if let Some(queued) = queued_quality_event(&event) {
+        show_quality_event(&queued, event.payload);
+    }
+}
 
+fn show_quality_event(queued: &QueuedQualityEvent, payload: Value) {
     let channel_id = queued
         .channel_id
         .as_deref()
@@ -389,17 +386,13 @@ pub fn emit_agent_quality_event(event: AgentQualityEvent) {
                 "channel_id": queued.channel_id.clone(),
                 "card_id": queued.card_id.clone(),
                 "quality_event_type": queued.event_type.clone(),
-                "payload": event.payload,
+                "payload": payload,
             }),
             None,
             None,
             Some(queued.event_type.as_str()),
         ),
     );
-
-    if let Some(sender) = super::worker::worker_sender() {
-        let _ = sender.send(WorkerMessage::QualityEvent(queued));
-    }
 }
 
 #[allow(clippy::too_many_arguments)]

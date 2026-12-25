@@ -6,15 +6,22 @@ use tracing::Instrument as _;
 
 use super::events;
 use super::pg_io::{
-    insert_events_pg, insert_events_pg_row_isolated, insert_quality_events_pg,
-    insert_quality_events_pg_row_isolated, insert_snapshots_pg,
+    insert_events_pg, insert_events_pg_row_isolated, insert_quality_event_once,
+    insert_quality_events_pg, insert_quality_events_pg_row_isolated, insert_snapshots_pg,
 };
 use super::retention::spawn_retention_sweep;
 use super::{
-    EVENT_BATCH_SIZE, EVENT_FLUSH_INTERVAL, ObservabilityRuntime, QueuedEvent, QueuedQualityEvent,
-    RETENTION_SWEEP_INTERVAL, SNAPSHOT_FLUSH_INTERVAL, SnapshotRow, StorageHandles, WorkerMessage,
-    runtime,
+    AgentQualityEvent, EVENT_BATCH_SIZE, EVENT_FLUSH_INTERVAL, ObservabilityRuntime, QueuedEvent,
+    QueuedQualityEvent, RETENTION_SWEEP_INTERVAL, SNAPSHOT_FLUSH_INTERVAL, SnapshotRow,
+    StorageHandles, WorkerMessage, runtime,
 };
+
+pub async fn record_agent_quality_event_once(
+    conn: &mut sqlx::PgConnection,
+    event: &AgentQualityEvent,
+) -> anyhow::Result<bool> {
+    insert_quality_event_once(conn, event).await
+}
 
 pub(super) fn worker_sender() -> Option<mpsc::UnboundedSender<WorkerMessage>> {
     let runtime = runtime();

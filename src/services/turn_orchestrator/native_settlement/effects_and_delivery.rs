@@ -758,6 +758,8 @@ impl State {
                 },
             );
             return Ok(true);
+        } else if matches!(event, DeliveryEvent::Receipt(_)) {
+            return Ok(false);
         } else {
             return Err(Refusal::EffectMismatch);
         }

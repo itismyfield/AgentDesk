@@ -1148,7 +1148,12 @@ async fn only_confirmed_originals_retry_after_receipt_and_restart() {
     changed.messages.insert(103);
     assert!(restored.delivery_event(Committed(changed)).await.is_err());
     fixtures::commit(&mut restored, fixtures::planned("next", 104)).unwrap();
-    restored.delivery_event(Ack(run, 102)).await.unwrap();
+    restored.delivery_event(Import(run.clone())).await.unwrap();
+    restored
+        .delivery_event(Ack(run.clone(), 102))
+        .await
+        .unwrap();
+    restored.delivery_event(Committed(run)).await.unwrap();
     assert!(restored.pending_reactions().is_empty());
 }
 
