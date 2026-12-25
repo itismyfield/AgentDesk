@@ -884,7 +884,7 @@ Usage: `agentdesk project item wait [OPTIONS] <PROJECT> <ITEM>`
 | `<ITEM>` | `String` |  |  |
 | `--reason <REASON>` | `String` |  | conflicts with `clear` |
 | `--text <TEXT>` | `String` |  | 1 to 300 characters |
-| `--condition <CONDITION>` | `Value` |  | JSON: {kind: after, at}, {kind: item_released, uid}, {kind: deployment, run_id} or {kind: decision, request_id, option}; without it the operator is asked instead |
+| `--condition <CONDITION>` | `Value` |  | JSON: {kind: after, at}, {kind: item_released, uid}, {kind: deployment, run_id}, {kind: decision, request_id, option} or {kind: owner_device} (active owner session); without it the operator is asked instead |
 | `--clear` | flag |  | Remove the hold |
 | `--agent <AGENT>` (required) | `String` |  | Your agent ID |
 

@@ -134,7 +134,7 @@ NoLaunchAfterCancel == lane.cancel => lane.phase \in {"Stopping", "Unknown", "Ca
 CancelNeedsProof == lane.phase = "Cancelled" => lane.cancelProof /\ lane.live = 0
 TerminalReleasesSeat == lane.phase \in Terminal => ~lane.seat /\ lane.live = 0
 GateItems == {1, 2}
-GateConditions == {"after", "item_released", "deployment", "decision"}
+GateConditions == {"after", "item_released", "deployment", "decision", "owner_device"}
 GateInit == \E overlap \in BOOLEAN, eligible \in [GateItems -> BOOLEAN] :
     lane = [overlap |-> overlap, eligible |-> eligible, held |-> [i \in GateItems |-> "none"],
             proof |-> [i \in GateItems |-> "pending"],
@@ -151,7 +151,7 @@ GateProof(i) ==
     /\ lane' = [lane EXCEPT !.proof[i] = "ready"]
 
 GateImpossible(i) ==
-    /\ lane.held[i] \in GateConditions \ {"after"} /\ lane.proof[i] = "pending"
+    /\ lane.held[i] \in GateConditions \ {"after", "owner_device"} /\ lane.proof[i] = "pending"
     /\ lane' = [lane EXCEPT !.proof[i] = "impossible"]
 
 GateAvailable(i) ==
