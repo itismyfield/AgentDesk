@@ -3,8 +3,6 @@ use super::*;
 use crate::services::discord::prompt_builder::ChannelRecentContextManifestInput;
 
 pub(in crate::services::discord) struct TurnContext<'a> {
-    pub provider: &'a ProviderKind,
-    pub session_id: Option<&'a str>,
     pub uploads: &'a [String],
     pub trigger: Option<String>,
     pub reply: Option<&'a str>,

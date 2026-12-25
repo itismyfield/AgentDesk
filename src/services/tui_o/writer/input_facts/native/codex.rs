@@ -208,12 +208,10 @@ impl Rollout {
         &self,
         binding: &SourceBinding,
         registrations: &[Registration],
+        through: u64,
     ) -> Analysis {
         let mut analysis = Analysis::default();
         for (fact, id, run) in self.bound() {
-            let Some((end, disposition)) = &run.end else {
-                continue;
-            };
             let mut matches = registrations.iter().filter(|r| {
                 r.matches(binding)
                     && !r.not_sent
@@ -231,6 +229,17 @@ impl Rollout {
             if matches.next().is_some() {
                 continue;
             }
+            let Some((end, disposition)) = &run.end else {
+                if self.open.as_deref() == Some(id) {
+                    analysis.running.push(Running {
+                        namespace: r.namespace.clone(),
+                        ticket: r.ticket.clone(),
+                        run: run.start,
+                        range: (fact.range.1, through),
+                    });
+                }
+                continue;
+            };
             analysis.evidence.push(Evidence {
                 namespace: r.namespace.clone(),
                 ticket: r.ticket.clone(),

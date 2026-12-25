@@ -1356,14 +1356,41 @@ async fn active_agy_thread(
     parent: u64,
     thread: ChannelId,
 ) -> (Arc<serenity::Http>, tokio::task::JoinHandle<()>) {
+    let (http, server, _) = recording_agy_thread(parent, thread).await;
+    (http, server)
+}
+
+async fn recording_agy_thread(
+    parent: u64,
+    thread: ChannelId,
+) -> (
+    Arc<serenity::Http>,
+    tokio::task::JoinHandle<()>,
+    Arc<Mutex<Vec<String>>>,
+) {
+    let posts = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&posts);
     let created = chrono::Utc::now() - chrono::Duration::hours(2);
     let guild = serde_json::json!({"id":"42","name":"fixture","owner":true,"permissions":"0","features":[]});
     let threads = serde_json::json!({"threads":[{"id":thread.to_string(),"parent_id":parent.to_string(),"guild_id":"42","name":"new","type":11,
         "thread_metadata":{"archived":false,"locked":false,"auto_archive_duration":1440,
             "archive_timestamp":created,"create_timestamp":created}
     }],"members":[],"has_more":false});
-    let app = axum::Router::new().fallback(move |uri: axum::http::Uri| async move {
-        if uri.path().ends_with("/threads/active") {
+    let app = axum::Router::new().fallback(move |method: axum::http::Method, uri: axum::http::Uri, body: axum::body::Bytes| async move {
+        if method == axum::http::Method::POST {
+            let sent: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+            recorded
+                .lock()
+                .unwrap()
+                .push(sent["content"].as_str().unwrap_or_default().to_owned());
+            axum::Json(serde_json::json!({
+                "id":"990000000000000777","channel_id":thread.to_string(),"content":"",
+                "author":{"id":CURRENT_BOT_ID.to_string(),"username":"bot","discriminator":"0001","avatar":null},
+                "timestamp":"2026-10-01T00:00:00+00:00","edited_timestamp":null,"tts":false,
+                "mention_everyone":false,"mentions":[],"mention_roles":[],"attachments":[],
+                "embeds":[],"pinned":false,"type":0
+            }))
+        } else if uri.path().ends_with("/threads/active") {
             axum::Json(threads)
         } else if uri.path().ends_with(&format!("/channels/{parent}")) {
             axum::Json(serde_json::json!({"id":parent.to_string(),"guild_id":"42","name":"home","type":0}))
@@ -1383,7 +1410,7 @@ async fn active_agy_thread(
             .ratelimiter_disabled(true)
             .build(),
     );
-    (http, server)
+    (http, server, posts)
 }
 
 #[tokio::test(flavor = "current_thread")]

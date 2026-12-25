@@ -2076,6 +2076,32 @@
   },
   {
     "category": "agents",
+    "description": "Read the agent's running Claude and Codex turns from the provider transcript, before they are stored. turns is empty when nothing runs. Each item has the completed transcript shape plus status=running, revision and partial; id is 0, turn_id equals the stored turn_id after the turn ends, and tool durations and subagent tools appear only in the stored turn. revision grows when the turn's answer or events change. after=<revision> returns only the events added since then with partial=true; an unknown revision returns every event with partial=false. assistant_message is always complete. after without channel_id returns 400 with context.reason=after_requires_channel; missing agents return 404 agent_not_found. sources.session_node.status is ok, or unavailable with an error code when a session node or its transcript cannot be read within 3 seconds. ETag and Cache-Control: no-cache support If-None-Match (304).",
+    "method": "GET",
+    "params": {
+      "after": {
+        "description": "Revision the caller already holds; requires channel_id",
+        "location": "query",
+        "required": false,
+        "type": "integer"
+      },
+      "channel_id": {
+        "description": "Restrict turns to this channel or thread",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      },
+      "id": {
+        "description": "Agent id",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/agents/{id}/transcripts/live"
+  },
+  {
+    "category": "agents",
     "description": "Get one completed turn transcript owned by this agent, in the full list item shape. Missing agents return 404 agent_not_found; missing or other-agent turns return 404 transcript_not_found (context.reason). ETag and Cache-Control: no-cache support If-None-Match (304).",
     "method": "GET",
     "params": {
