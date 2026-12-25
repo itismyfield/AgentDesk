@@ -17,7 +17,7 @@ use uuid::Uuid;
 use super::{WHY_LIMIT, end, excused, lane, submit, work};
 use crate::config::{Config, WorkspaceConfig};
 use crate::db::projects::runs::{self, Open};
-use crate::domain::pipeline::{Executor, Kind, Outcome, Owner, Run, State};
+use crate::domain::pipeline::{Definition, Executor, Kind, Outcome, Owner, Run, State};
 use crate::services::process::{GroupStop, capture_group_output, configure_child_process_group};
 use crate::utils::format::safe_suffix;
 
@@ -83,7 +83,7 @@ impl Runner {
             if stopped
                 || !(ours || here)
                 || halted(&run)
-                || !ours && !may_call(config, &workspace, &self.node, &run)
+                || !ours && self.rests(config, &workspace, &run).await?
                 || !called.insert(lock)
             {
                 continue;
@@ -108,6 +108,18 @@ impl Runner {
             "SELECT MIN(check_after) FROM stage_runs WHERE node_id = $1 AND state <> 'settled'",
         );
         Ok((next.bind(&self.node).fetch_one(&self.pool).await?, calls))
+    }
+
+    async fn rests(&self, config: &Config, workspace: &str, run: &Run) -> Result<bool> {
+        if !config.projects.paused_build_nodes.contains(&self.node) {
+            return Ok(false);
+        }
+        if run.agent().is_some() {
+            let (definition, _) = runs::home(&self.pool, run).await?;
+            return Ok(Definition::parse(&definition).map_or(true, |by| run.builds(&by)));
+        }
+        let by = config.workspaces.get(workspace).zip(run.executor.tool());
+        Ok(!by.is_some_and(|(by, name)| by.pause_safe_tools.contains(name)))
     }
 
     async fn take(&self, config: &Config, run: &Run) -> Vec<Run> {
@@ -155,19 +167,12 @@ impl Runner {
             Err((Outcome::Cancelled, "중단했습니다.".to_owned()))
         } else {
             let input = self.input(&opened, resumed).await?;
-            let current = crate::config::snapshot();
-            let rules = current.as_deref().unwrap_or(config);
-            let denied = opened.iter().find_map(|(open, run)| {
-                if !may_call(rules, workspace, &self.node, run) {
-                    return Some("build_paused");
-                }
-                let Some(by) = rules.workspaces.get(workspace) else {
-                    return Some("workspace_not_registered");
-                };
-                verify_landing(by, open, run).err()
-            });
+            let by = config.workspaces.get(workspace);
+            let mut fresh = opened.iter().filter(|(_, run)| run.state != State::Started);
+            let denied =
+                by.and_then(|by| fresh.find_map(|(open, run)| verify_landing(by, open, run).err()));
             match denied.map_or_else(
-                || command(rules, workspace, &opened[0].1, log.try_clone()?),
+                || command(config, workspace, &opened[0].1, log.try_clone()?),
                 |why| Err(anyhow::anyhow!(why)),
             ) {
                 Ok(command) => {
@@ -275,20 +280,6 @@ fn command(config: &Config, workspace: &str, run: &Run, log: File) -> Result<Com
     Ok(command)
 }
 
-fn may_call(config: &Config, workspace: &str, node: &str, run: &Run) -> bool {
-    if !config.projects.paused_build_nodes.contains(node) {
-        return true;
-    }
-    if run.state != State::Reserved && run.agent().is_some() && run.evidence["cancel"] == true {
-        return true;
-    }
-    config.workspaces.get(workspace).is_some_and(|by| {
-        run.executor
-            .tool()
-            .is_some_and(|name| by.pause_safe_tools.contains(name))
-    })
-}
-
 fn verify_landing(by: &WorkspaceConfig, open: &Open, run: &Run) -> Result<(), &'static str> {
     let Some(rules) = &by.landing_rules else {
         return Ok(());
@@ -300,13 +291,11 @@ fn verify_landing(by: &WorkspaceConfig, open: &Open, run: &Run) -> Result<(), &'
     {
         return Ok(());
     }
-    let listed = open
-        .case
-        .spec
-        .input
-        .get("landing_metrics")
-        .and_then(Value::as_array)
-        .ok_or("landing_metrics_required")?;
+    let declared = open.case.spec.input.get("landing_metrics");
+    let Some(declared) = declared.filter(|declared| !declared.is_null()) else {
+        return Ok(());
+    };
+    let listed = declared.as_array().ok_or("landing_metrics_invalid")?;
     let metrics: BTreeSet<_> = listed
         .iter()
         .map(|value| value.as_str().filter(|name| !name.trim().is_empty()))

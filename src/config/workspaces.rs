@@ -117,8 +117,11 @@ pub(super) fn validate(
         }
         for name in &workspace.pause_safe_tools {
             ensure!(
-                workspace.tools.contains_key(name),
-                "workspaces.{id}.pause_safe_tools: {name} is not registered"
+                workspace
+                    .tools
+                    .get(name)
+                    .is_some_and(|tool| tool.lane.is_empty()),
+                "workspaces.{id}.pause_safe_tools: {name} must be a registered tool without a lane"
             );
         }
         if let Some(rules) = &workspace.landing_rules {
