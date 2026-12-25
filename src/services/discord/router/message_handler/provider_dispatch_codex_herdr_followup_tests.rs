@@ -479,27 +479,6 @@ fn model_selection(terminate: Option<bool>) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn child_scope(parent: u64, rig: &HerdrRig) -> impl Sized + 'static {
-    use crate::services::agent_protocol::RuntimeHandoffKind::CodexTui;
-    use session_host::surface_policy::{Relation, force_relation_for_test};
-    let config = serde_json::from_value(json!({
-        "server": {}, "cluster": {"instance_id": NODE},
-        "agents": [{"id":"strategy", "name":"Strategy", "channels": {
-            "codex": {"id": parent.to_string(), "runtime":"tui"}}}],
-        "session_hosts": {"herdr": {
-            "endpoints": {(KEY): {"mode": "user_default", "execution_node": NODE, "socket_path": rig.socket(),
-                "herdr_home":"/adk/herdr", "herdr_session": SESSION}},
-            "channels": {(parent.to_string()): KEY}}}
-    }))
-    .unwrap();
-    (
-        crate::config::session_hosts::force_config_for_test(&config),
-        force_relation_for_test(CHANNEL, Relation::Child { parent }),
-        crate::services::tui_o::cutover::test_override::force_channels(&[(CHANNEL, CodexTui)]),
-        crate::services::herdr_launch::force_writer_accepts(Some(true)),
-    )
-}
-
 fn retire_exited(fx: &Fixture) {
     use discord::herdr_terminate::{ExecutionEnd, execution_end, load, retire_confirmed};
 

@@ -11,11 +11,13 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use super::herdr::BootPorts;
+use super::herdr_tests::child_scope;
 use super::*;
 use crate::config::{TestEnvVarGuard as Guard, TestRuntimeRootGuard};
 use crate::db::dispatched_sessions::hosted_execution::{
     ExpectedExecution, HostedExecution, HostedOwner, HostedRecord, HostedState,
 };
+use crate::services::agent_protocol::RuntimeHandoffKind::CodexTui;
 use crate::services::claude_tui::hook_server::observation_ingress::tests::Ingress;
 use crate::services::codex::herdr_turn::{self, CodexHerdrPorts, CodexHerdrTurn};
 use crate::services::herdr_admission::{Admission, ForcedAdmission, force_for_test};
@@ -266,7 +268,11 @@ impl Fixture {
             }
             builder
                 .on_thread_start(move || {
-                    CHILD_SCOPE.set(Some(Box::new(followup::child_scope(parent, &rig))));
+                    CHILD_SCOPE.set(Some(Box::new(child_scope(
+                        (CHANNEL, parent),
+                        rig.socket(),
+                        CodexTui,
+                    ))));
                 })
                 .on_thread_stop(|| CHILD_SCOPE.set(None));
         }
@@ -531,7 +537,7 @@ impl Fixture {
                     bootstrap,
                 };
                 let owner_hook = replacement.then(|| followup::replacement_owner(row, turn.prompt.to_owned()));
-                let child_scope = ports.launcher.parent.map(|parent| followup::child_scope(parent, rig));
+                let child_scope = ports.launcher.parent.map(|parent| child_scope((CHANNEL, parent), rig.socket(), CodexTui));
                 let child = if child_scope.is_some() && (matches!(row, HostedRecord::Legacy)
                     || matches!(row, HostedRecord::Known(record) if record.state == HostedState::Retired)) {
                     let key = format!("codex/{TOKEN}/{NODE}:{}", turn.owner.logical_key);
