@@ -2280,7 +2280,8 @@ fn recover_terminal(test: &str, recovery: Recovery) {
 }
 
 async fn rex_node(rig: &herdr::P11TerminationRig, [hc, rex]: &Cores) -> (Node, impl Drop) {
-    let node = Node::bind(rig, herdr::HostedState::Bound, None).await;
+    let bound = Some(herdr::HostedState::Bound);
+    let node = Node::bind_booted(rig, bound, None, &ProviderKind::Claude, 1).await;
     seed_selector(&node).await;
     let row = (&*node.shared.token_hash, &*node.key);
     let mut record = rig.record_as(row, herdr::HostedState::Bound, "claude");

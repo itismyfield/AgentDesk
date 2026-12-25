@@ -132,6 +132,16 @@ impl Node {
         dispatch: Option<&str>,
         provider: &ProviderKind,
     ) -> Self {
+        Self::bind_booted(rig, state, dispatch, provider, 0).await
+    }
+
+    async fn bind_booted(
+        rig: &herdr::P11TerminationRig,
+        state: Option<herdr::HostedState>,
+        dispatch: Option<&str>,
+        provider: &ProviderKind,
+        generation: u64,
+    ) -> Self {
         let root = crate::config::runtime_root().unwrap();
         let context = format!(
             "runtime/binding_contexts/{}/{}.json",
@@ -149,7 +159,9 @@ impl Node {
             Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Codex;
             shared.settings.write().await.provider = ProviderKind::Codex;
         }
-        Arc::get_mut(&mut shared).unwrap().health_registry = (&registry).into();
+        let own = Arc::get_mut(&mut shared).unwrap();
+        own.health_registry = (&registry).into();
+        own.restart.current_generation = generation;
         registry
             .register(provider.as_str().into(), shared.clone())
             .await;

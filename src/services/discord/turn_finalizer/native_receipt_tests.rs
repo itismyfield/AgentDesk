@@ -3337,14 +3337,16 @@ impl RunningTurn {
 async fn a_switch_tells_a_joined_input_only_when_its_turn_ended_without_an_answer_pg() {
     for codex in [false, true] {
         for answered in [true, false] {
-            switch_after_the_turn_ended(codex, answered).await;
+            for received in [true, false] {
+                switch_after_the_turn_ended(codex, answered, received).await;
+            }
         }
     }
 }
 
-async fn switch_after_the_turn_ended(codex: bool, answered: bool) {
+async fn switch_after_the_turn_ended(codex: bool, answered: bool, received: bool) {
     use crate::services::discord::turn_finalizer::active_supply::settle_restart;
-    let case = format!("codex={codex} answered={answered}");
+    let case = format!("codex={codex} answered={answered} received={received}");
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let root = runtime.path().canonicalize().unwrap();
     let db = TestPostgresDb::create().await;
@@ -3381,8 +3383,11 @@ async fn switch_after_the_turn_ended(codex: bool, answered: bool) {
     r3_keyed(&shared, channel, &id, &key).await;
     busy_rows(&mut file, codex, 2, "earlier");
     let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
-    native_poll(&mut capture, &shared).await;
-    assert!(!owned_receipts(&owner, &id).await.is_empty(), "{case}");
+    if received {
+        native_poll(&mut capture, &shared).await;
+    }
+    let receipts = owned_receipts(&owner, &id).await;
+    assert_eq!(receipts.is_empty(), !received, "{case}");
 
     let last = match (codex, answered) {
         (false, true) => serde_json::from_str(CLOSE).unwrap(),
