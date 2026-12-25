@@ -14,7 +14,7 @@ from .files import (
     AGY_CLI_LOG_LINK, InstanceError, _open_dir, agy_cli_log_link, codex_arg0_link, codex_arg0_path,
     credential_alias, instance_root, read_regular_text, recorded_relay_socket,
 )
-from .lease import LeaseBusy, acquire
+from .lease import LeaseBusy, acquire, seat_file
 from .manifest import validate
 
 
@@ -220,6 +220,7 @@ def remove(base, instance_id, ambient, *, held=None, until=None):
         relative_sockets = {Path(path).relative_to(root).parts: token for path, token in sockets.items()}
     except (KeyError, TypeError, AttributeError):
         raise InstanceError("invalid cleanup ownership witness") from None
+    channels = manifest["profile"]["channels"]
     descriptor = _open_dir(root)
     parent = _open_dir(root.parent)
     lease = records = None
@@ -231,7 +232,7 @@ def remove(base, instance_id, ambient, *, held=None, until=None):
             owner = _quiesce(manifest, owner, run, deadline)
             while lease is None and held is None:
                 try:
-                    lease = acquire(root, instance_id)
+                    lease = acquire(root, instance_id, channels)
                 except LeaseBusy:
                     if time.monotonic() >= deadline:
                         raise lifecycle.CleanupPending(None) from None
@@ -254,11 +255,11 @@ def remove(base, instance_id, ambient, *, held=None, until=None):
             raise InstanceError("cleanup root changed")
         if held is not None:
             held.verify()
-        if os.path.lexists(root.parent / keeper.MARKER_NAME):
+        if os.path.lexists(root.parent / seat_file(keeper.MARKER_NAME, channels)):
             if not retired:
                 raise lifecycle.CleanupPending(None)
             try:
-                with closing(keeper.ResourceLock(root, owner['nonce'], retired=True)) as lock:
+                with closing(keeper.ResourceLock(root, owner['nonce'], channels, retired=True)) as lock:
                     lock.finish()
             except (OSError, InstanceError):
                 raise lifecycle.CleanupPending(None) from None

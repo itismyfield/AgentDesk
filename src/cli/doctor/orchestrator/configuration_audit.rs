@@ -1,4 +1,3 @@
-//! Read-only checks over the runtime prompt mirror and managed skill manifests.
 use super::{Check, CheckGroup, CheckTemplate};
 use crate::services::skills_manifest_audit as skills;
 use std::path::Path;
@@ -26,7 +25,6 @@ fn prompt_api_routes_check_with_timeout(
     prompts: &Path,
     timeout: std::time::Duration,
 ) -> Check {
-    // Use the checkout's JSON inventory through the same checker as deploy staging.
     let output = std::process::Command::new("python3")
         .arg(repo.join("scripts/check_prompt_api_routes.py"))
         .arg("--repo")
@@ -108,7 +106,6 @@ fn doctor_manifest_report(cfg: &crate::config::Config) -> skills::ManifestAuditR
         ));
     };
     runtime.block_on(async {
-        // An isolated one-connection pool performs only the roster SELECT, without migrations.
         let pool = match crate::db::postgres::connect_options(cfg) {
             Ok(Some(options)) => tokio::time::timeout(
                 std::time::Duration::from_secs(2),

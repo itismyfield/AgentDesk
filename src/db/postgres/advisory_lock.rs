@@ -4,7 +4,6 @@ use std::time::{Duration, Instant};
 use sqlx::Connection;
 use sqlx::{PgConnection, PgPool};
 
-/// A pooled session returns to the pool only after its advisory lock was explicitly released.
 pub struct PooledAdvisoryLock {
     conn: Option<sqlx::pool::PoolConnection<sqlx::Postgres>>,
     namespace: String,
@@ -44,13 +43,11 @@ impl PooledAdvisoryLock {
 impl Drop for PooledAdvisoryLock {
     fn drop(&mut self) {
         if let Some(conn) = self.conn.take() {
-            // An interrupted acquisition or unlock can still own the server lock; end that session.
             drop(conn.detach());
         }
     }
 }
 
-/// The PostgreSQL session that took the lock, read in the same statement that took it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LeaseSession {
     pub pid: i32,
@@ -58,8 +55,6 @@ pub struct LeaseSession {
     pub backend_start: Option<chrono::DateTime<chrono::Utc>>,
 }
 
-/// Session-scoped advisory lock held on a dedicated connection; the server frees it
-/// when it sees that session end (drop, `unlock()`, or an idle expiry it enforces).
 pub struct AdvisoryLockLease {
     conn: PgConnection,
     lock_id: i64,
@@ -96,8 +91,6 @@ impl AdvisoryLockLease {
         .await
     }
 
-    /// Acquire under PostgreSQL `application_name`; with `idle_expiry` the server ends the
-    /// session after that long without a statement, so a vanished holder cannot keep the lock.
     #[cfg(any(test, feature = "test-support"))]
     pub async fn try_acquire_named_expiring(
         pool: &PgPool,
@@ -153,11 +146,9 @@ impl AdvisoryLockLease {
         let mut conn = PgConnection::connect_with(&options)
             .await
             .map_err(|error| format!("{label} acquire advisory lock connection: {error}"))?;
-        // Before the lock: a client lost right after acquiring must still leave an expiring session.
         if let Some(expiry) = idle_expiry {
             set_idle_session_timeout(&mut conn, expiry, &label).await?;
         }
-        // None marks the actual SQL attempt; setup failures never invoke the observer.
         observe(None);
         let heartbeat = Instant::now();
         let acquired = sqlx::query_as::<
@@ -238,7 +229,6 @@ impl AdvisoryLockLease {
             .map_err(|error| format!("{} advisory lock keepalive: {error}", self.label))
     }
 
-    /// Sends the keepalive on the lease session and preserves PostgreSQL's error code.
     pub async fn ping(&mut self) -> Result<(), sqlx::Error> {
         let heartbeat = Instant::now();
         if self
@@ -263,7 +253,6 @@ impl AdvisoryLockLease {
             .map_err(|error| format!("{} advisory unlock {}: {error}", self.label, self.lock_id))
     }
 
-    /// The idle timeout this lease's own session runs under, as PostgreSQL reports it.
     #[cfg(any(test, feature = "test-support"))]
     pub async fn session_idle_timeout(&mut self) -> Result<String, sqlx::Error> {
         sqlx::query_scalar("SHOW idle_session_timeout")
@@ -285,7 +274,6 @@ async fn set_idle_session_timeout(
         .map_err(|error| format!("{label} set idle session timeout: {error}"))
 }
 
-/// Lets a test freeze an acquisition after the server granted the lock, with the session still open.
 #[cfg(test)]
 pub(crate) mod test_seam {
     use std::collections::HashSet;
@@ -301,7 +289,6 @@ pub(crate) mod test_seam {
             .insert(lock_id);
     }
 
-    /// Later acquisitions of `lock_id` proceed normally; an already stalled one stays frozen.
     pub(crate) fn release_stall_for(lock_id: i64) {
         if let Some(ids) = STALLED_LOCK_IDS.lock().unwrap().as_mut() {
             ids.remove(&lock_id);

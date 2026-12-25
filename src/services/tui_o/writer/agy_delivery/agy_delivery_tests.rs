@@ -106,6 +106,7 @@ impl Fixture {
 #[derive(Default)]
 pub(crate) struct Wire {
     attachments: Mutex<Vec<Vec<u8>>>,
+    replies: Mutex<Vec<(String, u64)>>,
     alarms: Option<crate::services::tui_o::alarm::AlarmRouter>,
     pub(super) messages: Arc<Mutex<Vec<Evidence>>>,
     calls: AtomicUsize,
@@ -175,6 +176,10 @@ impl Transport for Wire {
         self.calls.fetch_add(1, Ordering::Relaxed);
         if let Some((_, bytes)) = &piece.attachment {
             self.attachments.lock().unwrap().push(bytes.clone());
+        }
+        if let Some(message) = piece.reply_to {
+            let reply = (piece.payload.clone(), message);
+            self.replies.lock().unwrap().push(reply);
         }
         let outcome = self.next.lock().unwrap().take();
         if let Some(Post::NotSent(_)) = outcome {
@@ -2949,6 +2954,88 @@ fn recorded_twenty_chunk_turn() -> (tempfile::TempDir, TurnLease, String, Plan) 
         .seal(plan.stamp())
         .unwrap();
     (root, lease, body, plan)
+}
+
+#[tokio::test]
+async fn only_the_first_agy_text_replies_to_the_original_discord_message() {
+    use crate::services::agy_acp::relay::output::{Activity, Tool, TurnOutput};
+    use crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE;
+    use crate::services::tui_o::store::agy_delivery::Journal;
+
+    let rest: String = ["가", "나"].map(|text| text.repeat(1_950)).concat();
+    for (message, spoken) in [
+        (100, ""),
+        (100, "먼저 확인합니다."),
+        (SYNTHETIC_KEY_BASE + 2, ""),
+        (SYNTHETIC_KEY_BASE + 2, "먼저 확인합니다."),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let lease = TurnLease {
+            key: TurnKey {
+                destination: id(7),
+                id: id(message),
+                nonce: Uuid::new_v4(),
+            },
+            revision: id(1),
+        };
+        let gate = OwnershipGate::default();
+        let epoch = gate.acquired();
+        let execution = Uuid::new_v4();
+        let recorded = (execution, [].as_slice(), None);
+        let wire = Wire::default();
+        let mut live =
+            LiveReplay::reserve_recorded(root, &gate, epoch, lease, recorded, None).unwrap();
+        let mut output = TurnOutput::default();
+        output.body.push_str(spoken);
+        output
+            .activity
+            .push((spoken.len(), Activity::Tool("one".into())));
+        let tool = Tool {
+            kind: Some("execute".into()),
+            command: Some("pwd".into()),
+            ..Default::default()
+        };
+        output.tools.insert("one".into(), tool);
+        live.capture(root, &output, None).unwrap();
+        live.drain_all(&wire, &Delivery).await.unwrap();
+        drop(live);
+
+        let body = format!("{spoken}{rest}");
+        let seal = Seal {
+            steered: Vec::new(),
+            key: lease.key,
+            last_seq: 8,
+            terminal: Terminal::Done {
+                conversation: execution,
+                sha256: hash(&body),
+                body,
+                split_version: super::plan::DONE_SPLIT_VERSION,
+                posted: spoken.len(),
+            },
+        };
+        let plan = Plan::record(seal, None, Some(DONE_FOOTER.into()), None).unwrap();
+        assert!(plan.body.len() > 1);
+        Journal::live_recorded(root, lease, recorded, None, false)
+            .unwrap()
+            .seal(plan.stamp())
+            .unwrap();
+        let effects = Effects::default();
+        assert!(
+            finish_recorded(root, &gate, epoch, &plan, &wire, &Delivery, &effects)
+                .await
+                .unwrap()
+        );
+        let first = if spoken.is_empty() {
+            plan.body[0].payload.as_str()
+        } else {
+            spoken
+        };
+        let posts = contents(&wire);
+        assert_eq!(posts.iter().filter(|text| *text == first).count(), 1);
+        let expected = (message == 100).then(|| (first.to_owned(), message));
+        assert_eq!(*wire.replies.lock().unwrap(), Vec::from_iter(expected));
+    }
 }
 
 #[tokio::test]
