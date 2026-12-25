@@ -790,9 +790,6 @@ async fn a_landing_that_never_started_still_obeys_the_pause_and_the_rules_pg() {
     let lab = config.workspaces.get_mut("lab").unwrap();
     lab.pause_safe_tools.insert("check".to_owned());
     crate::config_live_reload::install(config);
-    world.lift("land-wait.answer");
-    let due = "UPDATE stage_runs SET check_after = NOW() WHERE id = $1";
-    world.sql(due, &runs[0]).await;
     let checked = |body: &mut Value| {
         let stages = body["pipeline"]["stages"].as_array_mut();
         stages.unwrap().truncate(2);
@@ -800,6 +797,13 @@ async fn a_landing_that_never_started_still_obeys_the_pause_and_the_rules_pg() {
     world.shaped("probe", world::headless(), checked).await;
     world.add("probe", "probe", "초안").await;
     let steps = world.steps("probe", "probe").await;
+    assert_eq!(steps, ["make passed", "check passed"]);
+
+    world.lift("land-wait.answer");
+    let due = "UPDATE stage_runs SET check_after = NOW() WHERE id = $1";
+    world.sql(due, &runs[0]).await;
+    world.add("probe", "again", "초안").await;
+    let steps = world.steps("probe", "again").await;
     assert_eq!(steps, ["make passed", "check passed"]);
     world.called("land-wait", 1).await;
 
