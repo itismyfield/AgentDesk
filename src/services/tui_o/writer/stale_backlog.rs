@@ -2,21 +2,25 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use super::binding::{BindingEvents, bound_source};
-use super::deliver::StaleProgress;
+use super::deliver::{ChannelWriter, StaleProgress};
 use super::pieces::PieceWork;
 use super::reply_anchor::ReplyRef;
 use super::restart_end::{BacklogScan, BootBacklog, ProgressKind};
 use super::suspension::Suspension;
 use super::turn_summary::claude_resume_chrome_row;
+use super::{AlarmSink, DeliveryLease, DiscordPort};
 use crate::services::agent_protocol::claude_record::ClaudeRecord;
 use crate::services::tui_o::shadow::capture::{Fingerprint, observation::ObservationCapture};
 use crate::services::tui_o::shadow::identity::{RecordFact, UnitContent, classify, row_key};
 use crate::services::tui_o::shadow::{
-    CaptureOutcome, CapturedRecord, MAX_READ_BYTES, ShadowProvider, SourceId, TURN_SUMMARY_SUFFIX,
-    UnitKind,
+    CaptureOutcome, CapturedRecord, MAX_READ_BYTES, ShadowProvider, SourceId,
+    THINKING_LABEL_VERSION, TURN_SUMMARY_SUFFIX, UnitKey, UnitKind,
 };
-use crate::services::tui_o::store::ChannelStore;
-use crate::services::tui_o::store::ledger::SettledCoord;
+use crate::services::tui_o::store::ledger::{
+    LedgerEntry, PieceRecord, SettledCoord, exclusion_reason,
+};
+use crate::services::tui_o::store::spool::SpoolFrame;
+use crate::services::tui_o::store::{ChannelStore, StoreError};
 use crate::services::tui_turn_state::claude_sidechain_record;
 
 impl BacklogScan {
@@ -111,6 +115,33 @@ impl BacklogScan {
         self.first = None;
     }
 
+    fn read_line(
+        &mut self,
+        provider: ShadowProvider,
+        source: &SourceId,
+        record: &CapturedRecord,
+        legacy_thinking: bool,
+    ) {
+        let parsed = serde_json::from_slice(&record.line).ok().map(|value| {
+            let facts = classify(provider, &value);
+            (value, facts)
+        });
+        self.read(provider, source, record, parsed.as_ref(), legacy_thinking);
+    }
+
+    fn read_spool(
+        &mut self,
+        store: &mut ChannelStore,
+        provider: ShadowProvider,
+        source: &SourceId,
+    ) -> Result<(), StoreError> {
+        store.for_each_frame(source, |frame, version| {
+            if let SpoolFrame::Record(record) = frame {
+                self.read_line(provider, source, &record, version < THINKING_LABEL_VERSION);
+            }
+        })
+    }
+
     fn read_tail(
         &mut self,
         provider: ShadowProvider,
@@ -129,11 +160,7 @@ impl BacklogScan {
                 return None;
             }
             for record in batch.records {
-                let parsed = serde_json::from_slice(&record.line).ok().map(|value| {
-                    let facts = classify(provider, &value);
-                    (value, facts)
-                });
-                self.read(provider, source, &record, parsed.as_ref(), false);
+                self.read_line(provider, source, &record, false);
             }
         }
         capture.validate_handoff().ok()
@@ -193,6 +220,25 @@ impl BootBacklog {
         Self { provider, scan }
     }
 
+    pub(super) fn released(
+        store: &mut ChannelStore,
+        provider: ShadowProvider,
+        bindings: &impl BindingEvents,
+        suspension: Suspension,
+        owed: &HashSet<SourceId>,
+    ) -> Result<StaleProgress, StoreError> {
+        let mut backlog = Self::new(store, provider, bindings, &suspension);
+        backlog.scan.retain(|source, scan| {
+            let unread = |stamp: &Fingerprint| stamp.len > scan.spool_through;
+            store.cursor(source).is_some()
+                && (owed.contains(source) || scan.native.as_ref().is_some_and(unread))
+        });
+        for (source, scan) in &mut backlog.scan {
+            scan.read_spool(store, provider, source)?;
+        }
+        Ok(backlog.finish(store, suspension))
+    }
+
     pub(super) fn observe(
         &mut self,
         source: &SourceId,
@@ -211,7 +257,7 @@ impl BootBacklog {
                 source,
                 record,
                 parsed,
-                identity_version < crate::services::tui_o::shadow::THINKING_LABEL_VERSION,
+                identity_version < THINKING_LABEL_VERSION,
             );
         }
     }
@@ -287,7 +333,49 @@ impl BootBacklog {
     }
 }
 
+impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
+    pub(super) fn exclude_ended_thought(&mut self, unit: &UnitKey) -> bool {
+        let thought = |(_, piece): (u64, &PieceRecord)| piece.has_thinking_label();
+        let store = self.store();
+        if !store.ledger().latest_piece(unit, 0).is_some_and(thought) {
+            return false;
+        }
+        let sources: Vec<_> = store
+            .cursors()
+            .map(|cursor| cursor.source.clone())
+            .collect();
+        let ended = sources.iter().any(|source| {
+            let mut scan = BacklogScan::default();
+            scan.read_spool(store, unit.provider, source).is_ok()
+                && scan.progress.iter().any(|(kind, key, range)| {
+                    matches!(kind, ProgressKind::Thinking | ProgressKind::LegacyThinking)
+                        && *key == unit.native_key
+                        && contains(&scan.closed, range)
+                })
+        });
+        if ended {
+            self.stale_backlog.get_or_insert_default();
+            let _ = self.record(LedgerEntry::Excluded {
+                unit_key: unit.clone(),
+                reason: exclusion_reason::STALE_BACKLOG.into(),
+                settled_coord: None,
+            });
+        }
+        ended
+    }
+}
+
 impl StaleProgress {
+    pub(super) fn absorb(&mut self, prior: Self) {
+        for (source, through) in prior.closed_through {
+            let known = self.closed_through.entry(source).or_default();
+            *known = through.max(*known);
+        }
+        for (current, prior) in self.progress.iter_mut().zip(prior.progress) {
+            current.extend(prior.into_iter().filter(|(_, proof)| proof.is_some()));
+        }
+    }
+
     fn evidence(&self, kind: ProgressKind, key: &str) -> Option<&SettledCoord> {
         self.progress[kind as usize]
             .get(key)?

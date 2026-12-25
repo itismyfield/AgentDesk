@@ -122,6 +122,10 @@ impl UnitDeriver {
         self.notices.native = port;
     }
 
+    pub(super) fn provider(&self) -> ShadowProvider {
+        self.provider
+    }
+
     pub(super) fn sealed_bytes(&self) -> usize {
         self.seals.sealed_bytes()
     }
