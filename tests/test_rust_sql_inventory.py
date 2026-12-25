@@ -40,7 +40,7 @@ class RustSqlInventory(unittest.TestCase):
         out = self.root / "out.json"
         self.run_cli(code, 0, "--json-out", out)
         result = json.loads(out.read_text())
-        self.assertEqual(result["counts"], dict(candidates=2, literal=2, nonliteral=0, unsupported_kind=0, error=0))
+        self.assertEqual(result["counts"], dict(candidates=2, literal=2, composed=0, nonliteral=0, unsupported_kind=0, error=0))
         self.assertEqual([r["function"] for r in result["rows"]], ["first", "second"])
         self.assertTrue(all(r["path"] == "src/test_phase.rs" for r in result["rows"]))
 
@@ -68,19 +68,39 @@ class RustSqlInventory(unittest.TestCase):
         self.assertEqual([r["offset"] for r in rows[1:3]], [code.index('q("SELECT 1'), code.rindex('q("SELECT 1')])
         self.assertEqual(rows[4]["call"], "sqlx::query_scalar_with")
 
-    def test_nonliteral_is_not_a_claim_about_runtime_sql(self):
-        code = '''fn skill_usage_analytics() { sqlx::query(sql_all); sqlx::query(sql_window); }
-            fn list_resource_locks() { sqlx::query(sql); }
+    def test_unresolved_runtime_sql_stays_nonliteral(self):
+        code = '''fn list(sql: &str) { sqlx::query(sql); }
+            fn main() { list(&std::env::var("SQL").unwrap()); }
             fn others() {
-                sqlx::query_scalar(campaign_page_sql!("document")); sqlx::query_scalar(DIGEST_SQL);
-                sqlx::query(helper::<A,B>("SELECT 1", b));
-                sqlx::raw_sql(sqlx::AssertSqlSafe("SELECT 1"));
+                let mut text = String::from("SELECT 1"); text.push_str(tail()); sqlx::query(&text);
+                sqlx::query(helper::<A,B>("SELECT 1", b)); sqlx::query(format!("SELECT {}", std::process::id()));
             }'''
         result = json.loads(self.run_cli(code).stdout)
-        self.assertEqual(result["counts"]["nonliteral"], 7)
-        self.assertEqual([r["argument"] for r in result["rows"]][3:],
-                         ["campaign_page_sql!", "DIGEST_SQL", "helper", "sqlx::AssertSqlSafe"])
-        self.assertTrue(all("sql" not in row and row["reason"] for row in result["rows"]))
+        self.assertEqual(result["counts"]["nonliteral"], 4)
+        self.assertTrue(all("sqls" not in row and row["reason"] for row in result["rows"]))
+
+    def test_composed_sql_lists_every_production_shape(self):
+        code = '''const TABLE: &str = "agents";
+            macro_rules! page { ($columns:literal) => { concat!("SELECT ", $columns, " FROM agents") }; }
+            fn read(lock: &'static str) { sqlx::query(AssertSqlSafe(format!("SELECT id FROM {TABLE}{lock}"))); }
+            fn callers() { read(""); read(" FOR UPDATE"); sqlx::query(page!("id, missing_column")); }
+            fn sweep() {
+                for (table, column) in [("a", "x"), ("b", "y")] { sqlx::query(&format!("SELECT {column} FROM {table}")); }
+            }
+            fn built(flag: bool) {
+                let mut query = QueryBuilder::<Postgres>::new("SELECT id");
+                if flag { query.push(", extra"); }
+                query.push(" FROM agents WHERE id = ").push_bind(1);
+                if flag { query.push(" FOR UPDATE"); }
+                query.build();
+            }'''
+        rows = json.loads(self.run_cli(code).stdout)["rows"]
+        self.assertEqual([row.get("sqls") for row in rows], [
+            ["SELECT id FROM agents", "SELECT id FROM agents FOR UPDATE"],
+            ["SELECT id, missing_column FROM agents"],
+            ["SELECT x FROM a", "SELECT y FROM b"],
+            ["SELECT id FROM agents WHERE id = $1", "SELECT id, extra FROM agents WHERE id = $1 FOR UPDATE"],
+        ])
 
     def test_postgres_statement_boundaries(self):
         code = r'''fn f() {
@@ -90,7 +110,7 @@ class RustSqlInventory(unittest.TestCase):
             sqlx::query("SELECT name$tag$; SELECT name$tag$");
         }'''
         result = json.loads(self.run_cli(code).stdout)
-        self.assertEqual(result["counts"], dict(candidates=4, literal=1, nonliteral=0, unsupported_kind=3, error=0))
+        self.assertEqual(result["counts"], dict(candidates=4, literal=1, composed=0, nonliteral=0, unsupported_kind=3, error=0))
         for row in result["rows"][1:]:
             self.assertTrue(row["line"] and row["reason"] and "sql" not in row)
 
@@ -102,7 +122,7 @@ class RustSqlInventory(unittest.TestCase):
             sqlx::query("-- comment"); sqlx::query("SELECT \0"); sqlx::query_with("SELECT 1",);
         }'''
         result = json.loads(self.run_cli(code, 1).stdout)
-        self.assertEqual(result["counts"], dict(candidates=12, literal=0, nonliteral=0, unsupported_kind=0, error=12))
+        self.assertEqual(result["counts"], dict(candidates=12, literal=0, composed=0, nonliteral=0, unsupported_kind=0, error=12))
         self.assertTrue(all(r["reason"] and r["offset"] for r in result["rows"]))
 
     def test_extraction_failure_and_all_walker_diagnostics_are_fatal(self):
