@@ -377,13 +377,14 @@ class PrCapCheckTest(unittest.TestCase):
         self.assertNotIn("cannot fetch", result.stderr)
 
     def test_exclusions_comments_and_inline_tests(self):
-        for name in ("docs/a.md", "tests/a.rs", "src/db/tests.rs", "src/db/test_support.rs", "src/generated/a.rs", "src/fixtures/a.txt", "scripts/test_a.py", "scripts/pg_test_lane_manifest.txt"):
+        for name in ("docs/a.md", "tests/a.rs", "src/db/tests.rs", "src/db/test_support.rs", "examples/a.rs", "benches/a.rs", "tests_a.rs", "src/generated/a.rs", "src/fixtures/a.txt", "scripts/test_a.py", "scripts/pg_test_lane_manifest.txt"):
             path = self.repo / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("def test_a():\n" + "    x = 1\n" * 899)
         (self.repo / "src/prod.rs").write_text("// comment\n\nfn prod() {}\n#[cfg(test)]\nmod tests {\n" + "    fn t() {}\n" * 900 + "}\n")
+        (self.repo / "src/contest_support.rs").write_text("fn prod() {}\n")
         self.commit()
-        self.assert_pass(self.check_cap(), "1 files net +1 code")
+        self.assert_pass(self.check_cap(), "2 files net +2 code")
 
     def test_generated_data_list_excludes_only_listed_files(self):
         (self.repo / "data").mkdir()
