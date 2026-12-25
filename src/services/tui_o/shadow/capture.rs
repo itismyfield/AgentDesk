@@ -367,7 +367,7 @@ impl SourceCapture {
             return Err(changed());
         }
         let mut after = opened.fingerprint()?;
-        if after != before && (after.dev, after.ino) == opened.opened && after.len >= before.len {
+        if after != before && (after.dev, after.ino) == opened.opened && after.len == before.len {
             before = after;
             if !opened.verify_prefix()? {
                 return Err(changed());
@@ -380,7 +380,7 @@ impl SourceCapture {
                 "source metadata changed during prefix validation",
             ));
         }
-        opened.verified_open = (after == before && after.len == meta.len()).then_some(before);
+        opened.verified_open = (after == before).then_some(before);
         if renumbered {
             let (path, old_dev) = (opened.source.path.display(), opened.source.dev);
             tracing::info!(%path, old_dev, new_dev = dev, "[tui_o] source volume renumbered");
