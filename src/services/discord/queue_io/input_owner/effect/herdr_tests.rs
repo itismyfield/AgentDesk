@@ -366,17 +366,19 @@ fn owner_herdr_submits_once_during_permission_and_question() {
 #[test]
 fn a_session_core_takes_a_busy_claude_input_once_also_while_it_asks() {
     use crate::services::claude_tui::owner_input::with_scope;
+    use crate::services::tui_input::human_frame::history::v2::in_attempt;
     use session_host::{
         HostKind,
         registry::CoreExecution,
         registry::session_core_rig_tests::{CoreSession, FakeCore},
     };
     let _root = crate::config::TestRuntimeRootGuard::new();
-    for (kind, live) in [
-        (HostKind::HerdrCore, true),
-        (HostKind::HerdrCore, false),
-        (HostKind::Rex, true),
-        (HostKind::Rex, false),
+    for (kind, live, admitted) in [
+        (HostKind::HerdrCore, true, true),
+        (HostKind::HerdrCore, false, true),
+        (HostKind::Rex, true, true),
+        (HostKind::Rex, false, true),
+        (HostKind::Rex, true, false),
     ] {
         let (channel, core) = (7_272_571, FakeCore::start(kind));
         let (logical, nonce) = ("AgentDesk-claude-owner-core", format!("{channel:032x}"));
@@ -405,7 +407,7 @@ fn a_session_core_takes_a_busy_claude_input_once_also_while_it_asks() {
             probe_guard: None,
             operation: BusyOperation::on_pane_for_test(Arc::new(session), writer),
             session: logical.into(),
-            transcript,
+            transcript: transcript.clone(),
             channel,
             source: "discord".into(),
             author: "7".into(),
@@ -421,20 +423,35 @@ fn a_session_core_takes_a_busy_claude_input_once_also_while_it_asks() {
             Arc::new(|_| Ok(())),
             Arc::new(|_, _| Ok(())),
             Arc::new(|_| Ok(())),
-            || input.leaf()(frame.clone()),
+            || {
+                let owner = ("claude", logical, nonce.as_str(), "7");
+                let submit = || input.leaf()(frame.clone());
+                match admitted {
+                    true => in_attempt(owner, &transcript, 0, &frame, submit),
+                    false => submit(),
+                }
+            },
         );
-        let (expected, typed) = match live {
-            true => (Completion::Submitted, vec![frame]),
-            false => {
+        let (expected, typed) = match (live, admitted) {
+            (true, true) => (Completion::Submitted, vec![frame]),
+            (true, false) => {
+                let unregistered = NoKey::new(Cause::BufferUnavailable, "LoadFailed");
+                (Completion::Held(unregistered), Vec::new())
+            }
+            (false, _) => {
                 let gone = NoKey::new(Cause::PaneUnavailable, "PaneUnavailable");
                 (Completion::Held(gone), Vec::new())
             }
         };
-        assert_eq!(completion, Ok(expected), "{kind:?} live={live}");
+        assert_eq!(
+            completion,
+            Ok(expected),
+            "{kind:?} live={live} admitted={admitted}"
+        );
         assert_eq!(
             core.world().sessions[0].typed,
             typed,
-            "{kind:?} live={live}"
+            "{kind:?} live={live} admitted={admitted}"
         );
     }
 }

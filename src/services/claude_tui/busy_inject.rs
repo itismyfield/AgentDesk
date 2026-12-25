@@ -90,18 +90,8 @@ pub(super) fn transcript_submission(
                 return None;
             }
             if !has_nontext && receipt::exact(&text, expected) {
-                let kind = match record.get("type").and_then(|v| v.as_str()) {
-                    Some("queue-operation") => "enqueue",
-                    Some("user") if question_answer(&record).is_none() => "user",
-                    _ => "command",
-                };
-                let row = record.get("uuid").and_then(|v| v.as_str()).or_else(|| {
-                    record
-                        .pointer("/attachment/source_uuid")
-                        .and_then(|v| v.as_str())
-                });
-                if let Some(confirmed) = history::receipt(nonce, path, start, kind, row, expected) {
-                    return Some(confirmed);
+                if history::receipt(nonce, path, start, expected) {
+                    return Some(true);
                 }
             } else if (receipt::exact(text.trim(), expected.trim()) || !history::known(&text))
                 && receipt::take_mixed(path, nonce, &text)

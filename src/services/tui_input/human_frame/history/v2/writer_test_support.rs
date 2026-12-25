@@ -1,5 +1,94 @@
 use super::*;
 
+type Owner<'a> = (&'a str, &'a str, &'a str, &'a str);
+
+pub fn seed_old_entry(
+    (provider, session, id, author): Owner<'_>,
+    transcript: &Path,
+    offset: u64,
+    frame: &str,
+) -> Result<(), String> {
+    let source = Source {
+        target: json!({"owner": session}),
+        provider: provider.into(),
+        session_id: session.into(),
+        transcript: transcript.into(),
+        file: file_id(&stat::path(transcript).map_err(|e| e.to_string())?),
+        offset,
+        binding_watermark: None,
+    };
+    let key = Key::from(json!({"attempt": {"nonce": id}}));
+    let entry = Frame::new(author, frame).bind(&key, &source);
+    Registry::runtime()?.transaction(|state| {
+        let passive = Passive {
+            registration: None,
+            entry: Some(entry),
+            state: "retained".into(),
+            retired_at: None,
+        };
+        state.passive.push(passive.into());
+        Ok(())
+    })
+}
+
+pub fn seed_old_receipt(id: &str, kind: &str, row: &str) -> Result<(), String> {
+    Registry::runtime()?.transaction(|state| {
+        let at = (state.passive.iter())
+            .position(|p| p.entry.as_ref().is_some_and(|entry| entry.id == id))
+            .ok_or("old entry missing")?;
+        let mut slot = state.passive.item_mut(at);
+        slot.state = "settled".into();
+        let entry = slot.entry.as_mut().ok_or("old entry missing")?;
+        entry.events.push(Event {
+            key: format!("{kind}:{row}"),
+            row: Some(row.into()),
+            kind: kind.into(),
+        });
+        Ok(())
+    })
+}
+
+pub fn in_attempt<T>(
+    (provider, session, nonce, _): Owner<'_>,
+    transcript: &Path,
+    offset: u64,
+    frame: &str,
+    run: impl FnOnce() -> T,
+) -> T {
+    let target =
+        json!({"host": "herdr", "owner": session, "root": "/tmp", "execution_nonce": "run"});
+    let file = file_id(&stat::path(transcript).unwrap());
+    let key = Key::from(json!({
+        "identity": {"primary": 1, "sources": [{"message_id": 1}]},
+        "attempt": {"nonce": nonce, "provider": provider, "target": target, "source": {
+            "kind": "existing", "session_id": "native", "transcript": transcript,
+            "file": file, "offset": offset,
+        }},
+    }));
+    let source = Source {
+        target,
+        provider: provider.into(),
+        session_id: "native".into(),
+        transcript: transcript.into(),
+        file,
+        offset,
+        binding_watermark: None,
+    };
+    let context = Context {
+        ticket: Box::new(native::Ticket {
+            key,
+            channel_id: 1,
+            source: Some(source),
+            owning_episode: None,
+            extra: Default::default(),
+        }),
+        frame_hash: hash(frame),
+        class_hash: hash(frame.trim()),
+        namespace: format!("{provider}/test"),
+    };
+    with_context(context, run)
+}
+
 impl Registry {
     #[track_caller]
     pub(super) fn transaction<T>(
@@ -14,7 +103,7 @@ impl Registry {
         check: impl FnOnce(&Snapshot) -> Result<(), String>,
         apply: impl FnOnce(&mut Snapshot) -> Result<T, String>,
     ) -> Result<T, String> {
-        self.locked(false, check, apply)
+        self.locked(check, apply)
     }
     pub fn prepare(&self, namespace: &str, input: &Value) -> Result<(), String> {
         let key = json!({"identity":input["identity"],"attempt":input["attempt"]});

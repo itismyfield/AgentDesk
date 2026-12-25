@@ -180,7 +180,7 @@ fn only_settled_or_abandoned_queue_registrations_are_compacted() {
     let path = dir.path().join("native.jsonl");
     std::fs::write(&path, "").unwrap();
     let legacy = frame("legacy entry");
-    super::super::register(("claude", "history-pane", "legacy", "7"), &path, 0, &legacy).unwrap();
+    seed_old_entry(("claude", "history-pane", "legacy", "7"), &path, 0, &legacy).unwrap();
     let history = Registry::runtime().unwrap();
     let (r, x) = (key(600, &path, false), key(700, &path, false));
     let (fr, fx) = (frame("retained"), frame("abandoned"));
@@ -505,110 +505,87 @@ fn retired_evidence_is_pruned_and_read_transcripts_keep_theirs_across_a_restart(
     }
 }
 
-#[test]
-fn non_scoped_registration_survives_pruning_on_an_idle_transcript() {
-    use std::time::{Duration, SystemTime};
+fn old_entry(transcript: &Path, text: &str) -> Entry {
+    let attempt = key(880, transcript, false);
+    Frame::new("7", text).bind(&Key::from(&attempt), &source(&attempt, transcript))
+}
 
-    let root = TestRuntimeRootGuard::new();
-    let transcript = root.path().join("idle.jsonl");
-    std::fs::write(&transcript, "").unwrap();
-    let old_time = SystemTime::now() - 2 * retention::RETENTION;
-    std::fs::File::options()
-        .write(true)
-        .open(&transcript)
-        .unwrap()
-        .set_modified(old_time)
-        .unwrap();
-    let history = Registry::at(super::super::path().unwrap());
-    let old = frame("old non-scoped input");
-    let attempt = key(880, &transcript, false);
-    let mut old_entry =
-        Frame::new("7", &old).bind(&Key::from(&attempt), &source(&attempt, &transcript));
-    old_entry.id = "keyless".into();
+fn push_old(history: &Registry, entry: Entry, registered_at: Option<NonZeroU64>) {
     history
         .transaction(|state| {
-            state.passive.push(
-                Passive {
+            state.passive.push(Digested {
+                value: Passive {
                     registration: None,
-                    entry: Some(old_entry),
+                    entry: Some(entry),
                     state: "retained".into(),
                     retired_at: None,
-                }
-                .into(),
-            );
+                },
+                registered_at,
+            });
             Ok(())
         })
         .unwrap();
-    assert!(super::super::registered("keyless", &transcript, &old));
+}
 
-    let fresh = frame("new non-scoped input");
-    super::super::register(("codex", "native", "keyless", "7"), &transcript, 0, &fresh).unwrap();
-    assert!(!super::super::registered("keyless", &transcript, &old));
-
-    let shared = Registry::runtime().unwrap();
-    *shared.pruned.lock().unwrap() = None;
-    Registry::prune_idle().unwrap();
-    let reopened = Registry::at(history.path.clone());
-    reopened
-        .transaction(|state| {
-            assert_eq!(state.passive.len(), 1);
-            assert!(state.passive[0].registered_at.is_some());
-            Ok(())
-        })
+fn idle_transcript(root: &TestRuntimeRootGuard) -> PathBuf {
+    let transcript = root.path().join("idle.jsonl");
+    std::fs::write(&transcript, "").unwrap();
+    let idle_since = std::time::SystemTime::now() - 2 * retention::RETENTION;
+    let file = std::fs::File::options()
+        .write(true)
+        .open(&transcript)
         .unwrap();
-    assert!(super::super::registered("keyless", &transcript, &fresh));
-    assert!(super::super::known(&fresh));
-
-    let after_retention = SystemTime::now() + retention::RETENTION + Duration::from_secs(1);
-    reopened
-        .transaction(|state| {
-            assert_eq!(state.prune_retired(after_retention), 1);
-            Ok(())
-        })
-        .unwrap();
-    assert!(!super::super::registered("keyless", &transcript, &fresh));
+    file.set_modified(idle_since).unwrap();
+    transcript
 }
 
 #[test]
-fn non_scoped_pending_append_is_held_beyond_its_registration_grace() {
+fn an_old_registration_keeps_its_grace_on_an_idle_transcript() {
     use std::time::{Duration, SystemTime};
 
     let root = TestRuntimeRootGuard::new();
-    let transcript = root.path().join("idle-append.jsonl");
-    std::fs::write(&transcript, "").unwrap();
-    std::fs::File::options()
-        .write(true)
-        .open(&transcript)
-        .unwrap()
-        .set_modified(SystemTime::now() - 2 * retention::RETENTION)
-        .unwrap();
+    let transcript = idle_transcript(&root);
     let history = Registry::at(super::super::path().unwrap());
-    let text = frame("pending append before paste");
-    append::register(
-        ("native", "keyless-append", "7"),
-        &transcript,
-        0,
-        &text,
-        "target",
-        Some(881),
-        false,
-    )
-    .unwrap();
-    let after_retention = SystemTime::now() + retention::RETENTION + Duration::from_secs(1);
-    history
-        .transaction(|state| {
-            assert_eq!(state.prune_retired(after_retention), 0);
-            Ok(())
-        })
-        .unwrap();
-    let pending = append::projection("codex", "native", "keyless-append").unwrap();
-    assert!(!pending.bound);
-    append::mark("keyless-append", &transcript, append::Admission::Admitted).unwrap();
-    assert!(
-        append::projection("codex", "native", "keyless-append")
-            .unwrap()
-            .admitted
+    let (undated, dated) = (frame("undated old input"), frame("dated old input"));
+    let now = SystemTime::now();
+    let registered = now.duration_since(SystemTime::UNIX_EPOCH).unwrap();
+    push_old(&history, old_entry(&transcript, &undated), None);
+    push_old(
+        &history,
+        old_entry(&transcript, &dated),
+        NonZeroU64::new(registered.as_secs()),
     );
+    Registry::prune_idle().unwrap();
+    assert!(!super::super::known(&undated));
+    assert!(super::super::known(&dated));
+
+    let after_retention = now + retention::RETENTION + Duration::from_secs(2);
+    let pruned = Registry::at(history.path.clone())
+        .transaction(|state| Ok(state.prune_retired(after_retention)))
+        .unwrap();
+    assert_eq!(pruned, 1);
+    assert!(!super::super::known(&dated));
+}
+
+#[test]
+fn an_old_unbound_append_is_held_until_its_row_is_known() {
+    let root = TestRuntimeRootGuard::new();
+    let transcript = idle_transcript(&root);
+    for (receipt, pruned) in [(Value::Null, 0), (json!({"row": "row", "start": 0}), 1)] {
+        let mut entry = old_entry(&transcript, "pending append before paste");
+        entry.append = Some(json!({"receipt": receipt}));
+        let mut state = Snapshot::default();
+        state.passive.push(
+            Passive {
+                registration: None,
+                entry: Some(entry),
+                state: "retained".into(),
+                retired_at: None,
+            }
+            .into(),
+        );
+        assert_eq!(state.prune_retired(std::time::SystemTime::now()), pruned);
+    }
 }
 
 #[test]
