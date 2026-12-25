@@ -208,11 +208,21 @@ async fn build_trusted_target_with_resolver(
         .nodes
         .get(owner_instance_id)
         .ok_or(TrustedTargetError::MissingConfig)?;
-    let configured = node_config
-        .trusted_forward_origin
-        .as_deref()
-        .ok_or(TrustedTargetError::MissingConfig)
-        .and_then(|raw| parse_origin(raw, TrustedTargetError::InvalidConfiguredOrigin))?;
+    let configured = checked_origin(
+        node_config.trusted_forward_origin.as_deref(),
+        advertised_origin,
+    )?;
+    resolve_target(owner_instance_id, node_config, configured, resolver).await
+}
+
+pub(super) fn checked_origin(
+    origin: Option<&str>,
+    advertised_origin: &str,
+) -> Result<Url, TrustedTargetError> {
+    let configured = parse_origin(
+        origin.ok_or(TrustedTargetError::MissingConfig)?,
+        TrustedTargetError::InvalidConfiguredOrigin,
+    )?;
     let advertised = parse_origin(
         advertised_origin,
         TrustedTargetError::InvalidAdvertisedOrigin,
@@ -220,7 +230,27 @@ async fn build_trusted_target_with_resolver(
     if canonical_origin(&configured) != canonical_origin(&advertised) {
         return Err(TrustedTargetError::OriginMismatch);
     }
+    Ok(configured)
+}
 
+pub(super) async fn probe_destination(
+    id: &str,
+    node: &ClusterNodeConfig,
+) -> Result<TrustedForwardTarget, TrustedTargetError> {
+    let raw = node
+        .trusted_forward_origin
+        .as_deref()
+        .ok_or(TrustedTargetError::MissingConfig)?;
+    let origin = parse_origin(raw, TrustedTargetError::InvalidConfiguredOrigin)?;
+    resolve_target(id, node, origin, &SystemForwardDnsResolver).await
+}
+
+async fn resolve_target(
+    owner_instance_id: &str,
+    node_config: &ClusterNodeConfig,
+    configured: Url,
+    resolver: &dyn ForwardDnsResolver,
+) -> Result<TrustedForwardTarget, TrustedTargetError> {
     let port = configured
         .port_or_known_default()
         .ok_or(TrustedTargetError::InvalidConfiguredOrigin)?;

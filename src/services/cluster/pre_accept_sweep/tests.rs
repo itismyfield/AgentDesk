@@ -155,7 +155,7 @@ async fn pre_accept_sweep_observes_forwarding_expiry_after_worker_lock_wait_pg()
     let id = format!("sweep-remote-{}", uuid::Uuid::new_v4());
     let origin = "http://127.0.0.1:1";
     let mut node = modern_node(&id);
-    node["capabilities"]["agentdesk_api"]["base_url"] = json!(origin);
+    node["capabilities"]["agentdesk_api"] = json!({"base_url":origin,"node_probe_v1":true});
     node["api_base_url"] = json!(origin);
     let cache = ScopedReadinessProbe::verified(&id, origin, Utc::now().timestamp_millis() + 60_000);
     assert!(super::super::readiness::evaluate_declared(&node, "claude", Some("default")).eligible);
@@ -242,7 +242,7 @@ async fn adopted_input_runs_on_a_node_without_login_while_ordinary_input_is_refu
         .execute(pool)
         .await?;
     sqlx::query("UPDATE worker_nodes SET capabilities=jsonb_set(capabilities,'{execution_readiness,providers,claude,credential_profiles,default}','false') || $1 WHERE instance_id='mac-b'")
-        .bind(json!({"execution_readiness_version":1,"agentdesk_api":{"base_url":origin}}))
+        .bind(json!({"execution_readiness_version":1,"agentdesk_api":{"base_url":origin,"node_probe_v1":true}}))
         .execute(pool)
         .await?;
     adopt_on(pool, runtime.path(), THREAD, "mac-b").await?;
