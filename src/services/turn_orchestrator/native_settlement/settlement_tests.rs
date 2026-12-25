@@ -841,33 +841,48 @@ mod store {
     fn format_four_preserves_receipt_and_pending_effect_across_two_reopens() {
         let (dir, root, file) = owned_root();
         let mut store = open(&root, Budget::default()).unwrap();
+        let settled = SettlementEvent::Effect(EffectEvent::Outcome {
+            attempt: id("a"),
+            command: executed(20),
+            capture: Box::new(EffectCapture {
+                row: None,
+                proof: None,
+                joined: Vec::new(),
+                origins: Vec::new(),
+                confirmed_at: chrono::Utc::now(),
+                reason: EffectReason::Outcome,
+            }),
+        });
         for event in [
             targeted(plan_for("a", 1, 42), "run"),
             on("a", BindSource(handle(1))),
             on("a", MarkKeyed),
             on("a", claim(1, 20)),
             planned("b", 2),
-            SettlementEvent::Effect(EffectEvent::Outcome {
-                attempt: id("a"),
-                command: executed(20),
-                capture: Box::new(EffectCapture {
-                    row: None,
-                    proof: None,
-                    joined: Vec::new(),
-                    origins: Vec::new(),
-                    confirmed_at: chrono::Utc::now(),
-                    reason: EffectReason::Outcome,
-                }),
-            }),
+            settled.clone(),
         ] {
             commit(&mut store, event).unwrap();
         }
+        let mut forged = store.settlement().committed.clone();
         drop(store);
-        let disk: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        let saved = std::fs::read(&file).unwrap();
+        let disk: serde_json::Value = serde_json::from_slice(&saved).unwrap();
         assert_eq!(disk["format"], 4);
         assert_eq!(disk["state"]["rows"].as_array().unwrap().len(), 1);
         assert_eq!(disk["state"]["effects"].as_array().unwrap().len(), 1);
+        let stored = &disk["state"]["effects"][0][1]["outcome"];
+        assert_eq!(stored["disposition"], "Executed");
+        if let AttemptPhase::OutcomeCommitted { outcome, .. } =
+            &mut forged.attempts.get_mut(&id("a")).unwrap().phase
+        {
+            outcome.disposition = Disposition::Failed;
+        }
+        write_snapshot(&file, "codex", CHANNEL, EPOCH, &forged);
+        assert_eq!(
+            open(&root, Budget::default()).err(),
+            Some(StoreError::Corrupt("native effect outcome mismatch".into()))
+        );
+        std::fs::write(&file, saved).unwrap();
         for pass in 0..2 {
             let mut store = open(&root, Budget::default()).unwrap();
             assert_eq!(
@@ -904,6 +919,17 @@ mod store {
                 assert_eq!(store.settlement().pending_effects().count(), 0);
             }
         }
+        let mut store = open(&root, Budget::default()).unwrap();
+        assert_eq!(phase(&store, "a"), Some("CleanupDone"));
+        for event in [
+            settled,
+            SettlementEvent::Effect(EffectEvent::Claim(id("a"))),
+        ] {
+            assert_eq!(commit(&mut store, event), Ok(None));
+        }
+        assert_eq!(store.settlement().pending_effects().count(), 0);
+        assert_eq!(store.settlement().effect_claim(&id("a")), None);
+        drop(store);
         drop(root);
         drop(dir);
     }
