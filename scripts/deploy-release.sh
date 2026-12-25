@@ -191,7 +191,6 @@ SOURCE_PROVENANCE_PENDING=""
 PEER_LEG_LAUNCHED=0
 PEER_VERDICT_MARKER="unknown"
 DEPLOY_BUILT_SOURCE_SHA=""
-DEPLOY_CI_GREEN_SHA=""
 CAMPAIGN_LEDGER_SELECTED_ID="${AGENTDESK_CAMPAIGN_LEDGER_ID:-}"
 CAMPAIGN_LEDGER_RUN="${AGENTDESK_CAMPAIGN_LEDGER_RUN:-}"
 CAMPAIGN_LEDGER_STARTED="${AGENTDESK_CAMPAIGN_LEDGER_STARTED:-}"
@@ -881,7 +880,6 @@ fi
 # transcript carries NO terminal marker, which is the truth — there is no verdict
 # yet. A refused peer exits non-zero and the EXIT trap prints DEPLOY FAILED instead.
 _finish_cluster_stage_with_smoke "$@" || exit 1
-_sync_deployed_release_guides || exit 1
 if [ -n "${CAMPAIGN_LEDGER_OLD_BOOT:-}" ]; then
     campaign_ledger_finish 2>/dev/null || echo "△ Campaign deploy-check evidence was not accepted; the rollout is unchanged."
 fi

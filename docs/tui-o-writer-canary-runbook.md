@@ -227,7 +227,9 @@ be marked reported, or the reporting step may have failed.
 ## 8. Roll back after re-post activation
 
 An older binary that cannot read the `not_sent` ledger tag stops the channel writer with ledger
-damage if it encounters that tag. Stopping the host must be followed by request completion and
+damage if it encounters that tag. A binary that reads the tag but predates #7651 allows one counted
+retry record per piece, so it stops the channel on the retry recorded after a `not_sent` retry; the
+check below refuses it as an older binary too. Stopping the host must be followed by request completion and
 writer quiescence: a request waiting after HTTP 429 can still append `not_sent` while stopping.
 Follow these steps in order before selecting that older binary:
 

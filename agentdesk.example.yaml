@@ -129,8 +129,6 @@ shared_prompt: "~/.adk/release/config/agents/_shared.prompt.md"
 #       token_env_var: "EXAMPLE_MCP_TOKEN"
 mcp_servers: {}
 
-review_mcp_allowlist: []
-
 agents:
   - id: ch-td
     kind: null
@@ -238,7 +236,6 @@ memory:
   shared_knowledge_injection: auto
   file:
     sak_path: "memories/shared-agent-knowledge/shared_knowledge.md"
-    sam_path: "memories/shared-agent-memory"
     ltm_root: "memories/long-term"
   mcp:
     endpoint: "http://127.0.0.1:8765"
@@ -342,7 +339,6 @@ routines:
 #   hardcoded numeric IDs.
 # - provider_suffix_map: overlays registry defaults. Add or replace a key;
 #   use null to remove a suffix. Empty preserves all registry defaults.
-# - provider_options: reserved compatibility field; currently no runtime effect.
 # - default_provider: provider used when nothing else hints (empty = registry
 #   default, currently `claude`).
 onboarding:
@@ -356,7 +352,6 @@ onboarding:
     "-cc": claude
     "-cdx": codex
     "-ag": antigravity
-  provider_options: []
   default_provider: claude
 
 # agentdesk.yaml 변경을 감시해 hot-swappable 설정을 재적용합니다. 기본값은 true입니다.

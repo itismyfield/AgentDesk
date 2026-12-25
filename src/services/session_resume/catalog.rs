@@ -13,7 +13,6 @@ use super::PreviousSessionCandidate;
 use crate::services::claude_tui::transcript_tail::{
     claude_project_dir_candidates_for_cwd, default_claude_home,
 };
-use crate::services::session_selector_validity::Probe;
 use crate::services::tui_input::human_frame::history::v2::transcript_evidence;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -133,26 +132,8 @@ fn validate_codex_target(
     now: SystemTime,
 ) -> Result<(), CodexTargetFailure> {
     use crate::services::codex_tui::session::prove_codex_rollout_by_session_id;
-    let path =
-        prove_codex_rollout_by_session_id(Some(id), Some(cwd), sessions).map_err(|reason| {
-            let proof = (reason["missing"] == "rollout_for_session_id")
-                .then(|| {
-                    Probe::in_home(
-                        "codex",
-                        PathBuf::from(cwd),
-                        id.to_owned(),
-                        sessions.and_then(Path::parent).map(Path::to_path_buf),
-                        prove_codex_rollout_by_session_id,
-                    )?
-                    .expired(now)
-                })
-                .flatten();
-            if proof.is_some() {
-                CodexTargetFailure::Expired
-            } else {
-                CodexTargetFailure::TranscriptMissing
-            }
-        })?;
+    let path = prove_codex_rollout_by_session_id(Some(id), Some(cwd), sessions)
+        .map_err(|_| CodexTargetFailure::TranscriptMissing)?;
     match transcript_evidence::inspect(&path, now) {
         Ok(Some((_, _, false))) => Ok(()),
         Ok(Some(_)) => Err(CodexTargetFailure::Expired),
