@@ -1,4 +1,4 @@
-use crate::utils::redact::ESCAPE_END;
+use crate::utils::redact::{ESCAPE_END, VALUE_UNIT};
 use regex::Regex;
 use std::collections::HashSet;
 use std::sync::LazyLock;
@@ -11,7 +11,7 @@ pub fn redact_sensitive_for_placeholder(input: &str) -> String {
         .expect("valid key regex")
     });
     static BEARER_RE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(&format!(r"(?i)(\b|{ESCAPE_END})Bearer\s+\S+"))
+        Regex::new(&format!(r"(?i)(\b|{ESCAPE_END})(?:Bearer\s+(?:{ESCAPE_END}|\s)*)+(?:[ \t]*[:=][ \t]+|{VALUE_UNIT})+"))
             .expect("valid bearer token regex")
     });
     static EMAIL_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -162,7 +162,18 @@ mod tests {
                 concat!(r"\u001b[31m", "sk-", "ant-fixture0001abc"),
                 r"\u001b[31m***",
             ),
-            (r"key\nBearer fixture-token", r"key\nBearer ***"),
+            (
+                r#"{"a":"x\nBearer fixture-1\tBearer fixture-2","b":"Bearer fixture-3"}"#,
+                r#"{"a":"x\nBearer ***\tBearer ***","b":"Bearer ***"}"#,
+            ),
+            (
+                "\x1b[31mBearer fixture-1\x1b[0mBearer \x1b[1mfixture-2,Bearer fixture-3",
+                "\x1b[31mBearer ***\x1b[0mBearer ***,Bearer ***",
+            ),
+            (
+                r#"Bearer "fixture-1" Bearer \"fixture-2\" Bearer fix\/ture\u002B3"#,
+                r#"Bearer ***" Bearer ***\" Bearer ***"#,
+            ),
             (
                 r"dir\risk-assessment_v2 \task-notification \disk-usage-report",
                 r"dir\risk-assessment_v2 \task-notification \disk-usage-report",
