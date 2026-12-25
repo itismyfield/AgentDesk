@@ -337,18 +337,23 @@ async fn run_scheduler_loop(
     }
     write_metrics(store, initial).await;
 
-    let mut completed_runs = 0usize;
+    let mut remaining = max_completed_runs.unwrap_or(usize::MAX);
     loop {
         let now = Utc::now();
+        let mut pending = MetricBatch::new();
         for (job, record, next) in &mut next_runs {
             if now < *next {
                 continue;
             }
-            *next = run_job_once(pg_pool, job, record, store).await;
-            completed_runs = completed_runs.saturating_add(1);
-            if max_completed_runs.is_some_and(|limit| completed_runs >= limit) {
-                return;
+            (*next, pending) = run_job(pg_pool, job, record, store, pending).await;
+            remaining = remaining.saturating_sub(1);
+            if remaining == 0 {
+                break;
             }
+        }
+        write_metrics(store, pending).await;
+        if remaining == 0 {
+            return;
         }
         let due = next_runs.iter().map(|(_, _, next)| *next);
         tokio::time::sleep(next_scheduler_delay(Utc::now(), due)).await;
@@ -365,27 +370,22 @@ fn next_scheduler_delay(
     })
 }
 
-async fn run_job_once(
+async fn run_job(
     pg_pool: &PgPool,
     job: &MaintenanceJob,
     record: &str,
     store: &dyn MaintenanceJobStore,
-) -> DateTime<Utc> {
+    mut pending: MetricBatch,
+) -> (DateTime<Utc>, MetricBatch) {
     let start = Instant::now();
     tracing::info!(
         job = job.name,
         every_ms = duration_millis_i64(job.every),
         "maintenance job started"
     );
-    write_metrics(
-        store,
-        [
-            (kv_key(record, "last_status"), "running".into()),
-            (kv_key(record, "last_started_ms"), millis(Utc::now())),
-        ]
-        .into(),
-    )
-    .await;
+    pending.insert(kv_key(record, "last_status"), "running".into());
+    pending.insert(kv_key(record, "last_started_ms"), millis(Utc::now()));
+    write_metrics(store, pending).await;
 
     let timeout = 10 * MINUTE;
     let result = tokio::time::timeout(timeout, (job.run)(pg_pool.clone()))
@@ -413,7 +413,6 @@ async fn run_job_once(
     if outcome == "error" {
         completed.insert(kv_key(record, "failure_count"), "1".into());
     }
-    write_metrics(store, completed).await;
     if outcome == "ok" {
         tracing::info!(
             job = job.name,
@@ -424,7 +423,7 @@ async fn run_job_once(
     } else {
         tracing::warn!(job = job.name, duration_ms, outcome, error = %message, "maintenance job completed");
     }
-    next
+    (next, completed)
 }
 
 async fn write_metrics(store: &dyn MaintenanceJobStore, metrics: MetricBatch) {
@@ -490,6 +489,16 @@ mod registry_membership_tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Mutex, PoisonError};
+
+    async fn run_job_once(
+        pool: &PgPool,
+        job: &MaintenanceJob,
+        record: &str,
+        store: &dyn MaintenanceJobStore,
+    ) {
+        let (_, completed) = run_job(pool, job, record, store, MetricBatch::new()).await;
+        write_metrics(store, completed).await;
+    }
 
     #[test]
     fn static_registry_includes_disk_gc_jobs() {
@@ -653,6 +662,54 @@ mod registry_membership_tests {
             MAINTENANCE_IDLE_FALLBACK
         );
         assert_eq!(next_scheduler_delay(now, [now].into_iter()), Duration::ZERO);
+    }
+
+    #[tokio::test]
+    async fn coincident_jobs_publish_completion_and_start_atomically_pg() {
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let first = job(
+            "first",
+            DAY,
+            EXTRA_STAGGER_PER_JOB.as_secs(),
+            WorkerLocal,
+            |_| async { Ok(()) },
+        );
+        let second = job("second", DAY, 0, WorkerLocal, |pool| async move {
+            let (atomic, next, finished, status): (bool, String, String, String) = sqlx::query_as(
+                "SELECT n.xmin = s.xmin AND n.xmin = f.xmin, n.value, f.value, s.value
+                 FROM kv_meta n, kv_meta f, kv_meta s
+                 WHERE n.key = 'maintenance_job:first:node-a:next_run_ms'
+                   AND f.key = 'maintenance_job:first:node-a:last_run_ms'
+                   AND s.key = 'maintenance_job:second:node-a:last_status'",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(status, "running");
+            assert_eq!(
+                next.parse::<i64>().unwrap(),
+                finished.parse::<i64>().unwrap() + duration_millis_i64(DAY)
+            );
+            assert!(
+                atomic,
+                "separate commits expose a gap between consecutive jobs"
+            );
+            Ok(())
+        });
+        run_scheduler_loop(
+            &pool,
+            &[first, second],
+            WorkerLocal,
+            "node-a",
+            &pool,
+            Some(2),
+        )
+        .await;
+        let rows = pool.load().await.unwrap();
+        assert_eq!(rows["maintenance_job:second:node-a:last_status"], "ok");
+        pool.close().await;
+        db.drop().await;
     }
 
     #[tokio::test]
