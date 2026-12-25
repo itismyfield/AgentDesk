@@ -299,6 +299,7 @@ def _org_home(root, provider, claude_login):
 
 
 def build_org(root: Path, profile: dict, claude_login=None) -> dict:
+    peers = profile["features"].get("peer_agents", False)
     return {
         "version": 1, "name": "Isolated test instance",
         "provider_auth_profiles": {
@@ -310,11 +311,11 @@ def build_org(root: Path, profile: dict, claude_login=None) -> dict:
             provider: {"display_name": f"Test {provider.title()}", "provider": provider,
                        "prompt_file": str(root / "config/agents" / f"{provider}.md"),
                        "workspace": str(root / "home/workspaces" / provider),
-                       "peer_agents": False, "auth_profile": f"test-{provider}"}
+                       "peer_agents": peers, "auth_profile": f"test-{provider}"}
             for provider in PROVIDERS
         },
         "channels": {"by_id": {
-            channel: {"agent": provider, "provider": provider, "peer_agents": False,
+            channel: {"agent": provider, "provider": provider, "peer_agents": peers,
                       "workspace": str(root / "home/workspaces" / provider), "auth_profile": f"test-{provider}"}
             for provider, channel in zip(PROVIDERS, profile["channels"])
         }},
@@ -335,6 +336,7 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
                  instance_id: str) -> dict:
     features = profile["features"]
     channels = profile["channels"]
+    peers = features.get("peer_agents", False)
     ids = [int(channel) for channel in channels]
     herdr_claude = features.get("herdr_claude") is True
     herdr_codex = features.get("herdr_codex") is True
@@ -345,12 +347,14 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
     agents = []
     bots = {}
     for provider, channel in zip(PROVIDERS, channels):
+        agent = features.get("claude_agent", {}) if provider == "claude" else {}
         agents.append({
             "id": provider,
             "name": f"Test {provider.title()}",
             "provider": provider,
             "auth_profile": f"test-{provider}",
-            "peer_directory": False,
+            **({"kind": "secretary"} if agent.get("kind") == "secretary" else {}),
+            "peer_directory": peers,
             "peer_keywords": [],
             "preferred_intake_node_labels": [],
             "channels": {provider: {
@@ -358,9 +362,10 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
                 "provider": provider,
                 "auth_profile": f"test-{provider}",
                 "runtime": "tui",
-                "peer_agents": False,
+                "peer_agents": peers,
                 "workspace": str(root / "home/workspaces" / provider),
                 **CHANNEL_MODELS[provider],
+                **({"model": agent["model"]} if "model" in agent else {}),
                 "prompt_file": str(root / "config" / "agents" / f"{provider}.md"),
             }},
         })

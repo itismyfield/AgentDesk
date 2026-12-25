@@ -53,6 +53,7 @@ pub struct AttachRoutineBody {
     pub next_due_at: Option<DateTime<Utc>>,
     pub checkpoint: Option<Value>,
     pub discord_thread_id: Option<String>,
+    pub source_message_url: Option<String>,
     pub execution_mode: Option<String>,
     pub runner: Option<Value>,
     #[serde(default, deserialize_with = "deserialize_patch_field")]
@@ -76,6 +77,8 @@ pub struct PatchRoutineBody {
     checkpoint: Option<Option<Value>>,
     #[serde(default, deserialize_with = "deserialize_patch_field")]
     discord_thread_id: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_patch_field")]
+    source_message_url: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_patch_field")]
     execution_mode: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_patch_field")]
@@ -127,6 +130,7 @@ impl PatchRoutineBody {
             execution_definition,
             agent_id: self.agent_id.flatten(),
             post_prompt: self.post_prompt.flatten(),
+            source_message_url: self.source_message_url,
             name: self.name,
             schedule: self.schedule,
             next_due_at: self.next_due_at,

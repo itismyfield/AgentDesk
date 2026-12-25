@@ -45,6 +45,7 @@ fn routine(script_ref: &str, strategy: &str, thread: Option<&str>) -> NewRoutine
         discord_thread_id: thread.map(str::to_string),
         timeout_secs: None,
         post_prompt: None,
+        source_message_url: None,
     }
 }
 
@@ -880,6 +881,51 @@ fn posted_bodies(mock: &MockDiscord, channel: u64) -> Vec<String> {
             body["content"].as_str().unwrap().to_owned()
         })
         .collect()
+}
+
+pub(crate) async fn assert_source_handoff(
+    store: &RoutineStore,
+    run: crate::services::routines::store::ClaimedRoutineRun,
+    dir: &std::path::Path,
+    thread: bool,
+    source: Option<&str>,
+) {
+    let spec = run_spec(store.pool(), &run.run_id).await;
+    assert_eq!(spec["post_prompt"], thread);
+    assert_eq!(
+        spec.get("source_message_url").cloned(),
+        source.map(Value::from)
+    );
+    let body = "  점검 본문\n다음 줄  ";
+    let expected = source.map_or_else(|| body.to_string(), |url| format!("{url}\n{body}"));
+    let (loader, script_ref) = input_script(dir, body);
+    assert_eq!(script_ref, run.script_ref);
+    let mock = input_discord(None).await;
+    let bot = InputBotHttp::new(mock.http.clone());
+    let outcome = crate::services::routines::execute_claimed_script_run(
+        store,
+        &loader,
+        Some(&bot),
+        run.clone(),
+        false,
+        None,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(outcome.status, "succeeded", "{:?}", outcome.error);
+    let channel = if thread { FIRST_THREAD } else { PARENT };
+    let posts = posted_bodies(&mock, channel);
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0].contains("점검 본문"), thread);
+    assert_eq!(
+        posts[0].matches("https://discord.com/channels/").count(),
+        usize::from(thread && source.is_some())
+    );
+    if thread {
+        assert!(posted_bodies(&mock, PARENT).is_empty());
+    }
+    bot.assert_start(channel, &expected, &run.routine_id, &run.run_id, 1);
 }
 
 fn assert_non_turn(body: &str) {
