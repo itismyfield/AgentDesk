@@ -10,7 +10,9 @@ use std::{
 
 use super::{
     CancelToken, ChannelId, ExecutionContext, HeadlessTurnStartError, IntakeExecution, MessageId,
-    ProviderKind, SharedData, intake_turn::replay_start::SetupError, serenity,
+    ProviderKind, SharedData,
+    intake_turn::replay_start::{SetupError, TRANSITION_BUSY},
+    serenity,
 };
 use crate::services::agy_acp::{ProviderTurnRequest, ToolPolicy};
 use crate::services::cluster::intake_router_hook::owner_record::output::{self, Origin, Scope};
@@ -349,7 +351,7 @@ impl Candidate {
             .as_deref()
             .ok_or("agy recorded session key is unavailable")?;
         let transition = UnplacedLease::try_acquire(shared.as_ref(), self.destination)
-            .map_err(|_| "agy recorded channel transition busy")?;
+            .map_err(|_| TRANSITION_BUSY)?;
         let gateway = (&self.channel.gate, self.channel.epoch.get());
         let (placement, host) = prepare_recorded(
             &self.channel.root,
@@ -1917,40 +1919,18 @@ mod tests {
                 && !notice.contains("유실되지 않습니다"),
             "{notice}"
         );
-        let logs = QueueLogs::default();
-        let writer = logs.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_ansi(false)
-            .without_time()
-            .with_writer(move || writer.clone())
-            .finish();
-        crate::logging::test_capture::pin_callsite_interest();
-        {
-            let _capture = tracing::subscriber::set_default(subscriber);
-            crate::services::discord::queue_dispatch::kickoff::leave_queue_idle(
-                &shared, &provider, channel, &snapshot,
-            )
-            .await;
-        }
-        let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+        let selected = crate::services::discord::mailbox_ops::idle_queue_take_next_soft_if_ready(
+            &shared, &provider, channel,
+        )
+        .await;
+        assert!(selected.intervention.is_none());
         assert!(
-            logs.contains("KICKOFF:") && !logs.contains("recovery remains armed"),
-            "{logs}"
+            mailbox_snapshot(&shared, channel)
+                .await
+                .intervention_queue
+                .iter()
+                .any(|item| item.message_id == input.message_id)
         );
-    }
-
-    #[derive(Clone, Default)]
-    struct QueueLogs(Arc<std::sync::Mutex<Vec<u8>>>);
-
-    impl std::io::Write for QueueLogs {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -2031,6 +2011,11 @@ mod tests {
             else {
                 break;
             };
+            if attempt == 0 {
+                crate::services::turn_orchestrator::ChannelMailboxRegistry::fail_next_marker_settle(
+                    channel,
+                );
+            }
             let cancel = start(&taken).await;
             let mut state = ExecutionContext::new(
                 provider.clone(),
@@ -2101,11 +2086,13 @@ mod tests {
         channel: ChannelId,
         message: MessageId,
         outbox: Option<i64>,
+        pool: Option<sqlx::PgPool>,
     ) -> (Arc<SharedData>, ExecutionContext, Arc<CancelToken>) {
         use crate::services::discord::{
-            increment_global_active, mailbox_try_start_turn, make_shared_data_for_tests,
+            increment_global_active, mailbox_try_start_turn,
+            make_shared_data_for_tests_with_storage,
         };
-        let mut shared = make_shared_data_for_tests();
+        let mut shared = make_shared_data_for_tests_with_storage(pool);
         let provider = ProviderKind::Antigravity;
         Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
         let cancel = Arc::new(CancelToken::new());
@@ -2133,13 +2120,135 @@ mod tests {
         (shared, state, cancel)
     }
 
+    fn kicks_at(channel: ChannelId) -> (tokio::sync::mpsc::UnboundedReceiver<()>, impl Drop) {
+        use crate::services::discord::{IdleQueueKickoffChannelOutcome, queue_io};
+        let (kicked, kicks) = tokio::sync::mpsc::unbounded_channel();
+        let hook = queue_io::set_idle_queue_kick_hook_for_tests(Arc::new(move |_, _, at, _| {
+            let kicked = kicked.clone();
+            Box::pin(async move {
+                if at == channel {
+                    let _ = kicked.send(());
+                }
+                Some(IdleQueueKickoffChannelOutcome::default())
+            })
+        }));
+        (kicks, hook)
+    }
+
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn input_behind_a_capped_agy_setup_runs_next() {
+        use crate::services::discord::{busy_followup_retry_store as retry, mailbox_snapshot};
+        use crate::services::turn_orchestrator::ChannelMailboxRegistry;
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let channel = ChannelId::new(10_196_911);
+        let (capped, waiting) = (MessageId::new(10_196_921), MessageId::new(10_196_922));
+        let provider = ProviderKind::Antigravity;
+        let (shared, state, cancel) = unsettled_input(channel, capped, None, None).await;
+        let persistence = crate::services::discord::queue_dispatch::persistence_context(
+            &shared, &provider, channel,
+        );
+        shared
+            .mailbox(channel)
+            .replace_queue(
+                vec![ChannelMailboxRegistry::queued_for_test(waiting.get())],
+                persistence,
+            )
+            .await;
+        for _ in 1..retry::MAX_BUSY_RETRY_COUNT {
+            retry::record_attempt(
+                &provider,
+                (channel.get(), capped.get(), 0),
+                &[],
+                Duration::ZERO,
+            )
+            .unwrap();
+        }
+        let (mut kicks, _hook) = kicks_at(channel);
+        super::super::intake_turn::replay_start::hand_back_setup(
+            &shared,
+            &state,
+            &cancel,
+            Duration::ZERO,
+            "session_mismatch".into(),
+            |_, _, _| std::future::ready(Ok(MessageId::new(1))),
+        )
+        .await
+        .unwrap();
+        let queue = mailbox_snapshot(&shared, channel).await.intervention_queue;
+        assert_eq!(
+            queue.iter().map(|next| next.message_id).collect::<Vec<_>>(),
+            [capped, waiting]
+        );
+        tokio::time::timeout(Duration::from_secs(1), kicks.recv())
+            .await
+            .expect("the runnable input behind a capped one starts");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn held_input_waits_for_its_unbound_session_row_pg() {
+        use crate::db::dispatched_sessions::hosted_execution::{
+            HostedOwner, HostedState, test_support,
+        };
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        for (index, stored) in [false, true].into_iter().enumerate() {
+            let channel = ChannelId::new(10_196_941 + index as u64);
+            let message = MessageId::new(10_196_951 + index as u64);
+            let (shared, state, cancel) =
+                unsettled_input(channel, message, None, Some(pool.clone())).await;
+            let owner = HostedOwner {
+                provider: ProviderKind::Antigravity.as_str().into(),
+                discord_token_hash: shared.token_hash.clone(),
+                ..test_support::owner(&channel.to_string())
+            };
+            let nonce = uuid::Uuid::new_v4().simple().to_string();
+            let pending = test_support::record(&owner, &nonce, HostedState::Pending);
+            if stored {
+                test_support::insert_session(&pool, &pending).await;
+            }
+            let _hub = crate::services::discord::pg_wakeup::listening_for_tests(&pool).await;
+            let (mut kicks, _hook) = kicks_at(channel);
+            super::super::intake_turn::replay_start::hand_back_setup(
+                &shared,
+                &state,
+                &cancel,
+                Duration::ZERO,
+                "setup_incomplete".into(),
+                |_, _, _| std::future::ready(Ok(MessageId::new(1))),
+            )
+            .await
+            .unwrap();
+            assert!(
+                tokio::time::timeout(Duration::from_millis(500), kicks.recv())
+                    .await
+                    .is_err(),
+                "stored={stored}: nothing changed yet"
+            );
+            if stored {
+                sqlx::query("UPDATE sessions SET hosted_execution = NULL WHERE channel_id = $1")
+                    .bind(channel.to_string())
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            } else {
+                test_support::insert_session(&pool, &pending).await;
+            }
+            tokio::time::timeout(Duration::from_secs(5), kicks.recv())
+                .await
+                .expect("the session row change wakes the held input");
+        }
+        pool.close().await;
+        db.drop().await;
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn unsettled_stage_two_headless_returns_conflict_without_discord_requeue() {
         use crate::services::discord::mailbox_snapshot;
         let _root = crate::config::TestRuntimeRootGuard::new();
         let channel = ChannelId::new(9474201);
         let message = MessageId::new(9474202);
-        let (shared, mut state, cancel) = unsettled_input(channel, message, None).await;
+        let (shared, mut state, cancel) = unsettled_input(channel, message, None, None).await;
         state.input_origin_ids = vec!["routine-origin".into()];
         state.silent_turn = true;
         let actor = shared.clone();
@@ -2191,7 +2300,8 @@ mod tests {
             Box::pin(async move {
                 let channel = request.channel_id;
                 let (shared, state, cancel) =
-                    unsettled_input(channel, request.user_msg_id, request.intake_outbox_id).await;
+                    unsettled_input(channel, request.user_msg_id, request.intake_outbox_id, None)
+                        .await;
                 let outcome = super::super::intake_turn::replay_start::defer_unsettled_setup(
                     http,
                     &shared,

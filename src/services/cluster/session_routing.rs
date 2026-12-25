@@ -46,6 +46,7 @@ pub(crate) fn node_capabilities(config: &crate::config::Config) -> Value {
     let mut capabilities = cluster_capabilities_with_worker_api(&config.cluster);
     capabilities["cluster_heartbeat_interval_secs"] =
         config.cluster.heartbeat_interval_secs.max(1).into();
+    capabilities["cluster_lease_ttl_secs"] = config.cluster.lease_ttl_secs.max(1).into();
     capabilities
 }
 

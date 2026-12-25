@@ -30,46 +30,6 @@ pub(in crate::services::discord) async fn clear_from_component(
     }
 }
 
-/// After `!stop`, kicks the deferred idle-queue drain so input preserved across the cancel
-/// starts without waiting for the next message, as the REST cancel path does.
-pub(super) fn schedule_text_stop_pending_queue_drain(
-    shared: &Arc<SharedData>,
-    provider: &crate::services::provider::ProviderKind,
-    channel_id: serenity::ChannelId,
-    stop_source: &'static str,
-) {
-    let shared = shared.clone();
-    let provider = provider.clone();
-    tokio::spawn(async move {
-        if let Some(registry) = crate::services::discord::health::registry_for(&shared) {
-            let _ = super::super::health::schedule_pending_queue_drain_after_cancel(
-                registry.as_ref(),
-                provider.as_str(),
-                channel_id,
-                stop_source,
-            )
-            .await;
-            return;
-        }
-
-        let snapshot = shared
-            .mailbox(channel_id)
-            .snapshot()
-            .await
-            .intervention_queue
-            .len();
-        if snapshot == 0 {
-            return;
-        }
-        super::super::schedule_deferred_idle_queue_kickoff(
-            shared,
-            provider,
-            channel_id,
-            stop_source,
-        );
-    });
-}
-
 /// Runs `!clear`, `!restart` and `!stop` and answers a removed command name with its
 /// replacement. `Ok(false)` means the text is not a command and is ordinary chat.
 pub(in crate::services::discord) async fn handle_text_command(

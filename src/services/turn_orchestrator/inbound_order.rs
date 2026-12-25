@@ -5,19 +5,12 @@ use std::time::{Duration, Instant};
 use poise::serenity_prelude::MessageId;
 
 use super::{
-    ActiveTurnKind, ChannelMailboxState, PENDING_USER_DISPATCH_MAX_YIELDS,
-    clear_pending_user_dispatch, pending_dispatch_lease_is_orphaned,
-    record_valve_cleared_pending_dispatch,
+    ActiveTurnKind, ChannelMailboxState, clear_pending_user_dispatch,
+    pending_dispatch_lease_is_orphaned, record_valve_cleared_pending_dispatch,
 };
 
-/// How long the drain may fail to advance, counting only time the slot stood
-/// free for it to use, before an inbound claim stops waiting behind queued
-/// work. The idle-queue backstop runs every 60s, so three missed rounds mean
-/// the drain is wedged and holding arrivals back only feeds the overflow cap.
 pub(super) const INBOUND_ORDER_FAIL_OPEN_AFTER: Duration = Duration::from_secs(3 * 60);
 
-/// How often one head may come back to the queue front without claiming the slot
-/// and still wipe the stall clock: one return per backstop round the window spans.
 const RESTORES_DISCOUNTED_PER_HEAD: u32 = 3;
 
 /// The ids of the head `RequeueFront` last put back, and how often in a row it came
@@ -85,30 +78,11 @@ pub(super) fn claim_yields(
     background || order
 }
 
-/// #3167 BLOCKER-2 — a background cycle that wins the freed slot ahead of the
-/// deferred kickoff starves the queued user turn, so `Background` yields to a
-/// queued backlog and to the reservation `TakeNextSoft` holds across the
-/// dequeue→claim window. Only that reservation-only window can deadlock, if
-/// the dequeued user turn is lost, so after `PENDING_USER_DISPATCH_MAX_YIELDS`
-/// such refusals the stale reservation is force-cleared; backlog refusals are
-/// a normal lost race and are never counted.
-fn background_defers_claim(state: &mut ChannelMailboxState, turn_kind: ActiveTurnKind) -> bool {
-    let queue_non_empty = !state.intervention_queue.is_empty();
-    let reservation_held = state.pending_user_dispatch.is_some();
-    let yields = turn_kind.is_background() && (queue_non_empty || reservation_held);
-    if yields && !queue_non_empty && reservation_held {
-        state.pending_user_dispatch_yield_count += 1;
-        if state.pending_user_dispatch_yield_count >= PENDING_USER_DISPATCH_MAX_YIELDS
-            && pending_dispatch_lease_is_orphaned(state)
-        {
-            retire_stalled_pending_dispatch(state);
-        }
-    }
-    yields
+fn background_defers_claim(state: &ChannelMailboxState, turn_kind: ActiveTurnKind) -> bool {
+    turn_kind.is_background()
+        && (!state.intervention_queue.is_empty() || state.pending_user_dispatch.is_some())
 }
 
-/// Give up a reservation whose holder is not coming back. Leaving it standing
-/// no-ops every `TakeNextSoft`, so the queue behind it never moves again.
 fn retire_stalled_pending_dispatch(state: &mut ChannelMailboxState) {
     if let Some(cleared_id) = clear_pending_user_dispatch(state) {
         record_valve_cleared_pending_dispatch(state, cleared_id);

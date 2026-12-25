@@ -76,7 +76,7 @@ impl StopReply {
                         "/stop",
                     )
                     .await;
-                    after_native_publish(shared, provider, channel, None).await;
+                    after_native_publish(shared, provider, channel, "/stop", stop.token()).await;
                 }
                 #[cfg(unix)]
                 CommandStop::Herdr(_) => {
@@ -198,31 +198,21 @@ fn holder_reply(answer: &serde_json::Value) -> String {
 }
 
 /// Preserve the existing recovery and queue consequences after a confirmed native publish.
-pub(in crate::services::discord) async fn after_native_publish(
+async fn after_native_publish(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
-    text_source: Option<&'static str>,
+    source: &'static str,
+    expected: &Arc<CancelToken>,
 ) {
-    if let Some(source) = text_source {
-        complete_text_stop(shared, provider, channel, source, true);
-        return;
-    }
-    let release = super::super::zombie_foreground_release::release_zombie_foreground_turn(
-        shared, provider, channel, "/stop",
+    let release = super::super::zombie_foreground_release::release_cancelled_child_turn(
+        shared,
+        provider,
+        channel,
+        source,
+        Some(expected),
     )
     .await;
-    if release.verdict
-        == Some(super::super::zombie_foreground_release::ZombieForegroundVerdict::HoldTuiNotIdle)
-    {
-        super::super::queue_io::arm_slow_idle_queue_backstop_if_queue_nonempty(
-            shared,
-            provider,
-            channel,
-            "slash_stop_held_release",
-        )
-        .await;
-    }
     log_info_event!(
         "discord_cancel_signal_sent",
         channel_id = channel.get(),
@@ -235,12 +225,13 @@ pub(in crate::services::discord) async fn after_native_publish(
     );
 }
 
-pub(super) fn complete_text_stop(
+pub(super) async fn complete_text_stop(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
     source: &'static str,
     termination_recorded: bool,
+    expected: &Arc<CancelToken>,
 ) {
     crate::services::turn_cancel_finalizer::finalize_turn_cancel(
         crate::services::turn_cancel_finalizer::FinalizeTurnCancelRequest::from_text_stop(
@@ -250,5 +241,114 @@ pub(super) fn complete_text_stop(
             termination_recorded,
         ),
     );
-    super::text_commands::schedule_text_stop_pending_queue_drain(shared, provider, channel, source);
+    after_native_publish(shared, provider, channel, source, expected).await;
+}
+
+#[cfg(test)]
+#[cfg(unix)]
+mod tests {
+    use super::*;
+    use crate::services::process::reaping::CommandReapExt;
+    use crate::services::turn_orchestrator::ChannelMailboxRegistry;
+    use poise::serenity_prelude::{MessageId, UserId};
+    use std::process::{Command, Stdio};
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn text_stop_releases_its_turn_when_the_cancelled_child_exits() {
+        let _root = crate::services::discord::health::test_support::isolated_runtime_root();
+        for (provider, channel, slash, reaped) in [
+            (ProviderKind::Claude, 5_176_003, false, true),
+            (ProviderKind::Codex, 5_176_004, true, true),
+            (ProviderKind::Claude, 5_176_005, false, false),
+        ] {
+            let channel = ChannelId::new(channel);
+            let shared = crate::services::discord::make_shared_data_for_tests();
+            let token = Arc::new(CancelToken::new());
+            let parent = ChannelId::new(5_176_006);
+            if slash {
+                crate::services::discord::session_runtime::remember_thread_parent_for_tests(
+                    channel, parent,
+                );
+                assert!(
+                    shared
+                        .mailbox(parent)
+                        .try_start_turn(
+                            Arc::new(CancelToken::new()),
+                            UserId::new(7),
+                            MessageId::new(71),
+                        )
+                        .await
+                );
+            }
+            let mailbox = shared.mailbox(channel);
+            assert!(
+                mailbox
+                    .try_start_turn(token.clone(), UserId::new(7), MessageId::new(70))
+                    .await
+            );
+            let persistence = crate::services::discord::queue_dispatch::persistence_context(
+                &shared, &provider, channel,
+            );
+            mailbox
+                .replace_queue(
+                    vec![ChannelMailboxRegistry::queued_for_test(9_001)],
+                    persistence,
+                )
+                .await;
+            let mut child = Command::new("/bin/cat")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .spawn_reaping()
+                .unwrap();
+            token.store_child_pid(child.id());
+            child.track_cancel_token(Some(&token));
+            let finished = shared.mailboxes.turn_finished(channel);
+            let mut child = Some(child);
+            let reply = if slash {
+                run_slash_stop(&shared, &provider, channel).await
+            } else {
+                StopReply {
+                    stop: turn_stop::begin_user_stop(&shared, &provider, channel, "!stop").await,
+                    cancelled_herdr: None,
+                }
+            };
+            assert!(
+                matches!(&reply.stop, CommandStop::Stop(stop) if Arc::ptr_eq(stop.token(), &token))
+            );
+            if reaped {
+                let (generation, mut exited) = token.child_exit_watch().unwrap();
+                drop(child.take());
+                tokio::time::timeout(
+                    Duration::from_secs(5),
+                    exited.wait_for(|seen| *seen == generation),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+                assert!(token.child_exit_matches(generation));
+            }
+            if slash {
+                reply.finish(&shared, &provider, channel).await;
+                assert!(shared.mailbox(parent).has_active_turn().await.unwrap());
+            } else {
+                complete_text_stop(&shared, &provider, channel, "!stop", true, &token).await;
+            }
+            if let Some(child) = child {
+                assert!(
+                    mailbox
+                        .snapshot()
+                        .await
+                        .cancel_token
+                        .is_some_and(|held| Arc::ptr_eq(&held, &token))
+                );
+                drop(child);
+            }
+            tokio::time::timeout(Duration::from_secs(5), finished.wait())
+                .await
+                .expect("the stopped turn lets go once its child is gone");
+            assert!(mailbox.snapshot().await.cancel_token.is_none());
+            assert_eq!(mailbox.snapshot().await.intervention_queue.len(), 1);
+        }
+    }
 }

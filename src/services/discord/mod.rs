@@ -289,8 +289,8 @@ pub(in crate::services::discord) use synthetic_headless_message_id::is_synthetic
 pub(in crate::services::discord) use recovery_known_ids::recovery_known_arms_and_ids;
 
 pub(in crate::services::discord) use queue_io::{
-    arm_slow_idle_queue_backstop_if_queue_nonempty, schedule_deferred_idle_queue_kickoff,
-    schedule_deferred_idle_queue_kickoff_immediate, spawn_turn_completion_idle_queue_listener,
+    schedule_deferred_idle_queue_kickoff, schedule_deferred_idle_queue_kickoff_immediate,
+    spawn_turn_completion_idle_queue_listener,
 };
 
 #[cfg(test)]
@@ -323,11 +323,7 @@ use queue_dispatch::persistence_context as queue_persistence_context;
 
 use adk_discord::services::discord::mailbox_ops;
 #[cfg(test)]
-use mailbox_ops::idle_queue_snapshot_has_kickable_backlog;
-#[cfg(test)]
 use mailbox_ops::idle_queue_take_next_soft_if_ready;
-pub(in crate::services::discord) use mailbox_ops::mailbox_abandon_pending_dispatch;
-use mailbox_ops::mailbox_clear_pending_dispatch_reservation;
 use mailbox_ops::mailbox_enqueue_intervention;
 use mailbox_ops::mailbox_has_pending_soft_queue;
 use mailbox_ops::mailbox_hydrate_pending_queue_from_disk;

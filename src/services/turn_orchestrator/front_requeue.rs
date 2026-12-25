@@ -78,9 +78,8 @@ pub(super) fn restore_dequeued(
 ) -> super::RequeueInterventionResult {
     use super::{
         RequeueInterventionResult, absorb_disk_queue_error, clear_pending_user_dispatch,
-        consume_pending_dispatch_marker_if_matches, inbound_order, persist_queue_or_restore,
+        dispatch_reservation::settle_pending_dispatch, inbound_order, persist_queue_or_restore,
     };
-    use std::sync::Arc;
     state.last_persistence = Some(persistence.clone());
     if dispatch_lease
         .as_ref()
@@ -94,15 +93,25 @@ pub(super) fn restore_dequeued(
             persistence_error: None,
         };
     }
-    if let Some(error) = absorb_disk_queue_error(state, channel_id, &persistence) {
-        return RequeueInterventionResult::absorb_failed(error);
-    }
     let identity_ids = intervention_identity_ids(&intervention);
     let authorized_pending_restore = dispatch_lease.as_ref().and_then(|lease| {
         let pending = state.pending_user_dispatch?;
         let stored = state.pending_user_dispatch_lease.as_ref()?;
-        (identity_ids.contains(&pending) && Arc::ptr_eq(lease, stored)).then_some(pending)
+        let original = state.pending_user_dispatch_persistence.as_ref()?;
+        (identity_ids.contains(&pending)
+            && std::ptr::eq(Arc::as_ptr(lease), stored.as_ptr())
+            && original.provider == persistence.provider
+            && original.token_hash == persistence.token_hash)
+            .then_some(pending)
     });
+    if authorized_pending_restore.is_some()
+        && let Some(original) = &mut state.pending_user_dispatch_original
+    {
+        original.clone_from(&intervention);
+    }
+    if let Some(error) = absorb_disk_queue_error(state, channel_id, &persistence) {
+        return RequeueInterventionResult::absorb_failed(error);
+    }
     if preserve_marker && authorized_pending_restore.is_none() {
         return RequeueInterventionResult {
             enqueued: false,
@@ -141,15 +150,11 @@ pub(super) fn restore_dequeued(
         }
     } else {
         if let Some(pending) = authorized_pending_restore {
-            if !preserve_marker {
-                consume_pending_dispatch_marker_if_matches(
-                    state,
-                    channel_id,
-                    pending,
-                    "restore_dequeued_head",
-                );
+            if preserve_marker {
+                clear_pending_user_dispatch(state);
+            } else {
+                settle_pending_dispatch(state, channel_id, pending, "restore_dequeued_head");
             }
-            clear_pending_user_dispatch(state);
         }
         // A restore ends a drain round, up to a cap of unclaimed returns per head.
         inbound_order::discount_restored_head(state, &identity_ids);

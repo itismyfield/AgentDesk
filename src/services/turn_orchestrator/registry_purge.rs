@@ -87,6 +87,7 @@ pub(super) fn gate_closed_arm(
         M::CancelActiveBackgroundTurnIfCurrent { .. } => "CancelActiveBackgroundTurnIfCurrent",
         M::HasPendingSoftQueue { .. } => "HasPendingSoftQueue",
         M::AbandonPendingDispatch { .. } => "AbandonPendingDispatch",
+        M::DispatchDropped(..) => "DispatchDropped",
         M::FinishTurn { .. } => "FinishTurn",
         M::FinishTurnIfMatches { .. } => "FinishTurnIfMatches",
         M::FinishTurnIfToken { .. } => "FinishTurnIfToken",

@@ -962,6 +962,7 @@ async fn writer_boot_startup_custody_refuses_damaged_store_pg() {
                     std::fs::write(path, json!({"first_held_ms":0,"delivery":{"Posted":posted}}).to_string()).unwrap();
                     Some(posted)
                 } else {
+                    crate::services::turn_orchestrator::ChannelMailboxRegistry::fail_next_marker_settle(channel);
                     None
                 };
                 let parts = parts_with_rest(
