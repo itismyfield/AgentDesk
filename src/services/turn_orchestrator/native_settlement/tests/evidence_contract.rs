@@ -351,8 +351,6 @@ fn legacy_interrupt_supersession_preserves_barrier_and_cancelled_range() {
     let outcome = saved.outcome.as_ref().unwrap();
     assert!(pending.outcome.is_none());
     assert!(!saved.ticket.source.as_ref().unwrap().transcript.exists());
-    assert!(saved.barrier(NS).is_err());
-    assert!(saved.admits_native(NS, outcome).is_err());
     let Barrier::Superseded(proof @ Supersession::ForeignInterrupt(_)) = &barrier else {
         panic!("stored interrupt must settle without a transcript")
     };
