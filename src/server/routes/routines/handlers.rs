@@ -29,7 +29,9 @@ use crate::services::routines::execution_mode::{
     DEFAULT_HEADLESS_FAILURE_NOTICE_LIMIT, ExecutionProjection, RoutineExecutionMode,
     definition_for_create,
 };
-use crate::services::routines::provider_choice::ProviderChoice;
+use crate::services::routines::provider_choice::{
+    AgentProviderChannels, ProviderChoice, ProviderRouteError,
+};
 use crate::services::routines::run_diagnostics::{self, RunEntryPath};
 use crate::services::routines::runtime::RoutineRunOutcome;
 use crate::services::routines::store::{
@@ -267,19 +269,87 @@ pub async fn watch_receipt(
 
 pub async fn attach_routine(
     State(state): State<AppState>,
-    Json(body): Json<AttachRoutineBody>,
+    Json(mut body): Json<AttachRoutineBody>,
 ) -> AppResult<(StatusCode, HeaderMap, Json<Value>)> {
+    use crate::services::routines::builtin_check::PROMPT;
     let store = routine_store(&state)?;
     if body.post_prompt == Some(None) {
         return Err(unprocessable("post_prompt cannot be cleared".into()));
+    }
+    let prompt = body.prompt.take();
+    let mut choice = ProviderChoice {
+        provider: body.provider.take(),
+        model: None,
+    };
+    if let Some(prompt) = &prompt {
+        if body.script_ref.is_some()
+            || body.runner.is_some()
+            || body.check_input.is_some()
+            || body.wake_on_check.is_some()
+            || body.hook.is_some()
+            || body.execution_mode.as_deref() == Some("script")
+        {
+            return Err(unprocessable("prompt cannot be combined with script_ref, runner, check_input, wake_on_check, hook or execution_mode: script".into()));
+        }
+        if body
+            .agent_id
+            .as_deref()
+            .is_none_or(|id| id.trim().is_empty())
+            || (body.schedule.is_none() && body.next_due_at.is_none())
+        {
+            return Err(unprocessable(
+                "prompt requires agent_id and schedule or next_due_at".into(),
+            ));
+        }
+        body.script_ref = Some(PROMPT.into());
+        body.execution_mode.get_or_insert_with(|| "channel".into());
+        body.name.get_or_insert_with(|| {
+            prompt
+                .trim()
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .take(80)
+                .collect()
+        });
+        body.check_input = Some(json!({"prompt": prompt}));
     }
     let script_ref = body
         .script_ref
         .as_deref()
         .map(normalize_script_ref)
         .transpose()?;
+    if prompt.is_none() && script_ref.as_deref() == Some(PROMPT) {
+        return Err(unprocessable(
+            "use prompt instead of script_ref: builtin/prompt".into(),
+        ));
+    }
     validate_schedule_request(body.schedule.as_deref())?;
     let agent_id = validate_agent_id_request(&state, "agent_id", body.agent_id.as_deref()).await?;
+    if choice.provider.is_some() || prompt.is_some() {
+        let agent = agent_id
+            .as_deref()
+            .ok_or_else(|| unprocessable("provider requires agent_id".into()))?;
+        let channels = AgentProviderChannels::load(store.pool(), agent)
+            .await
+            .map_err(|error| match error {
+                ProviderRouteError::Database(_) => store_error(error.into()),
+                _ => unprocessable(error.to_string()),
+            })?;
+        let route = channels
+            .route(agent, &choice)
+            .map_err(|error| unprocessable(error.to_string()))?;
+        if crate::config::channel_snowflake(&route.channel).is_none() {
+            return Err(unprocessable(format!(
+                "agent {agent} has no valid {} channel for this routine",
+                route.provider.as_str()
+            )));
+        }
+        if choice.provider.is_some() {
+            choice.provider = Some(route.provider.as_str().into());
+        }
+    }
     let execution = definition_for_create(
         body.execution_mode.as_deref(),
         body.runner.as_ref(),
@@ -354,7 +424,7 @@ pub async fn attach_routine(
             },
             execution.as_ref(),
             DEFAULT_HEADLESS_FAILURE_NOTICE_LIMIT,
-            &ProviderChoice::default(),
+            &choice,
             token_hash.as_deref(),
             lifecycle,
         )
