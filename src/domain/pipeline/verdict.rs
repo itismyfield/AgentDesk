@@ -50,25 +50,16 @@ pub(super) struct Report {
     pub question: String,
     #[serde(default)]
     pub options: Vec<AskOption>,
-    #[serde(default, deserialize_with = "supplied_string")]
-    risk_tier: Option<String>,
+    #[serde(default, rename = "risk_tier", deserialize_with = "known_risk_tier")]
+    _risk_tier: (),
 }
 
-fn supplied_string<'de, D: serde::Deserializer<'de>>(
-    de: D,
-) -> Result<Option<String>, <D as serde::Deserializer<'de>>::Error> {
-    String::deserialize(de).map(Some)
-}
-
-impl Report {
-    pub(super) fn parse(raw: &Value) -> Result<Self, serde_json::Error> {
-        let report = Self::deserialize(raw)?;
-        match report.risk_tier.as_deref() {
-            None | Some("risk-low" | "risk-mid") => Ok(report),
-            _ => Err(serde::de::Error::custom(
-                "risk_tier must be risk-low or risk-mid",
-            )),
-        }
+fn known_risk_tier<'de, D: serde::Deserializer<'de>>(de: D) -> Result<(), D::Error> {
+    match String::deserialize(de)?.as_str() {
+        "risk-low" | "risk-mid" => Ok(()),
+        _ => Err(serde::de::Error::custom(
+            "risk_tier must be risk-low or risk-mid",
+        )),
     }
 }
 
