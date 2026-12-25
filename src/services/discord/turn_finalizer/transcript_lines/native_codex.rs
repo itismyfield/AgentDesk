@@ -1,8 +1,139 @@
 use super::*;
+use crate::domain::tool_summary::safe_tool_summary;
 use crate::services::agent_protocol::StreamMessage;
+use crate::services::discord::subagent_events::read_complete_lines;
 use crate::services::provider_stream::codex_error_result;
+use crate::utils::redact::redact_known_secrets;
+use std::collections::HashSet;
+use std::path::Path;
 
 const MAX_ITEM_SPANS: usize = 512;
+const OUTPUT_TAIL_LINES: usize = 8;
+
+pub struct BackgroundCompletion {
+    pub item_id: String,
+    pub notification: String,
+}
+
+#[derive(Default)]
+pub struct BackgroundCommandTail {
+    offset: u64,
+    closed_turns: HashSet<String>,
+}
+
+impl BackgroundCommandTail {
+    pub fn read_new(
+        &mut self,
+        rollout: &Path,
+        completed_since_ms: i64,
+    ) -> std::io::Result<Vec<BackgroundCompletion>> {
+        let file = std::fs::File::open(rollout)?;
+        let len = file.metadata()?.len();
+        if len < self.offset {
+            *self = Self::default();
+        }
+        let mut found = Vec::new();
+        if len == self.offset {
+            return Ok(found);
+        }
+        let read = read_complete_lines(file, self.offset, u64::MAX, |_, line| {
+            found.extend(self.observe(line, completed_since_ms));
+        });
+        if read.is_err() {
+            *self = Self::default();
+        }
+        self.offset = read?;
+        Ok(found)
+    }
+
+    fn observe(&mut self, line: &str, completed_since_ms: i64) -> Option<BackgroundCompletion> {
+        if !line.contains("task_complete") && !line.contains("CommandExecution") {
+            return None;
+        }
+        let record: serde_json::Value = serde_json::from_str(line).ok()?;
+        let payload = &record["payload"];
+        let turn = tool_id(&payload["turn_id"])?;
+        match (record["type"].as_str()?, payload["type"].as_str()?) {
+            ("event_msg", "task_complete") => {
+                self.closed_turns.insert(turn.to_owned());
+                None
+            }
+            ("event_msg", "item_completed") if self.closed_turns.contains(turn) => {
+                background_completion(payload, completed_since_ms)
+            }
+            _ => None,
+        }
+    }
+}
+
+fn background_completion(
+    payload: &serde_json::Value,
+    completed_since_ms: i64,
+) -> Option<BackgroundCompletion> {
+    let item = &payload["item"];
+    let completed = payload["completed_at_ms"].as_i64()?;
+    if item["type"] != "CommandExecution" || completed < completed_since_ms {
+        return None;
+    }
+    let item_id = tool_id(&item["id"])?;
+    let (status, ending, exit) = match item["exit_code"].as_i64() {
+        Some(0) => (
+            "completed",
+            "completed (exit code 0)".to_owned(),
+            "0".into(),
+        ),
+        Some(code @ 1..=255) => (
+            "failed",
+            format!("failed with exit code {code}"),
+            code.to_string(),
+        ),
+        code => (
+            "failed",
+            "failed".to_owned(),
+            code.map_or_else(|| "없음".to_owned(), |code| code.to_string()),
+        ),
+    };
+    let output = redact_known_secrets(item["aggregated_output"].as_str().unwrap_or_default());
+    let lines: Vec<&str> = output
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    let tail = lines[lines.len().saturating_sub(OUTPUT_TAIL_LINES)..].join("\n");
+    let ran_ms = payload["started_at_ms"]
+        .as_i64()
+        .map_or(0, |started| completed.saturating_sub(started).max(0));
+    let notification = format!(
+        "<task-notification><tool-use-id>{}</tool-use-id><status>{status}</status>\
+         <summary>Background command \"{}\" {ending}</summary>\
+         <result>종료 코드 {exit}\n{}</result>\
+         <usage><duration_ms>{ran_ms}</duration_ms></usage></task-notification>",
+        escape_entities(item_id),
+        escape_entities(&command_label(item)),
+        escape_entities(&tail),
+    );
+    Some(BackgroundCompletion {
+        item_id: item_id.to_owned(),
+        notification,
+    })
+}
+
+fn command_label(item: &serde_json::Value) -> String {
+    let words = item["command"].as_array().into_iter().flatten();
+    let words: Vec<&str> = words.filter_map(serde_json::Value::as_str).collect();
+    let script = match words.as_slice() {
+        [_, flag, script] if matches!(*flag, "-c" | "-lc") => (*script).to_owned(),
+        words => words.join(" "),
+    };
+    let input = serde_json::json!({"cmd": script}).to_string();
+    safe_tool_summary("exec_command", &input, item["cwd"].as_str())
+        .unwrap_or_else(|| "명령".to_owned())
+}
+
+fn escape_entities(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
 
 fn completed_item_span(
     record: &serde_json::Value,
