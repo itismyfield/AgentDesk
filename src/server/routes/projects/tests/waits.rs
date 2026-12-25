@@ -272,6 +272,127 @@ async fn a_person_decides_a_stage_the_coordinator_started_pg() {
 }
 
 #[tokio::test]
+async fn an_expired_bound_decision_stops_its_run_once_even_after_restart_pg() {
+    use crate::services::discord::decisions::ask_for_run;
+    use crate::services::project_engine::Engine;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let mut world = World::open().await;
+    world.project("code", headless()).await;
+    let posts = Arc::new(AtomicUsize::new(0));
+    let engine = || {
+        let (pool, asking) = (world.site.pool.clone(), world.site.pool.clone());
+        let posts = posts.clone();
+        Engine {
+            pool,
+            node: world.node.to_owned(),
+            bots: Some(world.bots()),
+            post: Box::new(move |question| {
+                posts.fetch_add(1, Ordering::SeqCst);
+                let pool = asking.clone();
+                Box::pin(async move { ask_for_run(&pool, question).await })
+            }),
+        }
+    };
+    let cases = ["expired", "chosen", "pending", "closed"];
+    for id in cases {
+        world.add("code", id, "초안").await;
+        let ask = json!({"stage":"make", "question":"고르세요", "options":[
+            {"key":"go", "label":"진행", "recommendation_percent":50},
+            {"key":"stop", "label":"중단", "recommendation_percent":50}]});
+        world
+            .site
+            .done("POST", &format!("/projects/code/items/{id}/ask"), ask)
+            .await;
+    }
+    engine().tick(&world.site.config).await.unwrap();
+    let mut questions = Vec::new();
+    for id in cases {
+        let question = world.question("code", id).await;
+        let request = world.request(&question).await;
+        assert!(request.expires_at.is_none());
+        assert!(request.closed_at.is_none());
+        assert!(request.record_only);
+        questions.push(question);
+    }
+    assert_eq!(posts.load(Ordering::SeqCst), cases.len());
+    world.decide(&questions[1], Some("stop")).await;
+    world.dismiss(&questions[3]).await;
+    let expire = "UPDATE decision_requests SET expires_at = NOW() - INTERVAL '1 hour'
+                  WHERE stage_run_id = $1 AND expires_at IS NULL";
+    for question in &questions[..2] {
+        world.sql(expire, question).await;
+    }
+
+    let mut first = None;
+    for _ in 0..2 {
+        engine().tick(&world.site.config).await.unwrap();
+        let mut settled = Vec::new();
+        for (id, question) in cases.into_iter().zip(&questions) {
+            let runs = item_runs(&world, "code", id).await;
+            assert_eq!(runs.len(), 1, "{id}: {runs:?}");
+            let run = &runs[0];
+            assert_eq!(run["id"], question["id"]);
+            let request = world.request(question).await;
+            if id == "pending" {
+                assert!(run["outcome"].is_null());
+                assert!(request.closed_at.is_none());
+                assert!(request.expires_at.is_none());
+            } else {
+                assert_eq!(run["outcome"], "stopped", "{id}: {run}");
+                assert!(!run["settled_at"].is_null(), "{id}");
+                match id {
+                    "expired" => {
+                        assert_eq!(run["evidence"]["error"], "결정 기한이 만료되었습니다.");
+                        assert_eq!(request.conclusion.as_deref(), Some("기한 만료"));
+                        assert!(request.closed_at.is_some());
+                    }
+                    "chosen" => {
+                        assert_eq!(run["verdict"]["choice"], "stop");
+                        assert!(run["evidence"]["error"].is_null());
+                        assert_eq!(request.selected_option, Some(2));
+                    }
+                    "closed" => {
+                        assert_eq!(run["evidence"]["error"], "고르지 않고 닫았습니다.");
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            let run_id: uuid::Uuid = run["id"].as_str().unwrap().parse().unwrap();
+            let transitions: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM project_events WHERE run_id = $1
+                 AND kind = 'run_changed' AND payload->>'state' = 'settled'",
+            )
+            .bind(run_id)
+            .fetch_one(&world.site.pool)
+            .await
+            .unwrap();
+            assert_eq!(transitions, i64::from(id != "pending"), "{id}");
+            assert!(world.calls(&format!("lane-{id}")).is_empty(), "{id}");
+            settled.push((run["settled_at"].clone(), request.closed_at));
+        }
+        if let Some(first) = &first {
+            assert_eq!(&settled, first);
+        } else {
+            first = Some(settled);
+        }
+        assert_eq!(posts.load(Ordering::SeqCst), cases.len());
+        let requests: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM decision_requests")
+            .fetch_one(&world.site.pool)
+            .await
+            .unwrap();
+        assert_eq!(requests, cases.len() as i64);
+        let deliveries: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM decision_delivery_attempts")
+            .fetch_one(&world.site.pool)
+            .await
+            .unwrap();
+        assert_eq!(deliveries, 0);
+    }
+    assert!(world.quiet());
+    world.site.close().await;
+}
+
+#[tokio::test]
 async fn a_question_that_cannot_be_posted_is_tried_again_less_and_less_often_pg() {
     let world = World::open().await;
     let server = world.serve(SOON);
