@@ -17,7 +17,7 @@ import run_tui_relay as driver
 
 
 class ResetServer:
-    def __init__(self, channel="900000000008476233", *, herdr=False):
+    def __init__(self, channel="900000000008476233", *, herdr=False, provider="claude"):
         self.channel, self.herdr = channel, herdr
         self.cancel_status, self.cancel = 200, {"ok": True, "queued_remaining": 0}
         self.depth, self.relay_depth, self.channels, self.calls = 0, 0, [channel] if herdr else [], []
@@ -27,7 +27,7 @@ class ResetServer:
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
                 fixture.calls.append(("GET", self.path))
-                mailbox = {"provider": "claude", "channel_id": fixture.channel,
+                mailbox = {"provider": provider, "channel_id": fixture.channel,
                            "agent_turn_status": "idle", "relay_stall_state": "healthy",
                            "queue_depth": fixture.depth, "relay_health": {"queue_depth": fixture.relay_depth}}
                 # Like the real server: only the detail endpoint carries the Herdr block.
@@ -68,8 +68,8 @@ class ResetServer:
 
 
 class ChannelResetTests(unittest.TestCase):
-    def seed(self, root, channel):
-        paths = [root / kind / "claude" / "test-token" / f"{channel}.json"
+    def seed(self, root, channel, provider="claude"):
+        paths = [root / kind / provider / "test-token" / f"{channel}.json"
                  for kind in ("discord_pending_queue", "discord_queued_placeholders")]
         payloads = [b'{"version":2,"items":[],"admission_receipts":["settled-ticket"],'
                     b'"terminal_identities":[{"identity":{"primary":91},"settled_at_ms":42}]}\n',
@@ -105,13 +105,13 @@ class ChannelResetTests(unittest.TestCase):
                  "unknown-host": (200, {"ok": True, "queued_remaining": 0}, 0, None),
                  "malformed-host": (200, {"ok": True, "queued_remaining": 0}, 0, [None])}
         for name, (status, cancel, depth, channels) in cases.items():
-            with self.subTest(case=name), tempfile.TemporaryDirectory() as tmp, ResetServer("42") as api:
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as tmp, ResetServer("42", provider="antigravity") as api:
                 api.cancel_status, api.cancel, api.depth, api.channels = status, cancel, depth, channels
                 api.relay_depth = None if name == "unmeasured-relay" else depth
                 root = Path(tmp)
-                before = self.seed(root, api.channel)
+                before = self.seed(root, api.channel, "antigravity")
                 target = "042" if name == "noncanonical-channel" else api.channel
-                args = Namespace(cell="claude-tui", channel_id=target, thread_channel_id=None,
+                args = Namespace(cell="antigravity-acp", channel_id=target, thread_channel_id=None,
                                  base_url=api.base_url, dry_run=False, reset_before_each=True,
                                  queue_runtime_root=tmp, allow_destructive=False)
                 scenario = {"id": "E-RESET", "agent_mode": "real_live", "coverage_class": "live",
