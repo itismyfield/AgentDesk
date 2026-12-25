@@ -10,7 +10,7 @@ use crate::services::turn_orchestrator::ChannelMailboxSnapshot;
 #[cfg(unix)]
 async fn read_settlement<T: Default + Send + 'static>(
     shared: &Arc<SharedData>,
-    read: impl FnOnce(&super::shared_state::ChannelOwners) -> T + Send + 'static,
+    read: impl FnOnce(&super::native_owners::ChannelOwners<SharedData>) -> T + Send + 'static,
 ) -> T {
     let shared = Arc::clone(shared);
     tokio::task::spawn_blocking(move || {
