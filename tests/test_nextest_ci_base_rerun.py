@@ -89,9 +89,15 @@ assert (Path(os.environ['GITHUB_WORKSPACE'])/'tree').read_text() == phase
 assert os.environ['GITHUB_SHA'] == failure[phase+'_sha']
 assert len(selected) and (phase != 'base' or profile['retries'] == 0)
 with (root/'calls').open('a') as out: out.write(json.dumps([phase, selected])+'\\n')
-bad = set(failure[phase]) & set(selected)
+embedded = root/'checkout'
+readers = failure['repo_readers'] if (embedded/'tree').read_text() == 'pr' else []
+bad = {*failure[phase], *readers} & set(selected)
 cases = ''.join('<testcase name="%s" time="1">%s</testcase>' % (n, '<failure/>' if n in bad else '') for n in selected)
-out = Path(args[args.index('--extract-to')+1])/'nextest/ci/junit.xml'
+extract = Path(args[args.index('--extract-to')+1])
+built_at = '/elsewhere' if (root/'built-elsewhere').exists() else str(embedded)
+(extract/'target/nextest').mkdir(parents=True, exist_ok=True)
+(extract/'target/nextest/cargo-metadata.json').write_text(json.dumps({'workspace_root': built_at}))
+out = extract/'nextest/ci/junit.xml'
 out.parent.mkdir(parents=True, exist_ok=True)
 out.write_text('<testsuites><testsuite name="agentdesk">'+cases+'</testsuite></testsuites>')
 if phase == 'pr' and os.environ.get('FIXTURE_RUN_EXIT'): sys.exit(int(os.environ['FIXTURE_RUN_EXIT']))
@@ -108,9 +114,10 @@ sys.exit(100 if bad else 0)
         plan["plan_digest"] = nci._plan_digest(plan)
         self.write(f"{folder}/plan/plan.json", plan)
 
-    def worker(self, index, base_failed, infra=False, head_failed=2):
+    def worker(self, index, base_failed, infra=False, head_failed=2, repo_readers=0):
         names = sorted(self.worker_tests(self.plan_doc, index))
-        self.write("failure", {"pr": names[:head_failed], "base": names[:base_failed], "pr_sha": self.sha, "base_sha": self.base})
+        self.write("failure", {"pr": names[:head_failed], "base": names[:base_failed],
+                               "repo_readers": names[:repo_readers], "pr_sha": self.sha, "base_sha": self.base})
         verified, error = self.run_cli("verify-archive", "--plan", self.plan_path, "--worker", index,
                                        "--archive", self.archive, "--config", self.plan_path.parent/f"worker-{index}.toml",
                                        "--sha", self.sha, "--record", self.result)
@@ -121,6 +128,30 @@ sys.exit(100 if bad else 0)
                               cwd=self.repo, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         return proc, names[:head_failed]
 
+    def assert_pr_checkout(self):
+        self.assertEqual(subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo, text=True).strip(), self.sha)
+        self.assertEqual((self.repo/"tree").read_text(), "pr")
+        subprocess.run(["git", "diff", "--quiet", "HEAD"], cwd=self.repo, check=True)
+
+    def test_repository_reader_broken_only_by_the_pr_stays_red(self):
+        proc, failed = self.worker(1, 0, repo_readers=2)
+        self.assertEqual(json.loads((self.dir/"calls").read_text().splitlines()[-1]), ["base", failed])
+        self.assertEqual(proc.returncode, 100, proc.stdout)
+        self.assertEqual(json.loads((self.result/"base-failed-tests.json").read_text())["tests"], [])
+        self.assert_pr_checkout()
+
+    def test_unplaced_or_unverified_base_source_never_excuses_a_failure(self):
+        lock = self.repo/".git/index.lock"
+        for marker in (lock, self.dir/"built-elsewhere"):
+            with self.subTest(marker=marker.name):
+                marker.write_text("")
+                proc, _ = self.worker(1, 2)
+                marker.unlink()
+                self.assertEqual(proc.returncode, 100, proc.stdout)
+                self.assertIn("Cannot verify base rerun", proc.stdout)
+                self.assertFalse((self.result/"base-failed-tests.json").exists())
+                self.assert_pr_checkout()
+
     def test_scope_and_full_workers_admit_only_complete_base_failure_evidence(self):
         results = self.dir / "nextest-results"
         results.mkdir()
@@ -130,6 +161,7 @@ sys.exit(100 if bad else 0)
             self.assertEqual((self.result/"exit-code").read_text().strip(), "100")
             self.assertEqual(json.loads((self.result/"base-failed-tests.json").read_text())["tests"],
                              [[BIN, name] for name in failed])
+            self.assert_pr_checkout()
             self.assertEqual(json.loads((self.dir/"calls").read_text().splitlines()[-1]), ["base", failed])
             self.result.rename(results/f"worker-{index}")
         self.assertFalse((self.dir/"token-exposed").exists())
