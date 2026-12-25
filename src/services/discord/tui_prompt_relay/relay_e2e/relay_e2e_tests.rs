@@ -63,6 +63,7 @@ pub(in crate::services::discord) mod mock_support {
     impl Drop for ChannelReadHang {
         fn drop(&mut self) {
             CHANNEL_HANGS.lock().unwrap().remove(&self.0);
+            self.1.release.notify_waiters();
         }
     }
 

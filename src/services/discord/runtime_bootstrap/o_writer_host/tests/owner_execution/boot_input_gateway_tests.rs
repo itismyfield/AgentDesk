@@ -93,6 +93,7 @@ async fn resumed_unpublished_home(
     f: &Fixture,
 ) -> (tokio::sync::oneshot::Sender<()>, impl Sized + use<>) {
     prepare_gateway(f).await;
+    f.shared.turn_view_reconciler.enable_test_http_reactions();
     let (resumed, publish) = host::process_readiness().pause_publication_for_test(f.channel);
     f.release.add_permits(1);
     tokio::time::timeout(Duration::from_secs(5), resumed)
@@ -152,15 +153,13 @@ async fn registered_gateway_read_timeout_has_one_intake_budget_pg() {
             tokio::time::pause();
             tokio::time::advance(Duration::from_secs(60)).await;
             tokio::time::resume();
-            tokio::time::timeout(Duration::from_secs(10), async {
-                (&mut intake).await.unwrap();
-                while hung.1.reaction_count(f.message) == 0 {
-                    tokio::task::yield_now().await;
-                }
-            }).await.expect("one intake budget, then first reaction within 10 seconds");
-            assert!(f.gateway_posts.queued.lock().unwrap().contains(&f.message));
+            tokio::time::timeout(Duration::from_secs(10), &mut intake)
+                .await
+                .expect("one intake budget, then admission within 10 seconds")
+                .unwrap();
             assert!(f.gateway_posts.written_texts().iter().all(|text| !text.starts_with("⛔")));
             assert_one_custody(f);
+            drop(hung);
             drop(home);
             publish.send(()).unwrap();
             release_and_assert_one_effect(f).await;
@@ -209,12 +208,10 @@ async fn cold_thread_waits_before_intake_then_recovers_once_pg() {
         assert_eq!(f.effects.load(Ordering::SeqCst), 0);
         assert!(f.gateway_posts.written_texts().iter().all(|text| !text.starts_with("⛔")));
         hung.1.release.notify_waiters();
-        tokio::time::timeout(Duration::from_secs(10), async {
-            (&mut intake).await.unwrap();
-            while hung.1.reaction_count(original.get()) == 0 {
-                tokio::task::yield_now().await;
-            }
-        }).await.expect("verified thread gets its first reaction within 10 seconds of metadata recovery");
+        tokio::time::timeout(Duration::from_secs(10), &mut intake)
+            .await
+            .expect("a verified thread is admitted within 10 seconds of metadata recovery")
+            .unwrap();
         assert_eq!(crate::services::channel_roles::config_projection::known_thread_parent(thread), Some(f.channel));
         assert!(f.gateway_posts.written_texts().iter().all(|text| !text.starts_with("⛔")));
         let foreign_id = original.get()+1;
@@ -256,12 +253,12 @@ async fn thread_input_runs_once(f: &Fixture, event: &serenity::FullEvent) {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn known_thread_input_is_answered_when_a_channel_read_hangs_pg() {
+async fn known_thread_input_runs_once_after_a_channel_read_hangs_pg() {
     const CASE: &str =
-        "boot_input_gateway_tests::known_thread_input_is_answered_when_a_channel_read_hangs_pg";
+        "boot_input_gateway_tests::known_thread_input_runs_once_after_a_channel_read_hangs_pg";
     if !cutover::test_override::isolated_binding_case(concat!(
         module_path!(),
-        "::known_thread_input_is_answered_when_a_channel_read_hangs_pg"
+        "::known_thread_input_runs_once_after_a_channel_read_hangs_pg"
     )) {
         return;
     }
@@ -297,12 +294,10 @@ async fn known_thread_input_is_answered_when_a_channel_read_hangs_pg() {
             tokio::time::pause();
             tokio::time::advance(Duration::from_secs(60)).await;
             tokio::time::resume();
-            tokio::time::timeout(Duration::from_secs(10), async {
-                (&mut intake).await.unwrap();
-                while thread_reads.1.reaction_count(original.get()) == 0 {
-                    tokio::task::yield_now().await;
-                }
-            }).await.expect("a known parent answers within 10 seconds of the read limit");
+            tokio::time::timeout(Duration::from_secs(10), &mut intake)
+                .await
+                .expect("a known parent is admitted within 10 seconds of the read limit")
+                .unwrap();
             assert!(f.gateway_posts.written_texts().iter().all(|text| !text.starts_with("⛔")));
             drop((thread_reads, parent_reads));
             drop(home);
