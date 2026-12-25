@@ -269,6 +269,12 @@ pub(crate) fn child_retirement_ticket(channel: u64) -> Option<channel_policy::Re
     test_override::with_channels(|snapshot| snapshot?.child_retirement_ticket(channel))
 }
 
+pub(crate) fn unused_child_tickets() -> Vec<channel_policy::RetirementTicket> {
+    test_override::with_channels(|snapshot| {
+        snapshot.map_or_else(Vec::new, BootChannels::unused_child_tickets)
+    })
+}
+
 /// A claimed input row reached its child again; see `BootChannels::child_input_arrived`.
 pub fn claimed_child_input(channel: u64) -> Result<(), String> {
     test_override::with_channels(|snapshot| {

@@ -423,13 +423,6 @@ impl CancelToken {
             .unwrap_or_else(|error| error.into_inner()) = Some(binding);
     }
 
-    pub fn lock_current_claude_interrupt_session(
-        &self,
-        tmux_session_name: &str,
-    ) -> Option<ClaudeInterruptDeliveryGuard<'_>> {
-        self.lock_current_interrupt_session(ProviderKind::Claude, tmux_session_name)
-    }
-
     pub fn lock_current_interrupt_session(
         &self,
         provider: ProviderKind,
@@ -456,21 +449,6 @@ impl CancelToken {
             }),
             KillAuthorization::Unregistered | KillAuthorization::Stale { .. } => None,
         }
-    }
-
-    pub fn bind_unmanaged_session_name(&self, tmux_session_name: &str) {
-        let tmux_session_name = tmux_session_name.trim();
-        if tmux_session_name.is_empty() {
-            return;
-        }
-        *self
-            .tmux_binding
-            .lock()
-            .unwrap_or_else(|error| error.into_inner()) = Some(
-            super::cancel_token_cleanup::authority::TmuxBinding::NameOnly {
-                name: tmux_session_name.to_string(),
-            },
-        );
     }
 
     pub fn tmux_session_name(&self) -> Option<String> {

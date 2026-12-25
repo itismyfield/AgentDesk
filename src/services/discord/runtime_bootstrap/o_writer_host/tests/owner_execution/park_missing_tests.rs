@@ -138,12 +138,13 @@ fn retained_bytes(root: &Path, channel: u64, source: &SourceId) -> BTreeMap<Path
 }
 
 fn missing_store(root: &Path, channel: u64) -> (OStore, OEra, SourceId) {
-    missing_store_with(root, channel, |_| {})
+    missing_store_with(root, channel, None, |_| {})
 }
 
 fn missing_store_with(
     root: &Path,
     channel: u64,
+    parent: Option<u64>,
     before_unlink: impl FnOnce(&Path),
 ) -> (OStore, OEra, SourceId) {
     let path = root.join("old.jsonl");
@@ -156,17 +157,19 @@ fn missing_store_with(
     let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, root)
         .unwrap()
         .unwrap();
+    let channels: Vec<u64> = parent.into_iter().chain([channel]).collect();
     let era = store
-        .begin_fixture_era(&[channel], chrono::Utc::now(), |channel| {
+        .begin_fixture_era(&channels, chrono::Utc::now(), |id| {
+            let owned = InitSource {
+                source_id: source.clone(),
+                delivery_start: 0,
+                prefix_hash: hex::encode(Sha256::digest(b"")),
+            };
             Ok(Initialized {
                 initial_binding_seq: None,
                 policy_parent: None,
-                channel,
-                sources: vec![InitSource {
-                    source_id: source.clone(),
-                    delivery_start: 0,
-                    prefix_hash: hex::encode(Sha256::digest(b"")),
-                }],
+                channel: id,
+                sources: (id == channel).then_some(owned).into_iter().collect(),
                 initial_anchor: 100,
                 build_digest: "missing-source-fixture".into(),
                 at: chrono::Utc::now(),
@@ -189,6 +192,12 @@ fn missing_store_with(
     assert_eq!(channel_store.retained_segments(&source), 2);
     assert!(!channel_store.cursor(&source).unwrap().retired);
     drop(channel_store);
+    if let Some(parent) = parent {
+        let init = root.join("o_store").join(channel.to_string()).join("init");
+        let mut record: Value = serde_json::from_slice(&std::fs::read(&init).unwrap()).unwrap();
+        record["policy_parent"] = parent.into();
+        std::fs::write(&init, serde_json::to_vec(&record).unwrap()).unwrap();
+    }
     before_unlink(&path);
     std::fs::remove_file(path).unwrap();
     (store, era, source)
@@ -394,4 +403,67 @@ async fn owner_cleanup_reader_config_parks_missing_source_without_cleanup_eviden
         return;
     }
     scenario(true, false, true).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn restarted_rowless_claude_thread_without_its_transcript_takes_input_pg() {
+    if !cutover::test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::restarted_rowless_claude_thread_without_its_transcript_takes_input_pg"
+    )) {
+        return;
+    }
+    use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
+    use crate::services::discord::turn_presence::activity::tests::{BindingRoot, settled_reason};
+    use crate::services::discord::turn_presence::activity::unbound::live::marker_path;
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let _binding = BindingRoot::enter(root.path());
+    let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+    let _pane = crate::config::TestEnvVarGuard::remove_after_shared_test_env_lock("TMUX");
+    let (parent, child) = (78_450_301, 784_503_010_000_001_u64);
+    let _hosts = crate::config::session_hosts::force_for_test(Some("mac-a"), &[(parent, "mac-a")]);
+    crate::config_live_reload::install(thread_child_tests::config(parent));
+    let (store, era, source) = missing_store_with(root.path(), child, Some(parent), |_| {});
+    let pane = ProviderKind::Claude.build_tmux_session_name("rowless-thread");
+    missing_halt_tests::bind(root.path(), child, &pane, 1, None, &source);
+    let mut applied = store.open_channel(&era, child).unwrap().unwrap();
+    applied.set_binding_checkpoint(1).unwrap();
+    drop(applied);
+    let marker = marker_path(&pane, "host_kind");
+    std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    std::fs::write(marker, "herdr").unwrap();
+    thread_child_tests::install(parent);
+
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let (_registry, shared) = runtime(&pool, ProviderKind::Claude, parent, "gateway").await;
+    let state = discord_mock::DiscordMockState::new();
+    state.allow_channel(parent);
+    state.add_thread(child, parent);
+    let (proxy, gateway, _server) = discord_mock::start(state).await;
+    let context = discord_mock::serenity_context(proxy, gateway).await;
+    let _rest = crate::services::discord::shared_state::test_rest::install(context.http.clone());
+    assert!(shared.http.cached_serenity_ctx.set(context).is_ok());
+    let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(child);
+    crate::services::tui_o::ownership::gate("claude").acquired();
+    super::super::super::super::owner_execution::prepare(&ProviderKind::Claude, Some(&pool)).await;
+    super::super::super::super::owner_cleanup::refresh_writers(
+        &shared,
+        &ProviderKind::Claude,
+        Some(&TuiOConfig::default()),
+    )
+    .await;
+    let taken = tokio::time::timeout(Duration::from_secs(12), async {
+        while !host::channel_accepts(child) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    let reason = settled_reason(&shared, &ProviderKind::Claude, child).await;
+    assert_eq!((reason, taken.is_ok()), ("no_session", true));
+    let route = for_input_placement("claude", child).await;
+    assert!(matches!(route, IntakeRoute::Gateway), "{route:?}");
+    let halted = format!("tui_o:halted:{child}");
+    assert!(!crate::services::tui_o::alarm::health_reasons().contains(&halted));
+    pool.close().await;
 }

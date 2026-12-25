@@ -177,8 +177,7 @@ pub(super) fn process_native_codex_messages(
     state: &mut StreamLineState,
     response: &mut String,
     tools: &mut WatcherToolState,
-) -> WatcherLineOutcome {
-    let mut result = WatcherLineOutcome::default();
+) {
     tools.observe_native_codex_run(record);
     if let Some(span) = completed_item_span(record, tools) {
         SessionTranscriptEvent::append(&mut tools.transcript_events, span);
@@ -186,10 +185,6 @@ pub(super) fn process_native_codex_messages(
     for message in messages {
         let mut canonical_terminal_response = None;
         let mut value = match message {
-            StreamMessage::Init { session_id, .. } => {
-                state.last_session_id = Some(session_id);
-                continue;
-            }
             StreamMessage::Text { content } => {
                 tools.record_assistant_text(content.trim(), None);
                 serde_json::json!({"type": "content_block_delta", "delta": {"text": content}})
@@ -245,9 +240,9 @@ pub(super) fn process_native_codex_messages(
                 }
                 continue;
             }
-            StreamMessage::Done { result, session_id } => {
+            StreamMessage::Done { result, .. } => {
                 canonical_terminal_response = Some(result.clone());
-                serde_json::json!({"type": "result", "result": result, "session_id": session_id})
+                serde_json::json!({"type": "result", "result": result})
             }
             StreamMessage::Error {
                 message, stderr, ..
@@ -259,16 +254,9 @@ pub(super) fn process_native_codex_messages(
         {
             value["model"] = serde_json::Value::String(model.to_owned());
         }
-        let mut normalized = format!("{value}\n");
-        let outcome = process_watcher_lines(&mut normalized, state, response, tools);
+        process_watcher_lines(&value.to_string(), state, response, tools);
         if let Some(canonical) = canonical_terminal_response {
             *response = canonical;
         }
-        result.assistant_text_seen |= outcome.assistant_text_seen;
-        if outcome.found_result {
-            result.found_result = true;
-            result.terminal_kind = outcome.terminal_kind;
-        }
     }
-    result
 }

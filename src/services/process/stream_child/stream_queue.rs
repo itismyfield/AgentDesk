@@ -83,7 +83,7 @@ impl<T> Drop for Sender<T> {
     }
 }
 impl<T> Receiver<T> {
-    pub(crate) fn seal(&self) {
+    pub fn seal(&self) {
         self.gate
             .state
             .lock()

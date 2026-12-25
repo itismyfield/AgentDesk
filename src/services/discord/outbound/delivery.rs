@@ -178,6 +178,23 @@ fn post_failure_result(error: DispatchMessagePostError) -> DeliveryResult {
 
 pub use crate::domain::outbound::result::first_raw_message_id;
 
+pub(in crate::services::discord) fn delivery_raw_message_id(
+    result: DeliveryResult,
+) -> Result<Option<String>, String> {
+    match result {
+        DeliveryResult::Sent { messages, .. }
+        | DeliveryResult::Fallback { messages, .. }
+        | DeliveryResult::Duplicate {
+            existing_messages: messages,
+            ..
+        } => Ok(first_raw_message_id(&messages)),
+        DeliveryResult::Skip { .. } => Ok(None),
+        DeliveryResult::TransientFailure { reason }
+        | DeliveryResult::PermanentFailure { reason }
+        | DeliveryResult::ConfirmedMissing { reason } => Err(reason),
+    }
+}
+
 fn truncate_with_marker(content: &str) -> Cow<'_, str> {
     if discord_message_units(content) <= DISCORD_SAFE_LIMIT_CHARS {
         return Cow::Borrowed(content);
