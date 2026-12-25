@@ -194,78 +194,36 @@ pub use selector::{clear_provider_session_id, finish_provider_reset};
 pub async fn fetch_provider_session_id(
     session_key: &str,
     provider: &ProviderKind,
-    api_port: u16,
-) -> Option<String> {
-    if let Some(found) = fetch_provider_session_id_once(session_key, provider, api_port).await {
-        return Some(found);
-    }
-
-    let legacy_key = legacy_session_key_from_namespaced(session_key);
-    let restored = match legacy_key.as_deref() {
-        Some(key) => fetch_provider_session_id_once(key, provider, api_port).await,
-        None => None,
-    };
-    if restored.is_none() {
-        let ts = chrono::Local::now().format("%H:%M:%S");
-        tracing::info!(
-            "  [{ts}] [session-restore] no provider session selector for key={} provider={} legacy_key_present={}",
-            session_key,
-            provider.as_str(),
-            legacy_key.is_some()
-        );
-    }
-    restored
-}
-
-async fn fetch_provider_session_id_once(
-    session_key: &str,
-    provider: &ProviderKind,
     _api_port: u16,
 ) -> Option<String> {
-    let json = match super::internal_api::get_provider_session_id(
-        session_key,
-        Some(provider.as_str()),
-    )
-    .await
-    {
-        Ok(json) => json,
-        Err(error) => {
-            let ts = chrono::Local::now().format("%H:%M:%S");
-            tracing::warn!(
-                "  [{ts}] ⚠ [session-restore] provider session lookup failed: key={} provider={} error={}",
-                session_key,
-                provider.as_str(),
-                error
-            );
-            return None;
+    let provider = provider.as_str();
+    let legacy_key = legacy_session_key_from_namespaced(session_key);
+    for key in std::iter::once(session_key).chain(legacy_key.as_deref()) {
+        match super::internal_api::get_provider_session_id(key, Some(provider)).await {
+            Ok(json) => {
+                let selector = ["session_id", "claude_session_id", "raw_provider_session_id"]
+                    .into_iter()
+                    .find_map(|field| json.get(field)?.as_str())
+                    .filter(|selector| !selector.is_empty());
+                if let Some(selector) = selector {
+                    let selector_fp = provider_session_fingerprint(selector);
+                    tracing::info!(key, provider, %selector_fp, "[session-restore] provider session selector found");
+                    return Some(selector.to_owned());
+                }
+            }
+            Err(error) => {
+                tracing::warn!(key, provider, %error, "[session-restore] provider session lookup failed");
+            }
         }
-    };
-    let field = |key: &str| json.get(key).and_then(serde_json::Value::as_str);
-    let selector = field("session_id")
-        .or_else(|| field("claude_session_id"))
-        .or_else(|| field("raw_provider_session_id"))
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-    let ts = chrono::Local::now().format("%H:%M:%S");
-    if let Some(ref selector) = selector {
-        tracing::info!(
-            "  [{ts}] [session-restore] provider session selector found: key={} provider={} selector_fp={}",
-            session_key,
-            provider.as_str(),
-            provider_session_fingerprint(selector)
-        );
-    } else {
-        let present = |key: &str| field(key).is_some_and(|value| !value.is_empty());
-        tracing::info!(
-            "  [{ts}] [session-restore] provider session lookup returned no usable selector: key={} provider={} has_claude_selector={} has_session_id={} has_raw_provider_session_id={}",
-            session_key,
-            provider.as_str(),
-            present("claude_session_id"),
-            present("session_id"),
-            present("raw_provider_session_id")
-        );
     }
-    selector
+    let legacy_key_present = legacy_key.is_some();
+    tracing::info!(
+        key = session_key,
+        provider,
+        legacy_key_present,
+        "[session-restore] no provider session selector"
+    );
+    None
 }
 
 fn normalize_user_task_summary(input: &str) -> Option<String> {
