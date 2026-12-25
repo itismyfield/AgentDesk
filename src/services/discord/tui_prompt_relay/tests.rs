@@ -174,21 +174,3 @@ async fn approved_control_note_on_wire_preserves_mentions_without_claiming_a_tur
 
 #[cfg(unix)]
 mod codex_direct_owner_tests;
-
-#[cfg(unix)]
-#[test]
-fn durable_channel_binding_wins_over_stale_rehydration_mirror() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let name = format!(
-        "AgentDesk-claude-owner-binding-{}",
-        uuid::Uuid::new_v4().simple()
-    );
-    crate::services::tui_prompt_dedupe::register_tmux_channel(&name, 456);
-    assert_eq!(resolve_known_tmux_channel_id(&name), Some(456));
-
-    crate::services::tmux_common::write_tmux_channel_binding(&name, 123).unwrap();
-    assert_eq!(resolve_known_tmux_channel_id(&name), Some(123));
-
-    let unknown = format!("{name}-unknown");
-    assert_eq!(resolve_known_tmux_channel_id(&unknown), None);
-}

@@ -19,12 +19,10 @@ fn assert_registered(
             .is_some_and(|current| current.same_actor(expected))
     );
     assert!(
-        ChannelMailboxRegistry::global_handle(channel)
-            .is_some_and(|current| current.same_actor(expected))
-    );
-    assert!(
-        ChannelMailboxRegistry::global_recovery_done(channel)
-            .is_some_and(|signal| Arc::ptr_eq(&signal, expected.recovery_done()))
+        ChannelMailboxRegistry::global_handle(channel).is_some_and(|current| {
+            current.same_actor(expected)
+                && Arc::ptr_eq(current.recovery_done(), expected.recovery_done())
+        })
     );
 }
 
