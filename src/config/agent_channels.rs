@@ -67,6 +67,14 @@ impl AgentChannels {
         self.inner.insert(Self::normalize_key(id.as_ref()), channel)
     }
 
+    pub fn take_moved(&mut self, id: &str, channel_id: &str) -> Vec<AgentChannelConfig> {
+        let key = Self::normalize_key(id);
+        let moved = self.inner.extract_if(.., |other, channel| {
+            *other != key && channel.channel_id().as_deref() == Some(channel_id)
+        });
+        moved.map(|(_, channel)| channel).collect()
+    }
+
     #[cfg(test)]
     pub fn contains_key(&self, id: &str) -> bool {
         self.inner.contains_key(&Self::normalize_key(id))

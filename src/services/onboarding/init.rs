@@ -5,6 +5,7 @@ use std::{
 };
 
 use crate::config::{BotConfig, Config, DatabaseConfig};
+use crate::services::provider::ProviderKind;
 use crate::utils::discord::parse_owner_id;
 use crate::utils::secret_file::{
     audit_or_harden_secret_file, write_secret_file, write_secret_file_preserving_parent_mode,
@@ -144,6 +145,17 @@ impl PrimaryBot<'_> {
         for (role, kind) in role_kinds {
             onboarding_agent(&mut config, role, self.provider, *kind)?;
         }
+        for InitChannel { id, name, role } in channels {
+            let agent = onboarding_agent(&mut config, role, self.provider, None)?;
+            let bound = (agent.channels.get(self.provider)).and_then(|channel| channel.id.as_ref());
+            if !channels.iter().any(|c| c.id != *id && bound == Some(&c.id)) {
+                let channel = onboarding_channel(agent, self.provider, id, name);
+                agent.channels.insert(self.provider, channel);
+            }
+            if ProviderKind::from_str(self.provider) == Some(ProviderKind::Antigravity) {
+                connect_agy_channel(&mut config, id);
+            }
+        }
         let rendered = crate::config::render_config_for_path(&path, &config)
             .map_err(|e| format!("Failed to render config {}: {e:#}", path.display()))?;
         Artifact::Secret
@@ -201,6 +213,53 @@ pub(super) fn onboarding_agent<'a>(
         agent.kind = kind.configured();
     }
     Ok(agent)
+}
+
+fn push_channel_alias(config: &mut crate::config::AgentChannelConfig, alias: String) {
+    let trimmed = alias.trim();
+    if trimmed.is_empty() || config.name.as_deref() == Some(trimmed) {
+        return;
+    }
+    if !config.aliases.iter().any(|existing| existing == trimmed) {
+        config.aliases.push(trimmed.to_string());
+        config.aliases.sort();
+        config.aliases.dedup();
+    }
+}
+
+pub(super) fn onboarding_channel(
+    agent: &mut crate::config::AgentDef,
+    provider: &str,
+    id: &str,
+    name: &str,
+) -> crate::config::AgentChannelConfig {
+    agent.provider = provider.to_string();
+    let mut channel = agent.channels.get(provider).cloned().unwrap_or_default();
+    if let Some(existing) = channel.name.clone().filter(|existing| existing != name) {
+        push_channel_alias(&mut channel, existing);
+    }
+    channel.id = Some(id.to_string());
+    channel.name = Some(name.to_string());
+    channel.provider = Some(provider.to_string());
+    for moved in agent.channels.take_moved(provider, id) {
+        channel.workspace = channel.workspace.or(moved.workspace);
+        channel.prompt_file = channel.prompt_file.or(moved.prompt_file);
+        channel.aliases.extend(moved.aliases);
+    }
+    channel
+}
+
+pub(super) fn connect_agy_channel(config: &mut crate::config::Config, channel_id: &str) {
+    config.agy_acp.enabled = true;
+    let herdr = &mut config.session_hosts.herdr;
+    if cfg!(unix)
+        && let Some(endpoint) = &herdr.default_endpoint
+    {
+        herdr
+            .channels
+            .entry(channel_id.to_string())
+            .or_insert_with(|| endpoint.clone());
+    }
 }
 
 fn merge_org_channels(existing: &str, channels: &[InitChannel]) -> Result<String, String> {

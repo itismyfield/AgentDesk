@@ -869,7 +869,11 @@ mod tests {
         }
         .write_config(
             root,
-            &[],
+            &[init::InitChannel {
+                id: "101".into(),
+                name: "help".into(),
+                role: "assistant".into(),
+            }],
             &BTreeMap::new(),
             &crate::config::DatabaseConfig::default(),
             reconfigure,
@@ -909,6 +913,9 @@ mod tests {
 
             assert_eq!(persisted, Some(expected.as_str()));
             assert_ne!(persisted, Some(labels[index]));
+            let bots = crate::services::discord::agentdesk_config::agent_bot_names(&config);
+            assert!(bots.contains("provider"), "{provider}: {bots:?}");
+            assert_eq!(config.agy_acp.enabled, provider == "antigravity");
         }
     }
 
@@ -964,7 +971,7 @@ mod tests {
             );
             crate::config::load_from_path(&path).unwrap()
         };
-        let first = write(
+        let mut first = write(
             BTreeMap::from([
                 ("assistant".into(), Some(OnboardingAgentKind::Secretary)),
                 ("developer".into(), None),
@@ -981,8 +988,23 @@ mod tests {
             Some(crate::config::SecretaryScope::Agent)
         );
         assert_eq!(first.secretary_scope(103, Some("developer")), None);
-        let preserved = write(BTreeMap::from([("assistant".into(), None)]), true);
-        assert_eq!(preserved.agents, first.agents);
+        let assistant = first
+            .agents
+            .iter_mut()
+            .find(|agent| agent.id == "assistant");
+        let channels = &mut assistant.unwrap().channels;
+        let mut edited = channels.get("claude").unwrap().clone();
+        assert_eq!(edited.id.as_deref(), Some("101"));
+        edited.aliases = vec!["helper".into()];
+        edited.workspace = Some("/example/kept".into());
+        channels.insert("claude", edited);
+        let path = crate::config::config_path::config_path_in(root.path());
+        crate::config::test_env::assert_test_config_write_within_root(root.path(), &path);
+        crate::config::save_to_path(&path, &first).unwrap();
+        for _ in 0..2 {
+            let preserved = write(BTreeMap::from([("assistant".into(), None)]), true);
+            assert_eq!(preserved.agents, first.agents);
+        }
         let cleared = write(
             BTreeMap::from([("assistant".into(), Some(OnboardingAgentKind::General))]),
             true,
@@ -1026,25 +1048,33 @@ mod tests {
             ([""; 5], &[][..]),
         ] {
             let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
-            init::PrimaryBot {
-                guild_id: "123",
-                token: "fixture",
-                provider: "claude",
-                owner_id: None,
-            }
-            .write_artifacts(
-                root.path(),
-                &[init::InitChannel {
-                    id: "101".into(),
-                    name: "help".into(),
-                    role: "assistant".into(),
-                }],
-                &BTreeMap::from([("assistant".into(), Some(OnboardingAgentKind::Secretary))]),
-                "test",
-                &crate::config::DatabaseConfig::default(),
-                false,
-            )
-            .unwrap();
+            let write = |provider, reconfigure| {
+                let setup = init::PrimaryBot {
+                    guild_id: "123",
+                    token: "fixture",
+                    provider,
+                    owner_id: None,
+                };
+                setup
+                    .write_artifacts(
+                        root.path(),
+                        &[init::InitChannel {
+                            id: "101".into(),
+                            name: "help".into(),
+                            role: "assistant".into(),
+                        }],
+                        &BTreeMap::from([(
+                            "assistant".into(),
+                            Some(OnboardingAgentKind::Secretary),
+                        )]),
+                        "test",
+                        &crate::config::DatabaseConfig::default(),
+                        reconfigure,
+                    )
+                    .unwrap()
+                    .1
+            };
+            let config_path = write("claude", false);
             let channel = ChannelId::new(101);
             let settings = SettingsChannel::of(channel, Some("help"));
             let binding = crate::services::discord::settings::resolve_role_binding(&settings);
@@ -1055,7 +1085,7 @@ mod tests {
             )
             .unwrap();
             assert_eq!(Path::new(&binding.prompt_file), path);
-            write_prompt_if_missing(&path, &default_agent_prompt("assistant")).unwrap();
+            secretary::save(&path, &default_agent_prompt("assistant"), &[]).unwrap();
             let assembled = || {
                 build_system_prompt(
                     "ctx",
@@ -1079,6 +1109,42 @@ mod tests {
             let after = assembled();
             assert_eq!(after == before, lines.is_empty());
             assert!(after.contains(&lines.join("\n")), "{after}");
+            secretary::save(&path, "", &[""; 5].map(|answer| Some(answer.to_owned()))).unwrap();
+            assert_eq!(assembled(), before);
+
+            let mut config = crate::config::load_from_path(&config_path).unwrap();
+            let channels = &mut config.agents[0].channels;
+            let mut old = channels.get("claude").unwrap().clone();
+            old.aliases = vec!["helper".into()];
+            old.workspace = Some("/example/kept".into());
+            let mut other = old.clone();
+            other.id = Some("999".into());
+            channels.insert("claude", old);
+            channels.insert("antigravity", other.clone());
+            crate::config::test_env::assert_test_config_write_within_root(
+                root.path(),
+                &config_path,
+            );
+            crate::config::save_to_path(&config_path, &config).unwrap();
+            write("codex", true);
+            let bot = crate::services::discord::settings::load_bot_settings("fixture");
+            assert_eq!(
+                crate::services::discord::settings::validate_bot_channel_routing(
+                    &bot,
+                    &ProviderKind::Codex,
+                    channel,
+                    Some("help"),
+                    false,
+                ),
+                Ok(())
+            );
+            let agent = &crate::config::load_from_path(&config_path).unwrap().agents[0];
+            assert_eq!(agent.provider, "codex");
+            assert_eq!(agent.channels.get("claude"), None);
+            assert_eq!(agent.channels.get("antigravity"), Some(&other));
+            let codex = agent.channels.get("codex").unwrap();
+            assert_eq!(codex.aliases, ["helper"]);
+            assert_eq!(codex.workspace.as_deref(), Some("/example/kept"));
         }
     }
 
