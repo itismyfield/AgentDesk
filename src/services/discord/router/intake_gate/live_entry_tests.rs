@@ -229,7 +229,6 @@ async fn verify_channel_reads(
         for (stage, result) in [
             ("auth", "rejected"),
             ("policy_http_thread_guard_target", "read"),
-            ("policy_http_target", "cached"),
         ] {
             let key = format!("msg_id={id} stage={stage} ");
             let result = format!("result={result}");

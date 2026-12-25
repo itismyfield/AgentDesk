@@ -126,6 +126,121 @@ async fn first_gateway_input_between_actor_resume_and_writer_publication_is_deli
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn registered_gateway_read_timeout_has_one_intake_budget_pg() {
+    const CASE: &str =
+        "boot_input_gateway_tests::registered_gateway_read_timeout_has_one_intake_budget_pg";
+    if !cutover::test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::registered_gateway_read_timeout_has_one_intake_budget_pg"
+    )) {
+        return;
+    }
+    for (channel, hangs) in [(73_369_882, usize::MAX), (73_369_883, 1)] {
+        scenario(CASE, channel, "mac-a", |f| Box::pin(async move {
+            let (publish, home) = resumed_unpublished_home(f).await;
+            let event = gateway_message(f);
+            let ctx = f.shared.http.cached_serenity_ctx.get().unwrap();
+            let data = f.gateway_data();
+            let hung = discord_mock::hang_channel_reads(f.channel, hangs);
+            let intake = Box::pin(router::handle_event(ctx, &event, &data));
+            tokio::pin!(intake);
+            tokio::select! {
+                started = tokio::time::timeout(Duration::from_secs(5), hung.1.entered.notified()) => started.expect("the first channel read actually stalled"),
+                r = &mut intake => panic!("admission finished before first channel read hung: {r:?}"),
+            }
+            assert_eq!(hung.1.reaction_count(f.message), 0);
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(60)).await;
+            tokio::time::resume();
+            tokio::time::timeout(Duration::from_secs(10), async {
+                (&mut intake).await.unwrap();
+                while hung.1.reaction_count(f.message) == 0 {
+                    tokio::task::yield_now().await;
+                }
+            }).await.expect("one intake budget, then first reaction within 10 seconds");
+            assert!(f.gateway_posts.queued.lock().unwrap().contains(&f.message));
+            assert!(f.gateway_posts.written_texts().iter().all(|text| !text.starts_with("⛔")));
+            assert_one_custody(f);
+            drop(home);
+            publish.send(()).unwrap();
+            release_and_assert_one_effect(f).await;
+        })).await;
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn cold_thread_waits_before_intake_then_recovers_once_pg() {
+    const CASE: &str =
+        "boot_input_gateway_tests::cold_thread_waits_before_intake_then_recovers_once_pg";
+    scenario(CASE, 73_369_884, "mac-a", |f| Box::pin(async move {
+        let (publish, home) = resumed_unpublished_home(f).await;
+        let thread = serenity::ChannelId::new(733_698_840_000_001);
+        assert!(crate::services::channel_roles::config_projection::known_thread_parent(thread).is_none());
+        assert!(cutover::boot_snapshot().unwrap().child(thread.get()).is_none());
+        f.gateway_posts.add_thread(thread.get(), f.channel);
+        let serenity::FullEvent::Message { mut new_message } = gateway_message(f) else { unreachable!() };
+        new_message.channel_id = thread;
+        let original = new_message.id;
+        let event = serenity::FullEvent::Message { new_message: new_message.clone() };
+        let ctx = f.shared.http.cached_serenity_ctx.get().unwrap();
+        let data = f.gateway_data();
+        let effects = f.effects.clone();
+        let _effect = boot_probe::override_boot_effect_for_tests(move |request| {
+            assert_eq!((request.channel_id, request.user_msg_id), (thread, original));
+            effects.fetch_add(1, Ordering::SeqCst);
+            Ok(crate::services::cluster::intake_turn::IntakeExecution::Executed)
+        });
+        let hung = discord_mock::hang_channel_reads(thread.get(), 2);
+        let intake = Box::pin(router::handle_event(ctx, &event, &data));
+        tokio::pin!(intake);
+        tokio::select! {
+            started = tokio::time::timeout(Duration::from_secs(5), hung.1.entered.notified()) => started.expect("the first channel read actually stalled"),
+            r = &mut intake => panic!("cold thread finished before the first stalled read: {r:?}"),
+        }
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(60)).await;
+        tokio::time::resume();
+        tokio::select! {
+            started = tokio::time::timeout(Duration::from_secs(5), hung.1.entered.notified()) => started.expect("the same original retries without a resend"),
+            r = &mut intake => panic!("cold thread was discarded before its metadata returned: {r:?}"),
+        }
+        assert!(!f.shared.dispatch.intake_dedup.contains_key(&format!("mid:{original}")));
+        assert_eq!(hung.1.reaction_count(original.get()), 0);
+        assert_eq!(f.effects.load(Ordering::SeqCst), 0);
+        assert!(f.gateway_posts.written_texts().iter().all(|text| !text.starts_with("⛔")));
+        hung.1.release.notify_waiters();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            (&mut intake).await.unwrap();
+            while hung.1.reaction_count(original.get()) == 0 {
+                tokio::task::yield_now().await;
+            }
+        }).await.expect("verified thread gets its first reaction within 10 seconds of metadata recovery");
+        assert_eq!(crate::services::channel_roles::config_projection::known_thread_parent(thread), Some(f.channel));
+        assert!(f.gateway_posts.written_texts().iter().all(|text| !text.starts_with("⛔")));
+        let foreign_id = original.get()+1;
+        new_message.id = serenity::MessageId::new(foreign_id);
+        let foreign = crate::services::discord::Data {provider: ProviderKind::Codex, ..f.gateway_data()};
+        let foreign_event = serenity::FullEvent::Message { new_message };
+        tokio::time::timeout(Duration::from_secs(10), Box::pin(router::handle_event(ctx, &foreign_event, &foreign))).await.unwrap().unwrap();
+        assert_eq!(hung.1.reaction_count(foreign_id), 0, "the other provider emits no reaction");
+        drop(hung);
+        drop(home);
+        publish.send(()).unwrap();
+        f.release.add_permits(1);
+        let provider = ProviderKind::Claude;
+        crate::services::discord::runtime_bootstrap::owner_execution::prepare(&provider, f.shared.pg_pool.as_ref()).await;
+        crate::services::discord::runtime_bootstrap::owner_cleanup::refresh_writers(&f.shared, &provider, Some(&TuiOConfig::default())).await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while f.effects.load(Ordering::SeqCst) == 0 {
+                tokio::task::yield_now().await;
+            }
+        }).await.expect("the recovered original executes through the existing writer");
+        deliver_gateway(f, &event).await;
+        assert_eq!(f.effects.load(Ordering::SeqCst), 1);
+    })).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn stopping_writer_refuses_gateway_input_without_custody_pg() {
     scenario(
         "boot_input_gateway_tests::stopping_writer_refuses_gateway_input_without_custody_pg",
