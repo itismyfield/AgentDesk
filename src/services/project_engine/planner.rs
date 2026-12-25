@@ -107,7 +107,7 @@ impl Room {
         let capped = runs.filter(|(project, run)| {
             let cap = project.max_active_items.max(0) as usize;
             let active = active.entry(&project.id).or_default();
-            let reserved = run.state == State::Reserved && run.owner == Owner::Server;
+            let reserved = run.state == State::Reserved && self.active(run);
             reserved && !runs::admits(active, cap, run)
         });
         self.capped = capped.map(|(_, run)| run.id).collect();
