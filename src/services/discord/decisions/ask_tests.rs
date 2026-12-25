@@ -233,6 +233,7 @@ mod forum {
         archived: bool,
         locked: bool,
         messages: Vec<(u64, u64, String)>,
+        with_image: Vec<u64>,
         references: Vec<(u64, String)>,
         starter: Value,
         initial: Value,
@@ -360,7 +361,16 @@ mod forum {
             .iter()
             .filter(|message| message.0 > query.after);
         let page: Vec<_> = newer
-            .map(|(id, author, text)| message_json(*id, *author, text))
+            .map(|(id, author, text)| {
+                let mut message = message_json(*id, *author, text);
+                if forum.with_image.contains(id) {
+                    let url = "https://cdn.discordapp.com/attachments/1/2/shot.png";
+                    message["attachments"] = json!([{
+                        "id": "2", "filename": "shot.png", "size": 3, "url": url, "proxy_url": url,
+                    }]);
+                }
+                message
+            })
             .collect();
         Json(page.into_iter().rev().collect::<Vec<_>>()).into_response()
     }
@@ -1552,6 +1562,41 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         assert_eq!(state, "acked");
         assert!(rig.drain().await.is_empty());
         assert!(rig.mock.lock().unwrap().archived);
+        rig.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn decision_reply_with_a_file_says_once_that_the_file_is_not_delivered_pg() {
+        let rig = Rig::new().await;
+        let id = rig.ask().await;
+        rig.sweep().await;
+        let bare = rig.says(OWNER, "");
+        rig.mock.lock().unwrap().with_image.push(bare);
+        rig.sweep().await;
+        assert!(store::pending(&rig.pool, id).await.unwrap().is_empty());
+        assert!(rig.drain().await.is_empty());
+
+        let opinion = rig.says(OWNER, "그림을 봐 주세요");
+        rig.mock.lock().unwrap().with_image.push(opinion);
+        rig.sweep().await;
+        sqlx::query("UPDATE decision_publications SET scan_cursor = NULL")
+            .execute(&rig.pool)
+            .await
+            .unwrap();
+        rig.sweep().await;
+        let pending = store::pending(&rig.pool, id).await.unwrap();
+        assert_eq!(pending.len(), 1, "{pending:?}");
+        assert!(pending[0].1.ends_with("그림을 봐 주세요"), "{pending:?}");
+
+        let sent = rig.drain().await;
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0].0, "200 OK", "{sent:?}");
+        {
+            let forum = rig.mock.lock().unwrap();
+            let notice = &forum.messages.last().unwrap().2;
+            assert!(notice.starts_with("파일은 전달되지 않습니다"), "{notice}");
+            assert_eq!(forum.references.last().unwrap().1, opinion.to_string());
+        }
         rig.close().await;
     }
 

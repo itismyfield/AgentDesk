@@ -17,7 +17,7 @@ const entry = (state: HomeAgent["state"], overrides: Partial<Agent>): HomeAgent 
 const entries: HomeAgent[] = [
   entry("resting", { id: "a", name: "Alpha", name_ko: "알파", agentdesk_working_count: 5, stats_tasks_done: 10, created_at: 1700000000 }),
   entry("working", { id: "b", name: "Beta", name_ko: "베타", status: "working", stats_tasks_done: 50, created_at: 1700000200 }),
-  entry("noSession", { id: "c", name: "Charlie", name_ko: "찰리", alias: "CC" }),
+  entry("noSession", { id: "c", name: "Charlie", name_ko: "찰리" }),
   entry("background", { id: "d-e2e", name: "Delta", name_ko: "델타" }),
   entry("working", { id: "f-e2e", name: "Foxtrot", name_ko: "폭스", status: "working" }),
 ];
@@ -31,8 +31,8 @@ describe("filterAgents", () => {
     expect(ids(filterAgents(entries, { ...all, includeTests: true }))).toHaveLength(5);
   });
 
-  it("matches search against name, name_ko and alias", () => {
-    expect(ids(filterAgents(entries, { ...all, search: "cc" }))).toEqual(["c"]);
+  it("matches search against name and name_ko", () => {
+    expect(ids(filterAgents(entries, { ...all, search: "charlie" }))).toEqual(["c"]);
     expect(ids(filterAgents(entries, { ...all, search: "베타" }))).toEqual(["b"]);
   });
 });

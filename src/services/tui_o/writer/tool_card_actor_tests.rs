@@ -600,20 +600,50 @@ async fn a_finished_tool_leaves_no_debt_when_its_card_post_ended_unresolved() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_card_edit_waits_for_an_open_post_and_ends_with_an_unsent_one() {
+async fn a_card_edit_waits_for_an_unfinished_post_and_ends_when_it_cannot_apply() {
     use crate::services::tui_o::store::ledger::tool_cards::CardEntry;
     use std::time::Duration;
     use tokio::time::{Instant, advance};
 
-    let ends: [fn(u64) -> LedgerEntry; 2] = [
-        |serial| LedgerEntry::NotSent { serial },
-        |serial| LedgerEntry::Unresolved {
-            serial,
-            reason: "HTTP 403 Forbidden".into(),
-        },
+    let posted = |serial| LedgerEntry::Posted {
+        serial,
+        msg_id: 1000,
+        tool_card_members: Vec::new(),
+        confirmation: None,
+        settled_coord: None,
+    };
+    let ends: [(fn(u64) -> LedgerEntry, Option<u16>, bool); 6] = [
+        (
+            |serial| LedgerEntry::NotSent {
+                serial,
+                retry_at: None,
+            },
+            None,
+            false,
+        ),
+        (
+            |serial| LedgerEntry::Unresolved {
+                serial,
+                reason: "HTTP 403 Forbidden".into(),
+            },
+            None,
+            true,
+        ),
+        (
+            |serial| LedgerEntry::Ambiguous {
+                serial,
+                candidates: vec![1000, 1001],
+            },
+            None,
+            true,
+        ),
+        (|serial| LedgerEntry::NotFound { serial }, None, true),
+        (posted, Some(400), true),
+        (posted, Some(403), true),
     ];
-    for (channel, end) in (8_800_012..).zip(ends) {
+    for (channel, (end, refusal, ends)) in (8_800_012..).zip(ends) {
         let (harness, _path, _bindings) = live_card_fixture(channel);
+        *harness.port.edit_refusal.lock().unwrap() = refusal;
         let mut writer = harness.writer();
         let mut deriver = UnitDeriver::new(channel, ShadowProvider::Claude).with_tool_cards(
             pieces::ToolCardInputs {
@@ -668,12 +698,12 @@ async fn a_card_edit_waits_for_an_open_post_and_ends_with_an_unsent_one() {
             .unwrap()
             .outcome
             .clone();
-        assert!(
-            writer.edit_card(&key, cards.edits.edit(&key)).await,
-            "{outcome:?}"
-        );
-        cards.edits.ack(&key);
-        assert_eq!(cards.projection_debt(), 0);
+        let ended = writer.edit_card(&key, cards.edits.edit(&key)).await;
+        assert_eq!(ended, ends, "{outcome:?} {refusal:?}");
+        if ended {
+            cards.edits.ack(&key);
+        }
+        assert_eq!(cards.projection_debt(), usize::from(!ends));
         assert!(harness.port.edits.lock().unwrap().is_empty());
     }
 }

@@ -1,6 +1,8 @@
 use crate::services::discord::text_reply;
 mod autocomplete;
 mod resume_key;
+#[cfg(all(test, unix))]
+pub(in crate::services::discord) use autocomplete::session_choices;
 use autocomplete::{autocomplete_cwd, autocomplete_session};
 use resume_key::resume_key;
 #[cfg(all(test, unix))]
