@@ -2063,6 +2063,65 @@ fn complete_launches(launched: Arc<Mutex<Vec<String>>>) {
     std::mem::forget(guard);
 }
 
+fn complete_marked_launches(
+    launched: Arc<Mutex<Vec<String>>>,
+    runtime: Arc<Mutex<std::sync::Weak<SharedData>>>,
+) {
+    use crate::services::discord::turn_view_reconciler::{
+        note_intake_turn_cleared_current_if_attempt_matches,
+        note_intake_turn_started_current_with_attempt,
+    };
+    let guard = install_root_recovery_launch(
+        channel(),
+        Box::new(move |owner, text| {
+            let message = serenity::MessageId::new(owner.front().1.message_id);
+            let shared = runtime.lock().unwrap().upgrade().unwrap();
+            complete_marked_launches(launched.clone(), runtime);
+            let text = text.to_owned();
+            tokio::spawn(async move {
+                let http = Arc::new(serenity::Http::new(""));
+                let attempt = note_intake_turn_started_current_with_attempt(
+                    &shared,
+                    &http,
+                    channel(),
+                    message,
+                    "resumed_fixture_start",
+                )
+                .await;
+                assert!(attempt.delivered());
+                assert_eq!(applied_marker(message.get()).as_deref(), Some("pending"));
+                assert!(
+                    note_intake_turn_cleared_current_if_attempt_matches(
+                        &shared,
+                        &http,
+                        channel(),
+                        message,
+                        attempt.attempt(),
+                        "resumed_fixture_end",
+                    )
+                    .await
+                );
+                assert!(applied_marker(message.get()).is_none());
+                launched.lock().unwrap().push(text);
+                owner.complete_locally().await;
+            });
+            Ok(())
+        }),
+    );
+    std::mem::forget(guard);
+}
+
+fn applied_marker(message: u64) -> Option<String> {
+    let path = runtime_store::discord_turn_view_reconciler_root()
+        .unwrap()
+        .join("intake_user_message")
+        .join(format!("{CHANNEL}-{message}.json"));
+    let raw = std::fs::read(path).ok()?;
+    serde_json::from_slice::<serde_json::Value>(&raw).unwrap()["applied"]
+        .as_str()
+        .map(str::to_owned)
+}
+
 fn failed_settlement_recovers(test: &str, provider: ProviderKind, disconnect_fails: bool) {
     let Some((rig, runtime)) = rig_child(test) else {
         return;
@@ -2073,6 +2132,16 @@ fn failed_settlement_recovers(test: &str, provider: ProviderKind, disconnect_fai
         let node = Node::bind_for(&rig, Some(herdr::HostedState::Bound), None, &provider).await;
         install_owner(&node).await;
         let _stored = steer_inputs(&node, &root, "earlier").await;
+        assert!(
+            crate::services::discord::turn_view_reconciler::note_intake_turn_started_current(
+                &node.shared,
+                &Arc::new(serenity::Http::new("")),
+                channel(),
+                serenity::MessageId::new(CHANNEL + 3),
+                "restart_fixture",
+            )
+            .await
+        );
         if disconnect_fails {
             refuse_disconnect(&node).await;
         }
@@ -2096,6 +2165,7 @@ fn failed_settlement_recovers(test: &str, provider: ProviderKind, disconnect_fai
             retained(&node).await
         );
         assert_eq!(items(&node).await, [GREETING, "later"]);
+        assert_eq!(applied_marker(CHANNEL + 3).as_deref(), Some("queued"));
         assert!(launched.lock().unwrap().is_empty());
 
         discord.allow_channel(CHANNEL);
@@ -2640,11 +2710,29 @@ fn global_stop_ends_busy_executions_and_returns_inputs_once_after_resume_pg() {
         )
         .await;
         assert!(items(&node).await.is_empty());
+        use crate::services::discord::turn_view_reconciler::{
+            TurnViewIdentity, TurnViewOwner, TurnViewReconciler, TurnViewTarget,
+        };
+        let cold = TurnViewReconciler::default();
+        for message in [CHANNEL + 3, CHANNEL + 4] {
+            let view = if message == CHANNEL + 3 { &node.shared.turn_view_reconciler } else { &cold };
+            let id = serenity::MessageId::new(message);
+            assert!(
+                view.note_turn_started(
+                    &node.shared, TurnViewTarget::intake_user_message(channel(), id),
+                    TurnViewOwner::for_message(channel(), id, node.shared.restart.current_generation),
+                    TurnViewIdentity::IntakeShared, "global_stop_fixture",
+                ).await
+            );
+            assert_eq!(applied_marker(message).as_deref(), Some("pending"));
+        }
+        drop(cold);
         crate::db::global_stop::stop(&node.pool, None)
             .await
             .unwrap();
         let launched = Arc::new(Mutex::new(Vec::new()));
-        complete_launches(launched.clone());
+        let marker_runtime = Arc::new(Mutex::new(Arc::downgrade(&node.shared)));
+        complete_marked_launches(launched.clone(), marker_runtime.clone());
         if case == "return-fault" {
             fail_the_queue_after_the_close(&node);
         }
@@ -2669,6 +2757,13 @@ fn global_stop_ends_busy_executions_and_returns_inputs_once_after_resume_pg() {
             assert!(node.shared.restart.input_grants.stopped());
         }
         assert_eq!(items(&node).await, ["earlier", "later"]);
+        for message in [CHANNEL + 3, CHANNEL + 4] {
+            assert_eq!(applied_marker(message).as_deref(), Some("queued"));
+            let ops: Vec<_> = node.shared.turn_view_reconciler.ops().into_iter()
+                .filter(|op| op.target.message_id.get() == message)
+                .map(|op| (op.emoji, op.add)).collect();
+            assert!(ops.ends_with(&[('⏳', false), ('📬', true)]), "{ops:?}");
+        }
         assert!(launched.lock().unwrap().is_empty());
         told_once(&discord);
         assert!(rig.pane_gone());
@@ -2678,6 +2773,11 @@ fn global_stop_ends_busy_executions_and_returns_inputs_once_after_resume_pg() {
         exit_process(&node).await;
         node.shared = stored.restart(node.shared);
         node.shared.settings.write().await.provider = provider.clone();
+        *marker_runtime.lock().unwrap() = Arc::downgrade(&node.shared);
+        node.shared
+            .turn_view_reconciler
+            .record_test_reactions(Arc::new(serenity::Http::new("")));
+
         assert_ne!(runtime_store::allocate_process_generation(), 0);
         let still_stopped = crate::db::global_stop::current(&node.pool)
             .await
@@ -2693,6 +2793,9 @@ fn global_stop_ends_busy_executions_and_returns_inputs_once_after_resume_pg() {
         assert_eq!(cancels.load(Ordering::SeqCst), 0);
         assert_eq!(node.effects(&rig).await.closes(), 1);
         assert_eq!(items(&node).await, ["earlier", "later"]);
+        for message in [CHANNEL + 3, CHANNEL + 4] {
+            assert_eq!(applied_marker(message).as_deref(), Some("queued"));
+        }
         wake_drive_for_test(&node.shared, channel());
         assert!(launched.lock().unwrap().is_empty());
         if let Some(parent) = parent
@@ -2719,6 +2822,13 @@ fn global_stop_ends_busy_executions_and_returns_inputs_once_after_resume_pg() {
         .await;
         owner_pass(&node).await;
         assert_eq!(*launched.lock().unwrap(), ["earlier", "later"]);
+        for message in [CHANNEL + 3, CHANNEL + 4] {
+            assert!(applied_marker(message).is_none());
+            let ops: Vec<_> = node.shared.turn_view_reconciler.ops().into_iter()
+                .filter(|op| op.target.message_id.get() == message)
+                .map(|op| (op.emoji, op.add)).collect();
+            assert_eq!(ops, [('📬', false), ('⏳', true), ('⏳', false)]);
+        }
         assert_eq!(selectors(&node).await, conversation);
         assert!(items(&node).await.is_empty());
         assert!(
