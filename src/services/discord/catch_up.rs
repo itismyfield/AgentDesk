@@ -839,19 +839,23 @@ async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R:
             catch_up_scan_pace_gap().await;
             scanned = false;
         }
-        let (candidate, prior, announced, _finished) = if dirty == 0
-            && let Some(work) = deferred.pop_front()
+        let live = if paced {
+            let mut hints = shared.restart.live_history_waiters();
+            std::iter::from_fn(|| hints.pop_front()).find_map(|id| {
+                let held = deferred.iter().position(|(c, ..)| c.channel_id == id);
+                let unread = pending.iter().position(|c| c.channel_id == id);
+                held.or(unread).map(|_| (held, unread))
+            })
+        } else {
+            None
+        };
+        let (held, unread) = live.unwrap_or(((dirty == 0).then_some(0), None));
+        let (candidate, prior, announced, _finished) = if let Some(work) =
+            held.and_then(|at| deferred.remove(at))
         {
             work
         } else {
-            let next = if paced {
-                let mut hints = shared.restart.live_history_waiters();
-                std::iter::from_fn(|| hints.pop_front())
-                    .find_map(|id| pending.iter().position(|c| c.channel_id == id))
-                    .unwrap_or(0)
-            } else {
-                0
-            };
+            let next = unread.unwrap_or(0);
             let candidate = pending.remove(next).unwrap();
             dirty -= usize::from(next < dirty);
             let channel = candidate.channel_id;
@@ -889,24 +893,26 @@ async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R:
             catch_up_scan_pace_gap().await;
         }
         scanned = true;
-        let mut binding = None;
-        let (mut state, recent) = if let Some(prior) = prior {
+        let (mut state, recent, mut binding) = if let Some(prior) = prior {
             prior
         } else {
+            let mut binding = None;
             let mut state = SweepState::default();
             let first =
                 phase1_sweep::scan_channel(&context, &candidate, &mut state, &mut binding, &bots)
                     .await;
             total_recovered += first.recovered;
-            if dirty != 0
+            if live.is_none()
+                && dirty != 0
                 && state.open_barriers.is_empty()
                 && state.consumed_retry_states_this_cycle.is_empty()
                 && !context.deps.retry_owed(channel)
             {
-                deferred.push_back((candidate, Some((state, first.recent)), announced, _finished));
+                let prior = Some((state, first.recent, binding));
+                deferred.push_back((candidate, prior, announced, _finished));
                 continue;
             }
-            (state, first.recent)
+            (state, first.recent, binding)
         };
         phase2_recovered += phase2_sweep::scan_channel(
             &context,

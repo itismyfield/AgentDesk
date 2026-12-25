@@ -398,7 +398,10 @@ async fn boot_recovery_releases_prioritized_channel_before_slow_peer_finishes() 
             continue_scan.await.unwrap();
         }),
     ));
-    let gateway = serenity::cache::Cache::new();
+    let gateway = super::super::scanner_progress_tests::gateway(
+        &[(front, Some(id(2, 90))), (slow, Some(slow_missed))],
+        &[],
+    );
     let recovery = discord::catch_up::boot_catch_up_with_api(
         &http,
         &gateway,
@@ -672,6 +675,81 @@ async fn boot_promotes_live_human_during_scan_without_replaying_queue_or_promoti
             .is_empty()
     );
     drop(hooks);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn boot_releases_a_deferred_channel_with_live_input_before_other_channels() {
+    use discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests;
+    let [first, second, third] = [1, 2, 3].map(|n| ChannelId::new(7_800_190 + n));
+    for (scanning, scans, waiting, expected) in [
+        (second, 1, first, [first, second, first, third, second]),
+        (third, 2, second, [first, second, third, second, first]),
+    ] {
+        let fx = Fixture::new().await;
+        let generation = discord::runtime_store::generation_path().unwrap();
+        std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
+        std::fs::write(generation, "7").unwrap();
+        let live = id(6, 5);
+        let unread = [(first, id(5, 20)), (second, id(4, 40)), (third, id(3, 60))];
+        let mut api = StrictApi::new(&fx.shared).arriving_at(scans, human(waiting, live));
+        for (channel, reply) in unread {
+            fx.seed_checkpoint(channel, id(1, 200));
+            api = api.with_history(
+                channel,
+                vec![own_reply(channel, id(1, 200)), own_reply(channel, reply)],
+            );
+        }
+        let path = write_v2_file(&fx, waiting, [], [], []);
+        fx.shared
+            .mailbox(waiting)
+            .v2_adopt(path, format!("claude/{}", fx.shared.token_hash))
+            .await
+            .unwrap();
+        assert!(set_owner_wake_for_tests(waiting, Some(Arc::new(|| {}))).is_none());
+        let _hook = RecoveryWakeHook(waiting);
+        let shared = fx.shared.clone();
+        *api.before_fetch.lock().unwrap() = Some((
+            scanning,
+            Box::pin(async move {
+                assert!(ingress::restart_held(&shared, waiting));
+                let result = ingress::intake(
+                    &shared,
+                    &shared.provider,
+                    &live_request(waiting, live, None),
+                    vec![],
+                    ingress::IntakeSource::Live,
+                )
+                .await;
+                assert_eq!(result, Some(Intake::Accepted));
+            }),
+        ));
+        let cache = super::super::scanner_progress_tests::gateway(
+            &unread.map(|(channel, reply)| (channel, Some(reply))),
+            &[],
+        );
+        let mut deps = CatchUpDeps::new(&api, &fx.shared, &fx.provider);
+        deps.boot = Some(discord::runtime_bootstrap::register_candidates);
+        deps.gateway = Some(&cache);
+        run_catch_up_sweep(deps).await;
+
+        let mut order: Vec<_> = api.fetch_log().into_iter().map(|entry| entry.0).collect();
+        order.dedup();
+        assert_eq!(order, expected, "live input arrived for {waiting}");
+        assert!(!ingress::restart_held(&fx.shared, waiting));
+        assert_eq!(
+            snapshot(&fx, waiting).await["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| item["message_id"].as_u64().unwrap())
+                .collect::<Vec<_>>(),
+            [live.get()]
+        );
+        let mut bindings = api.bindings.lock().unwrap().clone();
+        bindings.sort_unstable();
+        assert_eq!(bindings, [first, second, third]);
+    }
 }
 
 #[cfg(unix)]
