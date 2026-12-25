@@ -10,7 +10,6 @@ pub mod clear_end;
 pub mod codex_end;
 mod durable;
 pub(crate) use durable::unlink_synced;
-#[cfg(unix)]
 pub(crate) use durable::{append_file_synced, replace_private};
 pub(crate) mod input_notice_floor;
 pub mod ledger;

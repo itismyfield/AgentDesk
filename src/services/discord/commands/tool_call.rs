@@ -91,15 +91,12 @@ async fn run(
         Display::Tool => "도구 카드",
         Display::Thinking => "생각 줄",
     };
-    let Some(kind) = ctx.kind().filter(|kind| match display {
-        Display::Tool => kind.is_supported(),
-        Display::Thinking => *kind == ProviderKind::Antigravity,
-    }) else {
+    let Some(kind) = ctx.kind().filter(ProviderKind::is_supported) else {
         return ctx
             .reply(
                 match display {
                     Display::Tool => "이 채널은 O 출력 채널이 아니라 도구 카드가 나오지 않아요",
-                    Display::Thinking => "생각 줄은 Antigravity ACP 채널에서만 설정할 수 있어요",
+                    Display::Thinking => "이 채널은 O 출력 채널이 아니라 생각 줄이 나오지 않아요",
                 }
                 .into(),
                 enabled.is_none(),

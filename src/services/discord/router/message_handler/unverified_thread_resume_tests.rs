@@ -260,8 +260,6 @@ async fn unverified_thread_first_prompt_keeps_the_failed_native_id_pg() -> anyho
         load_channel_recent_context(pg, channel, None, false, false, false, profile, false);
     let recent = recent.await.unwrap();
     let prompt = super::super::turn_context::TurnContext {
-        provider: &Claude,
-        session_id: None,
         uploads: &[],
         trigger: None,
         reply: None,
