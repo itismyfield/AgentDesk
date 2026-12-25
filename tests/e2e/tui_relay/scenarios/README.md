@@ -252,6 +252,7 @@ conditionally selects these live specifications:
 | `E-35` | Normal Discord short turn with exact durable receipt and covering frontier on the resolved relay cell; not applicable when Herdr owns that channel. | `_post_deploy_smoke_check_durable_record`, `--filter E-35` |
 | `E-50` | Consecutive Claude turns, `!clear`, then a new-session turn; selected only for a `claude-*` relay cell. | `_post_deploy_smoke_check_turn_scenarios`, `_post_deploy_smoke_run_turn_scenario E-50` |
 | `E-51` | Consecutive Codex turns, `!clear`, then a new-session turn; configured Codex cell defaults to `codex-herdr`. | `_post_deploy_smoke_check_turn_scenarios`, `_post_deploy_smoke_run_turn_scenario E-51` |
+| `E-65` | Consecutive Antigravity turns, `!clear`, then a new-session turn on the `adk-agy-e2e` channel named by the release config; an absent agent is skipped. | `_post_deploy_smoke_check_turn_scenarios`, `--filter E-65` |
 
 Defaults are declared by `POST_DEPLOY_SMOKE_SCOPE`, `POST_DEPLOY_SMOKE_RELAY_CELL`
 and `POST_DEPLOY_SMOKE_CODEX_TURNS_CELL` in the deploy script's initialization.
@@ -268,12 +269,12 @@ To override the defaults, set these variables before deployment:
 | `AGENTDESK_POST_DEPLOY_SMOKE_CREATE_ISSUE` | `off` | Failures write a local draft. Only `confirmed` also requests live issue creation for a confirmed regression. |
 
 In `_run_post_deploy_functional_smoke`, `AGENTDESK_POST_DEPLOY_SMOKE_SCOPE=api` or
-unconfirmed startup recovery leaves all four **not evaluated**.
+unconfirmed startup recovery leaves all five **not evaluated**.
 `_post_deploy_smoke_check_relay_round_trip` records `relay E-1=skipped` for standby,
 disabled gateway, missing channels and unproven/busy target state.
 `_post_deploy_smoke_check_durable_record`'s `E-35 channel unavailable` check and
 `_post_deploy_smoke_check_turn_scenarios`'s `E-1 resolved no relay channel` check
-make `E-35/E-50/E-51` depend on the relay channel resolved during `E-1`.
+make `E-35/E-50/E-51/E-65` depend on the relay channel resolved during `E-1`.
 `_post_deploy_smoke_run_turn_scenario` performs a fresh `post_deploy_turn_smoke.py preflight`.
 Before the first scenario message the smoke records the relay cell's session host
 (`relay cell=… path=herdr|pipe`, from `session_hosts.herdr.channels`) and waits, at most
@@ -281,7 +282,7 @@ Before the first scenario message the smoke records the relay cell's session hos
 recovered, connected gateway and a Discord read of the channel answers; not ready by then is
 one FAIL and no scenario runs. On a Herdr-owned relay channel `E-1` (headless `turn/start`
 is refused there by design) and `E-35` (Herdr has no durable receipt/frontier proof) are each
-reported once as not applicable. `E-50`/`E-51` pass only when every marker body arrived
+reported once as not applicable. `E-50`/`E-51`/`E-65` pass only when every marker body arrived
 exactly once; a visible `!clear` refusal is a FAIL that quotes the reply. Each verdict line
 carries `path=` and the per-step durations.
 These conditions mean a successful deployment does not imply that any particular live scenario ran.

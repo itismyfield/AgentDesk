@@ -13,8 +13,7 @@ MANIFEST = Path(__file__).resolve().parents[3] / "docs/e2e-continuous/bundles.sc
 SLICES = ("R1", "R2", "R4", "R5")
 CELLS = ("claude-herdr", "codex-herdr")
 # New scenarios and the managed control need the E1 adapters that are not landed yet.
-# Antigravity cells run E-66 alone from their own config and state; the R1-R5 rotation never names them.
-AGY_CELLS = ("agy-acp", "agy-headless")
+AGY_CELLS = ("antigravity-acp",)
 AGY_SCENARIO = "E-66"
 NEEDS = {"R-marker": {"E1a", "E1-ingress", "E1b"}, "R-inject": {"E1a", "E1-ingress", "E1b"},
          "R-inject-managed": {"E1a", "E1-ingress", "E1b"}, "R-fresh": {"E1c"}, "R-host": {"E1c"}}

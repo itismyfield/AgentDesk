@@ -64,7 +64,9 @@ from tui_relay.mailbox_evidence import (  # noqa: E402
 SUPPORTED_CELLS: tuple[str, ...] = (
     "claude-herdr",
     "codex-herdr",
+    "antigravity-acp",
 )
+CLEAR_TURN_SCENARIOS = frozenset({"E-50", "E-51", "E-65"})
 AGENT_MODES: tuple[str, ...] = ("none", "controlled", "real_live")
 AGENT_MODE_RANK = {mode: rank for rank, mode in enumerate(AGENT_MODES)}
 COVERAGE_CLASSES: tuple[str, ...] = ("live", "fixture", "unsupported-known-gap")
@@ -443,6 +445,8 @@ def cell_session_name(cell: str, *, thread_channel_id: str | None = None) -> str
 
 
 def cell_default_agent(cell: str) -> str:
+    if cell == "antigravity-acp":
+        return "adk-agy-e2e"
     return f"adk-{cell.replace('-herdr', '-tui')}-e2e"
 
 
@@ -2208,7 +2212,7 @@ def run_scenario(
         "real_provider_contacted": False,
         "failure_attribution": None,
     }
-    if scenario_id in {"E-50", "E-51"}:
+    if scenario_id in CLEAR_TURN_SCENARIOS:
         result["track_marker_prompts"] = True
         result["marker_counts"] = dict.fromkeys(
             str(marker).replace("{run_id}", run_id) for marker in scenario.get("report_marker_counts") or []
@@ -2656,8 +2660,8 @@ def assert_turn_active_step(client, step, *, cell, run_id, channel_id, record, a
     marker = str(params["marker_absent"]).replace("{run_id}", run_id)
     rows = client.fetch_messages(channel_id, after_id=after_id, limit=100)
     ingest(rows)
-    author = assertions.provider_bot_id(cell_provider(cell))
-    if any(marker in (assertions.author_relay_body(row, author) or "") for row in rows):
+    provider = cell_provider(cell)
+    if any(marker in (assertions.author_relay_body(row, assertions.PROVIDER_BOT_IDS.get(provider)) or "") for row in rows):
         raise assertions.AssertionError(
             f"assert_turn_active: {marker} already relayed; the held turn ended")
     record.setdefault("turn_active_checks", []).append(check)
@@ -2698,7 +2702,7 @@ def run_one_cell(
         for marker in scenario.get("report_marker_counts") or []
     ]
     record: dict[str, Any] = {
-        "track_marker_prompts": scenario_id in {"E-50", "E-51"},
+        "track_marker_prompts": scenario_id in CLEAR_TURN_SCENARIOS,
         "assertions": [],
         "agent_mode": declared_agent_mode,
         "agent_mode_actual": "none",
@@ -3000,8 +3004,7 @@ def run_one_cell(
                 found, observed = client.wait_for_message(
                     channel_id,
                     predicate=lambda message: (
-                        (body := assertions.relay_body(message) if author_id is None
-                         else assertions.author_relay_body(message, author_id)) is not None and needle in body
+                        (body := assertions.author_relay_body(message, author_id)) is not None and needle in body
                     ),
                     after_id=after_id,
                     timeout_s=float(step.get("timeout_s", 240)),
@@ -3815,12 +3818,12 @@ def run_assertion(
                 )
             assertions.marker_absent(
                 window,
-                marker=str(marker),
+                marker=expand_marker(str(marker)),
                 surface=str(params.get("surface", "relay")),
                 include_our_send=bool(params.get("include_our_send", False)),
             )
         else:
-            assertions.marker_absent(window, marker=str(params))
+            assertions.marker_absent(window, marker=expand_marker(str(params)))
     elif "relay_bodies_after_local_control" in spec:
         params = spec["relay_bodies_after_local_control"] or {}
         control_id = ((record or {}).get("local_control") or {}).get("control_message_id")

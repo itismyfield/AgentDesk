@@ -428,7 +428,7 @@ def _run(driver, scenario, args, client, run_id, result):
         def wait(marker, timeout, *, author=None):
             nonlocal first_response, gap_failure, gap_token
             def body(row):
-                return assertions.relay_body(row) if author is None else assertions.author_relay_body(row, author)
+                return assertions.author_relay_body(row, author)
             try:
                 found, rows = client.wait_for_message(
                     args.channel_id, predicate=lambda row: marker in (body(row) or ""), after_id=after_id, timeout_s=timeout)

@@ -18,7 +18,7 @@ pub fn emit_turn_finished(
     session_key: Option<&str>,
     turn_id: Option<&str>,
     outcome: &str,
-    duration_ms: i64,
+    duration_ms: Option<i64>,
     tmux_handoff: bool,
 ) {
     let draft = turn_finished(
@@ -41,7 +41,7 @@ fn turn_finished(
     session_key: Option<&str>,
     turn_id: Option<&str>,
     outcome: &str,
-    duration_ms: i64,
+    duration_ms: Option<i64>,
     tmux_handoff: bool,
 ) -> Option<EventDraft> {
     let normalized_outcome = normalize_string(outcome);
@@ -63,7 +63,7 @@ fn turn_finished(
                 ..CounterDelta::default()
             },
             json!({
-                "duration_ms": duration_ms.max(0),
+                "duration_ms": duration_ms.map(|ms| ms.max(0)),
                 "tmux_handoff": tmux_handoff,
                 "dispatch_kind": null,
             }),
@@ -91,7 +91,7 @@ pub async fn record_turn_completion(
     conn: &mut sqlx::PgConnection,
     quality: AgentQualityEvent,
     (provider, channel_id, session_key): (&str, u64, Option<&str>),
-    (outcome, duration_ms): (&str, i64),
+    (outcome, duration_ms): (&str, Option<i64>),
 ) -> anyhow::Result<RecordedTurnCompletion> {
     let finished = turn_finished(
         provider,

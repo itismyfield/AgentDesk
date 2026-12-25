@@ -40,7 +40,7 @@ seconds with content comparison, independently of native filesystem notification
 | `discord.message_read_channel_ids` | live | `src/server/routes/discord.rs` channel_messages (validated snapshot per request) |
 | `discord.owner_id` | restart | `src/services/discord/settings/read.rs` load_bot_settings (owner_user_id into SharedData.settings) |
 | `discord.secretary_channels` | live | `src/config/agent_memory.rs` secretary_scope (live snapshot; exact posted channel only) |
-| `providers` | restart | `src/services/provider_hosting.rs` install_provider_hosting_config (process-global map) |
+| `providers` | restart | `src/services/provider_hosting.rs` install_provider_hosting_config (boot copy of the config) |
 | `shared_prompt` | live | `src/services/discord/settings/content.rs` load_shared_prompt_for_profile (agentdesk_config::load_shared_prompt_path reads the validated snapshot) |
 | `mcp_servers` | restart | `src/bootstrap.rs` initialize (mcp_config sync_*_mcp_servers write provider configs once) |
 | `remote_agents` | restart | `src/bootstrap.rs` prepare_and_install_boot_snapshots (loopback mailbox routing and home node) |
@@ -60,7 +60,7 @@ seconds with content comparison, independently of native filesystem notification
 | `agents.*.channels.*.aliases` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (target fallback only when id and name absent) |
 | `agents.*.channels.*.prompt_file` | live | `src/services/discord/agentdesk_config.rs` role_binding_from_channel (resolve_role_binding reads the validated snapshot) |
 | `agents.*.channels.*.workspace` | live | `src/services/discord/agentdesk_config.rs` resolve_workspace |
-| `agents.*.channels.*.provider` | restart | `src/services/provider_hosting.rs` install_provider_hosting_config (channel map key) |
+| `agents.*.channels.*.provider` | restart | `src/services/provider_hosting.rs` install_provider_hosting_config |
 | `agents.*.channels.*.tui_hosting` | restart | `src/services/provider_hosting.rs` install_provider_hosting_config |
 | `agents.*.channels.*.e2e_cell` | live | `src/services/discord/health/e2e_cells.rs` reads the validated snapshot |
 | `agents.*.channels.*.runtime` | restart | `src/services/provider_hosting.rs` install_provider_hosting_config |

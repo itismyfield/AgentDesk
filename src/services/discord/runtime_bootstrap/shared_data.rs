@@ -363,10 +363,6 @@ mod tests {
         ));
         assert!(std::ptr::eq(&shared.skills_cache, &retained.skills_cache));
         assert!(std::ptr::eq(&shared.last_turn_at, &retained.last_turn_at));
-        assert!(std::ptr::eq(
-            &shared.turn_start_times,
-            &retained.turn_start_times
-        ));
         assert!(std::ptr::eq(&shared.provider, &retained.provider));
         assert!(std::ptr::eq(&shared.api_port, &retained.api_port));
         assert!(std::ptr::eq(&shared.pg_pool, &retained.pg_pool));

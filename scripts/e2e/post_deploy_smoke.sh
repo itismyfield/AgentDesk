@@ -266,9 +266,7 @@ _post_deploy_smoke_check_wedges() {
         _post_deploy_smoke_note "relay wedge=${POST_DEPLOY_SMOKE_WEDGE_COVERAGE}" || return 1
         return 0
     fi
-    _post_deploy_smoke_fail \
-        "relay stall-state marker(s) observed (point-in-time): ${markers//$'\n'/; }" \
-        || true
+    _post_deploy_smoke_fail "relay stall-state marker(s) observed (point-in-time): ${markers//$'\n'/; }" || true
     return 1
 }
 
@@ -381,12 +379,12 @@ _post_deploy_smoke_cell_result() {
     if [ "$rc" -ne 0 ]; then
         if [ "$rc" -ne 3 ]; then reason="skip streak unavailable"; fi
         _post_deploy_smoke_fail "relay $scenario cell=$cell result=FAIL $reason consecutive=${count:-unknown}" || true
-        if [[ "$scenario" = E-5[01] ]]; then POST_DEPLOY_SMOKE_TURN_COVERAGE+=" $scenario=FAIL"; fi
+        if [[ "$scenario" =~ ^E-(50|51|65)$ ]]; then POST_DEPLOY_SMOKE_TURN_COVERAGE+=" $scenario=FAIL"; fi
         return 1
     fi
     if [ "$outcome" = skipped ]; then
         _post_deploy_smoke_note "relay $scenario=skipped: $reason${idle_reason:+ consecutive=$count}" || return 1
-        if [[ "$scenario" = E-5[01] ]]; then POST_DEPLOY_SMOKE_TURN_COVERAGE+=" $scenario=skipped"; fi
+        if [[ "$scenario" =~ ^E-(50|51|65)$ ]]; then POST_DEPLOY_SMOKE_TURN_COVERAGE+=" $scenario=skipped"; fi
         if [ "$count" = 2 ] && [ -n "$idle_reason" ]; then
             _notify_channel "⚠ 배포 스모크 ${scenario}: ${cell} 셀(채널 ${channel_id})이 배포 ${count}회 연속 idle 미증명으로 건너뛰어졌습니다. 셀 점검이 필요합니다. 마지막 사유: ${idle_reason//$'\n'/ }"
         fi
@@ -440,9 +438,7 @@ _post_deploy_smoke_check_relay_round_trip() {
             _post_deploy_smoke_note "relay E-1=skipped: no E2E cell configured" || return 1
             return 0
         fi
-        _post_deploy_smoke_fail \
-            "relay E-1: could not resolve ${POST_DEPLOY_SMOKE_RELAY_CELL} channel from ${config_path}" \
-            || true
+        _post_deploy_smoke_fail "relay E-1: could not resolve ${POST_DEPLOY_SMOKE_RELAY_CELL} channel from ${config_path}" || true
         return 1
     fi
 
@@ -455,7 +451,7 @@ _post_deploy_smoke_check_relay_round_trip() {
     # Right after a restart Discord reads can hang although recovery reports done. Start the
     # scenario clocks only once the gateway is connected and a channel read answers in time.
     if ! python3 "$REPO/scripts/e2e/post_deploy_turn_smoke.py" gateway-ready --base-url "http://${ADK_DEFAULT_LOOPBACK}:${REL_PORT}" --cell "$POST_DEPLOY_SMOKE_RELAY_CELL" --channel-id "$channel_id" --deadline-s "$POST_DEPLOY_SMOKE_GATEWAY_READY_S" >> "$POST_DEPLOY_SMOKE_EVIDENCE" 2>&1; then
-        _post_deploy_smoke_fail "relay gateway not ready within ${POST_DEPLOY_SMOKE_GATEWAY_READY_S}s; E-1/E-35/E-50/E-51 not run (see gateway-ready lines)" || true
+        _post_deploy_smoke_fail "relay gateway not ready within ${POST_DEPLOY_SMOKE_GATEWAY_READY_S}s; E-1/E-35/E-50/E-51/E-65 not run (see gateway-ready lines)" || true
         return 1
     fi
 
@@ -463,7 +459,8 @@ _post_deploy_smoke_check_relay_round_trip() {
     local cell="$POST_DEPLOY_SMOKE_RELAY_CELL" base_url="http://${ADK_DEFAULT_LOOPBACK}:${REL_PORT}"
     local smoke="$REPO/scripts/e2e/post_deploy_turn_smoke.py"
     python3 "$smoke" cell-reset --base-url "$base_url" --config "$config_path" --cell "$cell" \
-        --cell "$POST_DEPLOY_SMOKE_CODEX_TURNS_CELL" --queue-runtime-root "$ADK_REL/runtime" \
+        --cell "$POST_DEPLOY_SMOKE_CODEX_TURNS_CELL" --cell "$POST_DEPLOY_SMOKE_AGY_TURNS_CELL" \
+        --queue-runtime-root "$ADK_REL/runtime" \
         --state-output "$POST_DEPLOY_SMOKE_TMP_DIR/cell-reset.json" --health-detail-output "$POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY" \
         --sessions-output "$POST_DEPLOY_SMOKE_SESSIONS_BODY" >> "$POST_DEPLOY_SMOKE_EVIDENCE" 2>&1 || rc=$?
     if [ "$rc" -eq 3 ]; then
@@ -492,9 +489,7 @@ _post_deploy_smoke_check_relay_round_trip() {
     run_id="${POST_DEPLOY_SMOKE_STAMP}-E-1-${POST_DEPLOY_SMOKE_RELAY_CELL}"
     relay_output="$ADK_REL/logs/post-deploy-smoke-relay-${POST_DEPLOY_SMOKE_STAMP}"
     relay_log="$POST_DEPLOY_SMOKE_TMP_DIR/relay-e1.log"
-    _post_deploy_smoke_note \
-        "relay E-1 cell=${POST_DEPLOY_SMOKE_RELAY_CELL} channel=${channel_id} output=${relay_output}" \
-        || return 1
+    _post_deploy_smoke_note "relay E-1 cell=${POST_DEPLOY_SMOKE_RELAY_CELL} channel=${channel_id} output=${relay_output}" || return 1
     post_deploy_smoke_run_driver E-1 "$POST_DEPLOY_SMOKE_RELAY_CELL" "$channel_id" "$relay_output" \
         --run-id "$run_id" > "$relay_log" 2>&1 || rc=$?
     if [ -n "${CAMPAIGN_LEDGER_OLD_BOOT:-}" ]; then
@@ -658,9 +653,7 @@ _post_deploy_smoke_turn_attempt() {
             start_head=$(set -o pipefail; _post_deploy_smoke_log_head_fingerprint "$POST_DEPLOY_SMOKE_LOG_PATH" "$head_bytes" 2>/dev/null) || start_head=""
             ;;
     esac
-    _post_deploy_smoke_note \
-        "relay ${scenario} cell=${cell} channel=${channel_id} ${deadline_flag#--}=${deadline_s} output=${output}" \
-        || return 1
+    _post_deploy_smoke_note "relay ${scenario} cell=${cell} channel=${channel_id} ${deadline_flag#--}=${deadline_s} output=${output}" || return 1
     post_deploy_smoke_run_driver "$scenario" "$cell" "$channel_id" "$output" \
         --run-id "$run_id" --no-reset-before-each "$deadline_flag" "$deadline_s" \
         > "$relay_log" 2>&1 || rc=$?
@@ -709,8 +702,9 @@ _post_deploy_smoke_capture_turn() {
 }
 
 _post_deploy_smoke_parallel_turns() {
-    local codex_channel="$1" prefix="$POST_DEPLOY_SMOKE_TMP_DIR/turn" claude_pid codex_pid
-    local failed=0 scenario coverage skipped finding
+    local codex_channel="$1" agy_channel="$2" prefix="$POST_DEPLOY_SMOKE_TMP_DIR/turn" claude_pid codex_pid agy_pid=""
+    local failed=0 scenario coverage skipped finding scenarios=(E-50 E-51)
+    [ -z "$agy_channel" ] || scenarios+=(E-65)
     (
         _post_deploy_smoke_capture_turn "$prefix.E-50" E-50 "$POST_DEPLOY_SMOKE_RELAY_CELL" \
             "$POST_DEPLOY_SMOKE_RELAY_CHANNEL_ID" --phase-deadline-per-turn-s 60 --require-writer-ready > "$prefix.E-50.stdout" 2>&1 &
@@ -718,13 +712,22 @@ _post_deploy_smoke_parallel_turns() {
         _post_deploy_smoke_capture_turn "$prefix.E-51" E-51 "$POST_DEPLOY_SMOKE_CODEX_TURNS_CELL" \
             "$codex_channel" --phase-deadline-s "$POST_DEPLOY_SMOKE_CODEX_TURNS_DEADLINE_S" > "$prefix.E-51.stdout" 2>&1 &
         codex_pid=$!
+        if [ -n "$agy_channel" ]; then
+            _post_deploy_smoke_capture_turn "$prefix.E-65" E-65 "$POST_DEPLOY_SMOKE_AGY_TURNS_CELL" \
+                "$agy_channel" --phase-deadline-per-turn-s 60 > "$prefix.E-65.stdout" 2>&1 &
+            agy_pid=$!
+        fi
         wait "$claude_pid" || failed=1
         wait "$codex_pid" || failed=1
-        cat "$prefix.E-50.stdout" "$prefix.E-51.stdout" || failed=1
-        cat "$prefix.E-50.evidence" "$prefix.E-51.resolve" "$prefix.E-51.evidence" >> "$POST_DEPLOY_SMOKE_EVIDENCE" || failed=1
+        [ -z "$agy_pid" ] || wait "$agy_pid" || failed=1
+        for scenario in "${scenarios[@]}"; do
+            cat "$prefix.$scenario.stdout" || failed=1
+            [ ! -e "$prefix.$scenario.resolve" ] || cat "$prefix.$scenario.resolve" >> "$POST_DEPLOY_SMOKE_EVIDENCE" || failed=1
+            cat "$prefix.$scenario.evidence" >> "$POST_DEPLOY_SMOKE_EVIDENCE" || failed=1
+        done
         exit "$failed"
     ) || failed=1
-    for scenario in E-50 E-51; do
+    for scenario in "${scenarios[@]}"; do
         if ! {
             IFS= read -r -d '' coverage && IFS= read -r -d '' skipped && {
                 POST_DEPLOY_SMOKE_TURN_COVERAGE+="$coverage"
@@ -739,28 +742,22 @@ _post_deploy_smoke_parallel_turns() {
     return "$failed"
 }
 
-_post_deploy_smoke_check_turn_scenarios() {
-    local failed=0 codex_channel="" resolve_rc=0 config_rc=0 quota_skips=""
-    local config_path resolve_log="$POST_DEPLOY_SMOKE_TMP_DIR/turn.E-51.resolve"
-    POST_DEPLOY_SMOKE_TURN_COVERAGE=""
-    # Ride E-1's gates: an empty channel means standby, unconfigured or unproven.
-    if [ -z "$POST_DEPLOY_SMOKE_RELAY_CHANNEL_ID" ]; then
-        POST_DEPLOY_SMOKE_TURN_COVERAGE="E-50=skipped E-51=skipped"
-        _post_deploy_smoke_note "relay E-50/E-51=skipped: E-1 resolved no relay channel" || return 1
-        return 0
-    fi
-    config_path="$(_release_config_path)" || config_rc=$?
-    if [ "$config_rc" -eq 0 ]; then
-        codex_channel=$(POST_DEPLOY_SMOKE_EVIDENCE="$resolve_log" post_deploy_smoke_resolve_cell "$config_path" "$POST_DEPLOY_SMOKE_CODEX_TURNS_CELL" E-51) || resolve_rc=$?
-    fi
-    if [[ "$POST_DEPLOY_SMOKE_RELAY_CELL" = claude-* && "$POST_DEPLOY_SMOKE_CODEX_TURNS_CELL" = codex-* ]] &&
-        [ "$config_rc" -eq 0 ] && [ "$resolve_rc" -eq 0 ] &&
-        [[ "$codex_channel" =~ ^[1-9][0-9]*$ && "$POST_DEPLOY_SMOKE_RELAY_CHANNEL_ID" =~ ^[1-9][0-9]*$ ]] &&
-        [ "$codex_channel" != "$POST_DEPLOY_SMOKE_RELAY_CHANNEL_ID" ]; then
-        _post_deploy_smoke_parallel_turns "$codex_channel" || failed=1
-        POST_DEPLOY_SMOKE_TURN_COVERAGE="${POST_DEPLOY_SMOKE_TURN_COVERAGE# }${quota_skips}"
-        return "$failed"
-    fi
+_post_deploy_smoke_resolved_turn() {
+    local resolve_rc="$1" config_path="$2" scenario="$3" cell="$4"
+    shift 2
+    cat "$POST_DEPLOY_SMOKE_TMP_DIR/turn.$scenario.resolve" >> "$POST_DEPLOY_SMOKE_EVIDENCE" || return 1
+    case "$resolve_rc" in
+        0) _post_deploy_smoke_run_turn_scenario "$@" ;;
+        2)
+            POST_DEPLOY_SMOKE_TURN_COVERAGE+=" $scenario=skipped"
+            _post_deploy_smoke_note "relay $scenario=skipped: no $cell E2E cell configured"
+            ;;
+        *) _post_deploy_smoke_turn_failed "$scenario" "relay $scenario: could not resolve $cell channel from $config_path" ;;
+    esac
+}
+
+_post_deploy_smoke_sequential_turns() {
+    local failed=0
     case "$POST_DEPLOY_SMOKE_RELAY_CELL" in
         claude-*)
             _post_deploy_smoke_run_turn_scenario E-50 "$POST_DEPLOY_SMOKE_RELAY_CELL" \
@@ -773,22 +770,41 @@ _post_deploy_smoke_check_turn_scenarios() {
             ;;
     esac
     [ "$config_rc" -eq 0 ] || return 1
-    cat "$resolve_log" >> "$POST_DEPLOY_SMOKE_EVIDENCE" || failed=1
-    # Same machine-local resolver as E-1: channel ids are never hard-coded.
-    if [ "$resolve_rc" -eq 0 ]; then
-        _post_deploy_smoke_run_turn_scenario E-51 "$POST_DEPLOY_SMOKE_CODEX_TURNS_CELL" \
-            "$codex_channel" --phase-deadline-s "$POST_DEPLOY_SMOKE_CODEX_TURNS_DEADLINE_S" || failed=1
-    else
-        if [ "$resolve_rc" -eq 2 ]; then
-            POST_DEPLOY_SMOKE_TURN_COVERAGE+=" E-51=skipped"
-            _post_deploy_smoke_note "relay E-51=skipped: no ${POST_DEPLOY_SMOKE_CODEX_TURNS_CELL} E2E cell configured" || return 1
-        else
-            POST_DEPLOY_SMOKE_TURN_COVERAGE+=" E-51=FAIL"
-            _post_deploy_smoke_fail \
-                "relay E-51: could not resolve ${POST_DEPLOY_SMOKE_CODEX_TURNS_CELL} channel from ${config_path}" \
-                || true
-            failed=1
+    _post_deploy_smoke_resolved_turn "$resolve_rc" "$config_path" E-51 "$POST_DEPLOY_SMOKE_CODEX_TURNS_CELL" \
+        "$codex_channel" --phase-deadline-s "$POST_DEPLOY_SMOKE_CODEX_TURNS_DEADLINE_S" || failed=1
+    return "$failed"
+}
+
+_post_deploy_smoke_check_turn_scenarios() {
+    local failed=0 codex_channel="" resolve_rc=0 agy_channel="" agy_rc=0 parallel_agy="" config_rc=0 quota_skips=""
+    local config_path prefix="$POST_DEPLOY_SMOKE_TMP_DIR/turn"
+    POST_DEPLOY_SMOKE_TURN_COVERAGE=""
+    # Ride E-1's gates: an empty channel means standby, unconfigured or unproven.
+    if [ -z "$POST_DEPLOY_SMOKE_RELAY_CHANNEL_ID" ]; then
+        POST_DEPLOY_SMOKE_TURN_COVERAGE="E-50=skipped E-51=skipped E-65=skipped"
+        _post_deploy_smoke_note "relay E-50/E-51/E-65=skipped: E-1 resolved no relay channel" || return 1
+        return 0
+    fi
+    config_path="$(_release_config_path)" || config_rc=$?
+    if [ "$config_rc" -eq 0 ]; then
+        codex_channel=$(POST_DEPLOY_SMOKE_EVIDENCE="$prefix.E-51.resolve" post_deploy_smoke_resolve_cell "$config_path" "$POST_DEPLOY_SMOKE_CODEX_TURNS_CELL" E-51) || resolve_rc=$?
+        agy_channel=$(POST_DEPLOY_SMOKE_EVIDENCE="$prefix.E-65.resolve" post_deploy_smoke_resolve_cell "$config_path" "$POST_DEPLOY_SMOKE_AGY_TURNS_CELL" E-65) || agy_rc=$?
+    fi
+    if [[ "$POST_DEPLOY_SMOKE_RELAY_CELL" = claude-* && "$POST_DEPLOY_SMOKE_CODEX_TURNS_CELL" = codex-* ]] &&
+        [ "$config_rc" -eq 0 ] && [ "$resolve_rc" -eq 0 ] &&
+        [[ "$codex_channel" =~ ^[1-9][0-9]*$ && "$POST_DEPLOY_SMOKE_RELAY_CHANNEL_ID" =~ ^[1-9][0-9]*$ ]] &&
+        [ "$codex_channel" != "$POST_DEPLOY_SMOKE_RELAY_CHANNEL_ID" ]; then
+        if [[ "$agy_rc" -eq 0 && "$agy_channel" =~ ^[1-9][0-9]*$ && "$agy_channel" != "$codex_channel" &&
+            "$agy_channel" != "$POST_DEPLOY_SMOKE_RELAY_CHANNEL_ID" ]]; then
+            parallel_agy="$agy_channel"
         fi
+        _post_deploy_smoke_parallel_turns "$codex_channel" "$parallel_agy" || failed=1
+    else
+        _post_deploy_smoke_sequential_turns || failed=1
+    fi
+    if [ -z "$parallel_agy" ] && [ "$config_rc" -eq 0 ]; then
+        _post_deploy_smoke_resolved_turn "$agy_rc" "$config_path" E-65 "$POST_DEPLOY_SMOKE_AGY_TURNS_CELL" \
+            "$agy_channel" --phase-deadline-per-turn-s 60 || failed=1
     fi
     POST_DEPLOY_SMOKE_TURN_COVERAGE="${POST_DEPLOY_SMOKE_TURN_COVERAGE# }${quota_skips}"
     [ "$failed" -eq 0 ]
@@ -806,51 +822,37 @@ _run_post_deploy_functional_smoke() {
     POST_DEPLOY_SMOKE_TURN_COVERAGE="not run: turn scenarios did not execute"
     if [ "$peer_deploy_failed" = 1 ]; then
         POST_DEPLOY_SMOKE_DURABLE_COVERAGE="unevaluable: E-35 skipped because peer deployment failed"
-        POST_DEPLOY_SMOKE_TURN_COVERAGE="E-1=skipped E-35=skipped E-50=skipped E-51=skipped: peer deployment failed"
+        POST_DEPLOY_SMOKE_TURN_COVERAGE="E-1=skipped E-35=skipped E-50=skipped E-51=skipped E-65=skipped: peer deployment failed"
     fi
     mkdir -p "$ADK_REL/logs" || return 1
     : > "$POST_DEPLOY_SMOKE_EVIDENCE" || return 1
     POST_DEPLOY_SMOKE_TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/agentdesk-post-deploy-smoke.XXXXXX") || return 1
     _post_deploy_smoke_note "post-deploy functional smoke start stamp=${POST_DEPLOY_SMOKE_STAMP} port=${REL_PORT}" || return 1
 
-    if recovery_gap=$(_post_deploy_smoke_wait_for_startup_recovery); then
-        recovery_confirmed=true
-    fi
-    if ! _post_deploy_smoke_probe_apis; then
-        failed=1
-    fi
+    recovery_gap=$(_post_deploy_smoke_wait_for_startup_recovery) && recovery_confirmed=true
+    _post_deploy_smoke_probe_apis || failed=1
     if [ -n "${CAMPAIGN_LEDGER_OLD_BOOT:-}" ]; then
         campaign_boot="$(jq -er '.boot_incarnation | strings' "${POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY:-}" 2>/dev/null)" || campaign_boot=""
         campaign_ledger_record_smoke boot "$campaign_boot"
     fi
     if [ "$recovery_confirmed" = "true" ]; then
-        if ! _post_deploy_smoke_check_wedges; then
-            failed=1
-        fi
+        _post_deploy_smoke_check_wedges || failed=1
     else
         _post_deploy_smoke_wedge_not_ready "$recovery_gap" || failed=1
     fi
-    if ! _post_deploy_smoke_check_fail_closed_warn_rate; then
-        failed=1
-    fi
+    _post_deploy_smoke_check_fail_closed_warn_rate || failed=1
     if [ "$peer_deploy_failed" = 1 ]; then
         _post_deploy_smoke_note "relay ${POST_DEPLOY_SMOKE_TURN_COVERAGE}" || failed=1
     elif [ "${POST_DEPLOY_SMOKE_SCOPE:-full}" = "api" ]; then
         POST_DEPLOY_SMOKE_DURABLE_COVERAGE="not evaluated: operator selected API smoke scope"
         POST_DEPLOY_SMOKE_TURN_COVERAGE="not evaluated: operator selected API smoke scope"
-        _post_deploy_smoke_note "relay E-1/E-35/E-50/E-51=not evaluated: API smoke scope; no provider turns or Discord test messages" || failed=1
+        _post_deploy_smoke_note "relay E-1/E-35/E-50/E-51/E-65=not evaluated: API smoke scope; no provider turns or Discord test messages" || failed=1
     elif [ "$POST_DEPLOY_SMOKE_READY" = "true" ]; then
-        if ! _post_deploy_smoke_check_relay_round_trip; then
-            failed=1
-        fi
-        if ! _post_deploy_smoke_check_durable_record; then
-            failed=1
-        fi
-        if ! _post_deploy_smoke_check_turn_scenarios; then
-            failed=1
-        fi
+        _post_deploy_smoke_check_relay_round_trip || failed=1
+        _post_deploy_smoke_check_durable_record || failed=1
+        _post_deploy_smoke_check_turn_scenarios || failed=1
     else
-        _post_deploy_smoke_note "relay E-1/E-35/E-50/E-51=not evaluated: startup recovery unconfirmed for this smoke run" || failed=1
+        _post_deploy_smoke_note "relay E-1/E-35/E-50/E-51/E-65=not evaluated: startup recovery unconfirmed for this smoke run" || failed=1
     fi
     rm -rf "$POST_DEPLOY_SMOKE_TMP_DIR" 2>/dev/null || true
     POST_DEPLOY_SMOKE_TMP_DIR=""
@@ -889,12 +891,9 @@ _report_post_deploy_smoke_failure() {
 node: ${node_name}
 commit: ${commit_sha}
 draft: ${draft_path}
-evidence: ${POST_DEPLOY_SMOKE_EVIDENCE}"
-    alert_text="${alert_text}
-relay wedge coverage: ${POST_DEPLOY_SMOKE_WEDGE_COVERAGE:-not run: wedge check did not execute}"
-    alert_text="${alert_text}
-durable record coverage: ${POST_DEPLOY_SMOKE_DURABLE_COVERAGE:-unevaluable: E-35 did not run}"
-    alert_text="${alert_text}
+evidence: ${POST_DEPLOY_SMOKE_EVIDENCE}
+relay wedge coverage: ${POST_DEPLOY_SMOKE_WEDGE_COVERAGE:-not run: wedge check did not execute}
+durable record coverage: ${POST_DEPLOY_SMOKE_DURABLE_COVERAGE:-unevaluable: E-35 did not run}
 turn scenarios: ${POST_DEPLOY_SMOKE_TURN_COVERAGE:-not run: turn scenarios did not execute}"
     for finding in ${POST_DEPLOY_SMOKE_FAILURES[@]+"${POST_DEPLOY_SMOKE_FAILURES[@]}"}; do
         alert_text="${alert_text}
