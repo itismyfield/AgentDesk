@@ -1,8 +1,3 @@
-//! Named provider CLI auth profiles: catalog, overlay resolver, spawn env.
-//!
-//! Unset `auth_profile` is the implicit `default` overlay (current global home).
-//! Named ids fail-closed: no silent fallback to the global home.
-
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -166,10 +161,6 @@ impl fmt::Display for AuthProfileError {
     }
 }
 
-/// The lifecycle intent determines whether the deterministic managed home must
-/// already exist, must be absent, or is only being validated as catalog data.
-/// Keeping this decision here prevents route/config callers from composing
-/// incomplete path and symlink checks themselves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ManagedHomeValidationMode {
     Catalog,
@@ -264,19 +255,12 @@ pub fn validate_profile_def(
     Ok(())
 }
 
-/// Named accounts own only provider credentials.  They never control the
-/// process home, executable search path, shell startup, or dynamic loader.
-/// The resolver owns each provider's home variables exclusively.
 pub fn profile_env_key_allowed(provider: &ProviderKind, key: &str) -> bool {
     provider_credential_env_keys(provider)
         .iter()
         .any(|candidate| *candidate == key)
 }
 
-/// Credentials inherited from the AgentDesk service environment must never
-/// silently win over a named account's isolated home. Named profiles start by
-/// clearing every credential key their provider can consume, then explicitly
-/// opt back in only to credentials stored in that profile definition.
 pub fn provider_credential_env_keys(provider: &ProviderKind) -> &'static [&'static str] {
     match provider {
         ProviderKind::Claude => &["ANTHROPIC_API_KEY"],
@@ -498,9 +482,6 @@ pub fn validate_managed_profile_home_at(
         });
     }
 
-    // The managed root and provider directory form the trust boundary.  A
-    // leaf-only lstat is insufficient because a symlinked parent can redirect
-    // a seemingly ordinary profile directory outside AgentDesk ownership.
     let provider_root = root.join(provider.as_str());
     for parent in [root, provider_root.as_path()] {
         if std::fs::symlink_metadata(parent)
@@ -551,9 +532,6 @@ pub fn validate_managed_profile_home_at(
     Ok(expected)
 }
 
-/// Includes homes left behind by unlink.  They remain credential-bearing
-/// paths and must reserve their profile id until an explicit reconnect/delete
-/// lifecycle is introduced.
 pub fn list_existing_profile_homes(
     provider: &ProviderKind,
 ) -> Result<Vec<PathBuf>, AuthProfileError> {
@@ -599,9 +577,7 @@ pub fn overlay_for_home(
 
 pub fn vendor_login_argv(provider: &ProviderKind) -> Option<&'static [&'static str]> {
     match provider {
-        // Orca extra-account login: temp CLAUDE_CONFIG_DIR + `claude auth login --claudeai`.
         ProviderKind::Claude => Some(&["claude", "auth", "login", "--claudeai"]),
-        // Orca uses device-auth so extra login works without a loopback browser on SSH/tmux.
         ProviderKind::Codex => Some(&["codex", "login", "--device-auth"]),
         _ => None,
     }
@@ -666,7 +642,6 @@ fn allocate_profile_id_at(
     Err(AuthProfileError::InvalidProfileId(base))
 }
 
-/// Create an empty isolated extra-account home. Never copies the global home.
 pub fn create_empty_profile_home(
     provider: &ProviderKind,
     profile_id: &str,
@@ -708,9 +683,6 @@ pub fn create_empty_profile_home_at(
             provider_root.display()
         ))
     })?;
-    // create_dir, rather than create_dir_all(home), makes a concurrent or
-    // previously unlinked home a conflict instead of silently reusing its
-    // credentials.
     std::fs::create_dir(&home).map_err(|error| {
         if error.kind() == std::io::ErrorKind::AlreadyExists {
             AuthProfileError::ProfileHomeAlreadyExists {
@@ -749,10 +721,6 @@ pub fn login_script_contents(overlay: &ProviderAuthOverlay, argv: &[&str]) -> St
     body
 }
 
-/// Render an auth overlay as shell statements for provider-owned launch
-/// scripts.  Unsets are intentionally emitted before exports so a named
-/// profile cannot inherit a service-level API key while still being able to
-/// supply an explicitly configured key of its own.
 pub fn overlay_shell_env_lines(overlay: &ProviderAuthOverlay) -> Result<String, String> {
     validate_instance_overlay(overlay)?;
     let mut body = String::new();
@@ -1242,7 +1210,7 @@ mod tests {
             "old credential"
         );
 
-        let catalog = HashMap::new(); // models the post-unlink catalog state
+        let catalog = HashMap::new();
         let allocated =
             allocate_profile_id_at(root.path(), &ProviderKind::Codex, &catalog, &[old_home])
                 .unwrap();

@@ -1,4 +1,3 @@
-//! Durable Pending certificates restore readiness without replacing runtime bindings.
 use super::super::{changed, ledger};
 use super::{Source, binding_context, nonce};
 use crate::services::session_host::{self, TmuxSourceAuthority};
@@ -209,7 +208,6 @@ fn verified_under(authority: &TmuxSourceAuthority<'_>) -> Option<(Certified, Sou
         dedupe::runtime_binding_for_tmux_session_under_source_authority(authority)
     })
 }
-/// The durable identity fences old output even when a consumed proof cannot restore local readiness.
 pub(in crate::services::claude_tui::readiness) fn restore(session: &str) -> Option<Source> {
     let (proof, source) = verified(session)?;
     restore_verified(proof, source)
@@ -237,8 +235,6 @@ fn restore_verified(proof: Certified, source: Source) -> Option<Source> {
         let entry = state.entries.entry(source.clone()).or_default();
         entry.start = true;
         entry.clear_start = true;
-        // The clear hook's offsets from the file as restored: an empty tail's length, or the
-        // certificate time while absent. Any other content keeps the clear fenced.
         let missing =
             std::fs::metadata(&source.path).is_err_and(|e| e.kind() == ErrorKind::NotFound);
         entry.cleared = super::super::evidence::read(&source.path)
@@ -291,7 +287,6 @@ fn eligible(source: &Source, current: Option<(Certified, Source)>) -> bool {
                 .is_some_and(|entry| entry.pending.is_some() && !entry.submitted))
 }
 
-/// Consuming a reservation fences a crash before the first key; known non-delivery may release it.
 pub(in crate::services::claude_tui::readiness) fn claim(
     source: &Source,
     expected: &super::super::clear::Evidence,
@@ -334,7 +329,6 @@ pub(in crate::services::claude_tui::readiness) fn release(
     });
 }
 
-/// Adoption publishes only local pre-source evidence; the runtime binding and cursors stay old.
 pub fn adopt(session: &str, epoch: &str, path: &Path) -> bool {
     session_host::with_tmux_source_authority(session, |authority| {
         if resolved(authority, epoch, path) {

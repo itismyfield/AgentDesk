@@ -1,5 +1,3 @@
-//! The durable grant owner is supplied separately from the socket and its checker.
-
 use std::future::Future;
 use std::pin::Pin;
 
@@ -52,7 +50,6 @@ pub trait LaunchGrantStore: Send + Sync {
         endpoint: &HerdrLaunchEndpoint,
         nonce: &str,
     ) -> Result<Option<LaunchAdmissionGrant>, String>;
-    /// Success acknowledges durable recording of this exact grant; failures grant no authority.
     async fn save(&self, grant: LaunchAdmissionGrant) -> Result<(), String>;
 }
 

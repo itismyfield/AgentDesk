@@ -1,5 +1,3 @@
-//! Shared Claude Herdr first-input fixtures.
-
 #[cfg(unix)]
 pub(crate) mod claude_herdr_first_input {
     use crate::db::dispatched_sessions::hosted_execution::{

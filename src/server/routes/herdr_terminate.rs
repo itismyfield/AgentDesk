@@ -1,5 +1,3 @@
-//! `POST /api/herdr/terminate`: an operator's explicit close of one Herdr execution on this node.
-
 use std::net::SocketAddr;
 
 use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
@@ -28,7 +26,6 @@ pub(super) struct TerminateBody {
     session_key: String,
     execution_nonce: String,
     reason: String,
-    /// With the `.host_kind` marker absent, the close rests on the exact pane proof alone.
     #[serde(default)]
     verify_by_pane: bool,
 }
@@ -42,8 +39,6 @@ fn refused(status: StatusCode, result: &str, detail: &str) -> Reply {
     )
 }
 
-/// Peer, browser origin, principal, switch, body, dependencies, then the adapter: nothing before
-/// the switch reads PG, the runtime registry or Herdr.
 pub(super) async fn terminate(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -138,7 +133,6 @@ async fn from_registered_node(state: &AppState, peer: SocketAddr, headers: &Head
         && forwarder_is_at(&ForwardCallerContext::from(state), headers, peer.ip(), pool).await
 }
 
-/// Only a retire is success; a run that cannot say what it left is a server error.
 fn status_of(result: &str) -> StatusCode {
     match result {
         "retired" => StatusCode::OK,

@@ -56,13 +56,13 @@ A missing parent or unreadable execution is not authority to launch or terminate
 
 공유 workspace의 자식 pane을 닫기 직전에는 같은 snapshot에서 부모 pane이 살아 있고 탭이 두 개 이상인지 확인한다. 마지막 pane이거나 판정할 수 없으면 종료를 보류한다. snapshot 조회와 종료는 원자적이지 않다. 조회 직후 외부 UI에서 부모 탭을 닫으면 자식이 마지막 pane이 될 수 있으므로 검증 중에는 해당 workspace의 탭을 직접 조작하지 않는다.
 
-근거: `src/config/session_hosts.rs:33`, `:252`; `src/config/runtime_settings.rs:121`; `src/services/session_host/turn_switch.rs` (`herdr_turn_switched_on`, `herdr_turn_switched_on_for`); `src/services/turn_host.rs` (`configured_turn`); `src/services/herdr_launch.rs:65`, `:72`; `src/services/tui_o/channel_policy.rs:1`, `:62`; [pre-T3 tui session launch L416](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/codex/tui_session_launch.rs#L416), [pre-T3 tui session launch L427](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/codex/tui_session_launch.rs#L427), [pre-T3 tui session launch L433](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/codex/tui_session_launch.rs#L433), [pre-T3 tui session launch L436](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/codex/tui_session_launch.rs#L436); `src/services/provider/cancel_token_claude_interrupt.rs` (`herdr_stop_settlement_available`, `herdr_cancel_enabled`); `src/services/discord/herdr_terminate.rs:68`; `src/services/herdr_admission.rs:38`, `:48`, `:70`, `:78`.
+근거: `src/config/session_hosts.rs:31`, `:244`; `src/config/runtime_settings.rs:33`; `src/services/session_host/turn_switch.rs` (`herdr_turn_switched_on`, `herdr_turn_switched_on_for`); `src/services/turn_host.rs` (`configured_turn`); `src/services/herdr_launch.rs:61`, `:67`; `src/services/tui_o/channel_policy.rs:1`, `:62`; [pre-T3 tui session launch L416](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/codex/tui_session_launch.rs#L416), [pre-T3 tui session launch L427](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/codex/tui_session_launch.rs#L427), [pre-T3 tui session launch L433](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/codex/tui_session_launch.rs#L433), [pre-T3 tui session launch L436](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/codex/tui_session_launch.rs#L436); `src/services/provider/cancel_token_claude_interrupt.rs` (`herdr_stop_settlement_available`, `herdr_cancel_enabled`); `src/services/discord/herdr_terminate.rs:68`; `src/services/herdr_admission.rs:31`, `:40`, `:61`, `:68`.
 
 admission 정지는 새 Herdr 작업을 막으며 pane을 종료하지 않는다. 일반 턴 선택과 입력 gate가 모두 admission을 검사하므로 기존 실행의 후속 입력과 시험 입력도 영향을 받는다. 이를 범용 intake pause나 대기 입력의 안전한 동결·이관 기능으로 취급하지 않는다.
 
 admission은 해당 프로세스의 공통 스위치다. 특정 채널만 멈추려는 작업에서는 같은 runtime의 다른 Herdr 채널에 미치는 영향도 확인한다. 취소 키는 입력 admission 예외지만 현재 생산 빌드의 Herdr stop settlement는 hard-false다.
 
-근거: `src/services/herdr_admission.rs:1`, `:76`; `src/services/turn_host.rs` (`configured_turn`); `src/services/session_host/herdr_gate.rs:70`, `:635`; `src/services/provider/cancel_token_claude_interrupt.rs` (`herdr_stop_settlement_available`, `herdr_cancel_enabled`).
+근거: `src/services/herdr_admission.rs:1`, `:67`; `src/services/turn_host.rs` (`configured_turn`); `src/services/session_host/herdr_gate.rs:70`, `:635`; `src/services/provider/cancel_token_claude_interrupt.rs` (`herdr_stop_settlement_available`, `herdr_cancel_enabled`).
 
 ## 2. 실행 노드별 준비
 
@@ -228,7 +228,7 @@ Herdr 경로에 남는다. 복구는 기록된 source·provider·실행 신원�
 
 5. **중단 상태와 남은 책임을 기록한다.** 전용 runtime에서 모든 대상 실행을 배출·종료한 경우 필요한 Herdr 실행·관리 스위치를 끌 수 있다. runtime 전역 스위치의 다른 채널 영향을 확인한다. 스위치를 끈 매핑 채널은 거절되며 tmux로 자동 전환되지 않는다. 매핑 제거·dcserver 재시작을 같은 채널 복귀의 다음 단계로 안내하지 않는다.
 
-   근거: `src/config/runtime_settings.rs:121`; `src/services/turn_host.rs:178`, `:199`, `:261`.
+   근거: `src/config/runtime_settings.rs:33`; `src/services/turn_host.rs:178`, `:199`, `:261`.
 
 현재 유지할 수 있는 legacy 운영은 **이미 legacy 조건을 충족하는 다른 채널·노드의 실행**이다. Herdr 매핑이 없고 해당 실행에 Herdr record·표식 등 충돌 증거가 없어야 한다. 새 작업을 다른 채널에서 시작하는 결정은 원래 요청의 실행·배달 결과를 먼저 확인한 별도 결정으로 기록한다. 이것을 원래 채널의 복귀나 대화 이전으로 기록하지 않는다.
 
@@ -384,7 +384,7 @@ Adapter의 서버 식별은 socket peer PID와 OS 시작 식별을 사용한다.
 
 admission을 닫은 채 시험 입력을 요구하지 않는다. latch된 프로세스에서 stop-file만 제거해도 시험은 계속 거절될 수 있다. 재시작 후 `open`을 확인한 경우와 대조하는 검증을 [O-U-1]에 포함한다.
 
-근거: `src/services/turn_host.rs` (`configured_turn`); `src/services/session_host/herdr_gate.rs:635`; `src/services/herdr_admission.rs:48`, `:53`, `:78`; `scripts/e2e/tui_relay/herdr.py:92`; `src/server/routes/health_api/runtime_profile.rs:15`; `src/services/session_host/herdr/launch_host_real_tests.rs:48`, `:68`, `:92`; `src/services/session_host/herdr/model.rs:21`; `src/services/session_host/herdr/policy/peer.rs:112`.
+근거: `src/services/turn_host.rs` (`configured_turn`); `src/services/session_host/herdr_gate.rs:635`; `src/services/herdr_admission.rs:40`, `:45`, `:68`; `scripts/e2e/tui_relay/herdr.py:92`; `src/server/routes/health_api/runtime_profile.rs:15`; `src/services/session_host/herdr/launch_host_real_tests.rs:48`, `:68`, `:92`; `src/services/session_host/herdr/model.rs:21`; `src/services/session_host/herdr/policy/peer.rs:112`.
 
 [O-U-5] provider 정상 종료, Herdr 서버 완전 종료·재기동 시 provider 프로세스 소멸, 새 Herdr 프로세스에서의 대화 resume은 격리 환경에서 측정한다. experimental live handoff나 실행 중 프로세스 이동을 기본 안전성의 전제로 사용하지 않는다. 이 측정으로 같은 Claude 채널의 legacy 전환 차단을 해소했다고 판정하지 않는다.
 

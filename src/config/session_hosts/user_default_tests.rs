@@ -52,7 +52,6 @@ fn user_default_resolves_only_the_execution_users_socket() {
         "remote_user_default_socket_stays_logical_contract"
     );
     let mut worker = config("worker");
-    // An absolute execution-user HOME takes a drive prefix on Windows.
     let home = if cfg!(windows) {
         "C:/execution-user"
     } else {

@@ -138,7 +138,6 @@ fn clean_nonempty(value: Option<&str>) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Public so onboarding/health-check can use the exact same resolution contract.
 pub fn resolve_codex_path() -> Option<String> {
     crate::services::platform::resolve_provider_binary("codex").resolved_path
 }
@@ -253,7 +252,6 @@ fn codex_resume_help_mentions_hook_trust_bypass(help_text: &str) -> bool {
     help_text.contains("--dangerously-bypass-hook-trust")
 }
 
-/// Direct TUI hooks are on unless `AGENTDESK_CODEX_DIRECT_TUI_HOOKS` is "0", "false", "off" or "no".
 pub(crate) fn codex_direct_tui_hook_overrides_enabled() -> bool {
     crate::utils::env_flag("AGENTDESK_CODEX_DIRECT_TUI_HOOKS", true)
 }
@@ -461,7 +459,6 @@ mod simple_timeout_2387_tests {
     }
 }
 
-/// One headless `codex exec` call that returns the text answer. Blocking: call from spawn_blocking.
 pub fn execute_command_simple_cancellable(
     prompt: &str,
     cancel_token_arc: Option<std::sync::Arc<CancelToken>>,
@@ -495,7 +492,6 @@ pub fn execute_command_simple_cancellable(
 
     let mut command = Command::new(&codex_bin);
     crate::services::platform::apply_binary_resolution(&mut command, &resolution);
-    // Own a process group so cancellation also terminates wrappers and grandchildren.
     crate::services::process::configure_child_process_group(&mut command);
     command
         .args(&args)

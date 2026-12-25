@@ -239,8 +239,6 @@ pub(crate) fn config_workspace(
         .or_else(|| default_workspace(&agent.id))
 }
 
-/// Resolve a channel binding from org schema, returning the ChannelBinding
-/// and the agent definition it refers to.
 fn resolve_channel_binding<'a>(
     schema: &'a OrgSchema,
     channel_id: ChannelId,
@@ -248,7 +246,6 @@ fn resolve_channel_binding<'a>(
 ) -> Option<(&'a ChannelBinding, &'a AgentDef)> {
     let channels = schema.channels.as_ref()?;
 
-    // 1. Try by_id
     if let Some(by_id) = &channels.by_id {
         let key = channel_id.get().to_string();
         if let Some(binding) = by_id.get(&key) {
@@ -258,7 +255,6 @@ fn resolve_channel_binding<'a>(
         }
     }
 
-    // 2. Try by_name (if enabled)
     if let Some(by_name) = &channels.by_name {
         let enabled = by_name.enabled.unwrap_or(false);
         if enabled {
@@ -283,7 +279,6 @@ pub(crate) fn org_role_binding(
     let schema = super::load_org_document()?;
     let (ch_binding, agent_def) = resolve_channel_binding(&schema, channel_id, channel_name)?;
 
-    // Channel-level overrides take priority over agent-level defaults
     let provider = ch_binding
         .provider
         .as_deref()
@@ -297,7 +292,6 @@ pub(crate) fn org_role_binding(
         .unwrap_or(true);
     let memory = resolve_memory_settings(agent_def.memory.as_ref(), ch_binding.memory.as_ref());
 
-    // Explicit prompt_file > auto-derived from prompts_root > empty
     let prompt_file = agent_def
         .prompt_file
         .clone()
@@ -336,7 +330,6 @@ pub(crate) fn org_workspace(channel_id: ChannelId, channel_name: Option<&str>) -
     let schema = super::load_org_document()?;
     let (ch_binding, agent_def) = resolve_channel_binding(&schema, channel_id, channel_name)?;
 
-    // Channel-level workspace overrides agent-level default
     let ws = ch_binding
         .workspace
         .as_deref()

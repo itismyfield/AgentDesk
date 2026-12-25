@@ -1,6 +1,3 @@
-//! Agent CRUD handlers + system listing endpoints.
-//! Extracted from mod.rs for #102.
-
 pub(super) mod dashboard_response;
 use dashboard_response::{AgentListItem, AgentListResponse, SessionListItem, SessionListResponse};
 
@@ -27,8 +24,6 @@ use crate::services::discord::org_schema::api_agent_identity;
 use crate::services::observability::session_inventory::derive_visual_status;
 use crate::services::onboarding::secretary;
 use crate::utils::input_validation::validate_agent_id;
-
-// ── Query / Body structs ─────────────────────────────────────────
 
 #[derive(Debug, Deserialize)]
 pub(super) struct CreateAgentBody {
@@ -186,8 +181,6 @@ fn agent_row(row: &PgRow, request_id: Option<&str>) -> AgentListItem {
         current_thread_channel_id: text("current_thread_channel_id"),
     }
 }
-
-// ── Handlers ─────────────────────────────────────────────────────
 
 pub(super) async fn list_agents(
     State(state): State<AppState>,

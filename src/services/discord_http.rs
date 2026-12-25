@@ -1,5 +1,3 @@
-//! Reqwest delivery to the Discord API through the adapter the Discord layer installs.
-
 use poise::serenity_prelude::MessageFlags;
 use std::future::Future;
 use std::pin::Pin;
@@ -120,7 +118,6 @@ pub fn discord_api_url(base_url: &str, path: &str) -> String {
     )
 }
 
-/// One bot token's connection to the Discord API.
 #[derive(Clone)]
 pub struct HttpOutbound {
     pub client: reqwest::Client,
@@ -147,7 +144,6 @@ struct HttpOutboundPort {
 
 static PORT: OnceLock<HttpOutboundPort> = OnceLock::new();
 
-/// Installs the Discord adapter before any command runs; the first install wins.
 pub fn install(deliver: Deliver, edit: Edit) {
     let _ = PORT.set(HttpOutboundPort { deliver, edit });
 }

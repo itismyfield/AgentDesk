@@ -1,4 +1,3 @@
-//! Provider auth persistence. Selection and recovery side effects belong to callers.
 use std::path::Path;
 
 use super::{ProviderAuthProfileDef, validate_profile_def};
@@ -127,7 +126,6 @@ fn bind_agent_at(path: &Path, role_id: &str, auth_profile: Option<&str>) -> Resu
     persist_org_document(path, &document).map_err(WriteError::Other)
 }
 
-/// Removes only an unbound catalog entry, preserving credential material in its managed home.
 pub fn remove_provider_auth_profile(profile_id: &str, provider: &str) -> Result<(), WriteError> {
     unlink_at(&org_yaml_path()?, profile_id, provider)
 }

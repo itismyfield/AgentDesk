@@ -7,7 +7,6 @@ const MIGRATION: &str = concat!(
 );
 
 fn test_channel() -> String {
-    // Advisory keys share the database across fixture schemas.
     uuid::Uuid::new_v4().simple().to_string()
 }
 

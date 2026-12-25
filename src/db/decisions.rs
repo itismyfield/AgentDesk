@@ -1,5 +1,3 @@
-//! Approved Decision input events and each event's single delivery workflow.
-
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -8,12 +6,9 @@ pub mod discussion;
 pub mod inbox;
 pub mod requests;
 
-/// The input source only the Decision service uses; a request that names it proves nothing.
 pub const SOURCE: &str = "decision";
-/// The tag of every ticket an event's original is admitted under.
 pub const TICKET_TAG: &str = "dcsn";
 
-/// The event an origin of the form `decision:<uuid>[:opinion:<message id>]` names.
 pub fn event_of_origin(origin: &str) -> Option<Uuid> {
     let rest = origin.strip_prefix("decision:")?;
     let (event, tail) = rest.split_at_checked(36)?;
@@ -31,8 +26,6 @@ pub enum EventKind {
     Opinion,
 }
 
-/// An approved event as PG stores it. Only `load_event` builds one, so holding it is the proof
-/// that the service approved this input; a source string or request metadata never is.
 #[derive(Clone, Debug)]
 pub struct DecisionProvenance {
     event_id: Uuid,
@@ -56,7 +49,6 @@ impl DecisionProvenance {
         &self.origin
     }
 
-    /// The requester's logical channel; the session on it is resolved when the input is delivered.
     pub fn channel_id(&self) -> u64 {
         self.channel_id
     }
@@ -65,7 +57,6 @@ impl DecisionProvenance {
         self.actor_id
     }
 
-    /// Whether `text` is byte for byte the text this event approved.
     pub fn approves(&self, text: &str) -> bool {
         hex::encode(Sha256::digest(text.as_bytes())) == self.text_sha256
     }
@@ -98,7 +89,6 @@ pub async fn load_event(
     .fetch_optional(pool)
     .await?;
     Ok(row.and_then(|(kind, origin, channel, actor, text_sha256)| {
-        // An origin that does not name its own event is not an approval this build understands.
         (event_of_origin(&origin) == Some(event_id)).then_some(())?;
         Some(DecisionProvenance {
             event_id,
@@ -115,8 +105,6 @@ pub async fn load_event(
 }
 
 enum_labels!(
-    /// The workflow states. `Closing` is the fence a failure writes before its original is removed;
-    /// it and the three ends after it never become runnable again.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum AttemptState {
         NotStarted => "not_started",
@@ -150,15 +138,12 @@ impl AttemptState {
     }
 }
 
-/// The node this process runs as, named once by its runtime before it moves any row.
 static HOLDER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
-/// The holder each moved row gets; until the runtime named one, a row keeps whoever held it.
 fn holder() -> Option<&'static str> {
     HOLDER.get().map(String::as_str)
 }
 
-/// One run of a node: its identity and its start on the database clock.
 #[derive(Clone, Debug)]
 pub struct Run {
     holder: &'static str,
@@ -166,7 +151,6 @@ pub struct Run {
 }
 
 impl Run {
-    /// This process's run as node `instance`, started at `boot`; the first name given stays.
     pub fn of(instance: &str, boot: chrono::DateTime<chrono::Utc>) -> Self {
         let holder = HOLDER.get_or_init(|| instance.to_string()).as_str();
         Self { holder, boot }
@@ -177,7 +161,6 @@ impl Run {
     }
 }
 
-/// Starts the event's workflow. Only the caller whose update moved `not_started` may deliver.
 pub async fn reserve_first_attempt(
     pool: &PgPool,
     event_id: Uuid,
@@ -201,7 +184,6 @@ pub async fn reserve_first_attempt(
     Ok(moved.rows_affected() == 1)
 }
 
-/// Moves the workflow from `from` to `to`. Normalizing is entered at most once per event.
 pub async fn advance(
     pool: &PgPool,
     event_id: Uuid,
@@ -242,8 +224,6 @@ pub async fn advance(
     Ok(reached.as_deref() == Some(to.as_str()))
 }
 
-/// The journal a write is taken under: one update from a waiting row, before any key is sent.
-/// A closed or already journaled event refuses it, so its original is never written.
 pub async fn begin_write(pool: &PgPool, event_id: Uuid) -> Result<bool, sqlx::Error> {
     let moved = sqlx::query(
         "UPDATE decision_delivery_attempts
@@ -258,8 +238,6 @@ pub async fn begin_write(pool: &PgPool, event_id: Uuid) -> Result<bool, sqlx::Er
     Ok(moved.rows_affected() == 1)
 }
 
-/// The closing fence: an event that journaled no write stops being runnable, with its reason.
-/// The removal of its original follows, and survives a crash between the two.
 pub async fn close(pool: &PgPool, event_id: Uuid, reason: &str) -> Result<bool, sqlx::Error> {
     let moved = sqlx::query(
         "UPDATE decision_delivery_attempts
@@ -276,8 +254,6 @@ pub async fn close(pool: &PgPool, event_id: Uuid, reason: &str) -> Result<bool, 
     Ok(moved.rows_affected() == 1)
 }
 
-/// Moves a row only while its holder's run is over for `run`: the same node moved it before this
-/// start, or its node is no longer listed online. A live holder keeps its attempt.
 pub async fn end_abandoned(
     pool: &PgPool,
     event_id: Uuid,
@@ -315,7 +291,6 @@ pub async fn state_of(pool: &PgPool, event_id: Uuid) -> Result<Option<AttemptSta
     Ok(state.as_deref().and_then(AttemptState::parse))
 }
 
-/// A started workflow that has not reached its end.
 #[derive(Clone, Debug)]
 pub struct Unsettled {
     pub event_id: Uuid,
@@ -323,12 +298,9 @@ pub struct Unsettled {
     pub agent_id: String,
     pub channel_id: u64,
     pub state: AttemptState,
-    /// The run that last moved it is over; `end_abandoned` checks that again when it ends it.
     pub stale: bool,
 }
 
-/// The unsettled workflows of `channel`, or of every channel, oldest event first. A row reads as
-/// stale only to `run`, by the rule of `end_abandoned`; its age alone never makes it so.
 pub async fn unsettled(
     pool: &PgPool,
     channel: Option<u64>,
@@ -366,8 +338,6 @@ pub async fn unsettled(
     Ok(rows.into_iter().filter_map(read).collect())
 }
 
-/// The origin and channel of every event that reached its end among those reserved under
-/// `tickets`: what an owner still holding one of these originals has left to remove.
 pub async fn closed_under(
     pool: &PgPool,
     tickets: &[String],
@@ -385,7 +355,6 @@ pub async fn closed_under(
     Ok(rows.into_iter().filter_map(read).collect())
 }
 
-/// The database clock now: a run that starts here wrote none of the rows moved before it.
 pub async fn clock(pool: &PgPool) -> Result<chrono::DateTime<chrono::Utc>, sqlx::Error> {
     sqlx::query_scalar("SELECT NOW()").fetch_one(pool).await
 }

@@ -12,7 +12,6 @@ use std::sync::mpsc::Sender;
 pub struct ReadOutputFailure {
     pub error: String,
     pub last_offset: u64,
-    /// The opened source can no longer be verified; pathname fallback is unsafe.
     pub source_changed: bool,
 }
 
@@ -85,8 +84,6 @@ pub fn process_session_pid(_name: &str) -> Option<u32> {
     None
 }
 
-/// The children of `wrapper_pid` that lead a process group of their own, with their
-/// identities: the provider CLIs a process-backend wrapper starts outside its group.
 #[cfg(unix)]
 pub(crate) fn owned_cli_groups(wrapper_pid: u32) -> Vec<(u32, ProcessIdentity)> {
     let Ok(output) = Command::new("ps").args(["-axo", "pid=,ppid="]).output() else {
@@ -121,21 +118,14 @@ pub use stream_line::{StreamLineState, process_claude_transcript_line};
 mod terminal_usage;
 pub use terminal_usage::adopt_terminal_result_usage;
 
-/// #3281 observability-only summary of what one transcript read forwarded to
-/// the bridge (status telemetry and `Done` terminators are NOT counted):
-/// `forwarded_messages == 0` on a `Completed` read means a zero-harvest
-/// transcript window.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ReadHarvestStats {
     pub forwarded_messages: u64,
     pub assistant_text_bytes: u64,
-    /// A terminal result decoded from source, excluding synthesized idle Done.
     pub decoded_terminal: bool,
-    /// Identity of the file actually opened by the polling reader.
     pub source_file: Option<crate::services::cluster::stream_relay::SourceFileIdentity>,
 }
 
-/// Reads native Claude TUI bodies through the same file, terminal and offset machinery.
 #[cfg(unix)]
 pub fn read_claude_tui_output_file_until_result_with_harvest(
     output_path: &str,
@@ -236,7 +226,6 @@ mod stream_tail_guard_tests {
                 );
                 finished_sender.send(result).unwrap();
             });
-            // An emitted offset proves the actual reader has opened and read the old FD.
             let first = receiver.recv_timeout(Duration::from_secs(3));
             if first.is_ok() {
                 std::fs::rename(&output_path, output_path.with_extension("captured")).unwrap();
@@ -252,7 +241,6 @@ mod stream_tail_guard_tests {
                 .unwrap();
             }
             let result = finished.recv_timeout(Duration::from_secs(3));
-            // A regressed reader must fail this test without leaking a polling thread.
             cancel.cancelled.store(true, Ordering::Relaxed);
             reader.join().unwrap();
             assert!(
@@ -352,12 +340,6 @@ mod stream_tail_guard_tests {
         ));
     }
 
-    /// #3281 forensics pinned as code: the 2026-06-10 incident transcript shape
-    /// (user → attachment → assistant thinking → assistant text → attachment
-    /// hook record → `system{stop_hook_summary}` → trailing housekeeping). The
-    /// producer MUST harvest the assistant text and the `Done` terminator via
-    /// the `has_final` fast path — i.e. in the incident scenario the producer
-    /// forwarded the response to the bridge; the loss was downstream.
     #[test]
     fn incident_shape_transcript_harvests_text_and_done() {
         let dir = tempfile::tempdir().unwrap();
@@ -429,9 +411,6 @@ mod stream_tail_guard_tests {
         );
     }
 
-    /// #3281: a tool_use-only turn forwards messages but zero assistant text
-    /// bytes — the zero-harvest health gate must therefore key on
-    /// `forwarded_messages`, not on `assistant_text_bytes`.
     #[test]
     fn tool_use_only_turn_forwards_messages_without_text_bytes() {
         let dir = tempfile::tempdir().unwrap();
@@ -470,9 +449,6 @@ mod stream_tail_guard_tests {
         );
     }
 
-    /// #3292: a window that starts after assistant text and sees only the
-    /// `stop_hook_summary` terminator must still forward `Done` to the bridge,
-    /// but count as zero-harvest so the observability event can see it.
     #[test]
     fn done_only_window_forwards_done_but_counts_zero_harvest() {
         let dir = tempfile::tempdir().unwrap();

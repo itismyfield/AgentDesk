@@ -1,5 +1,3 @@
-//! Asks the launch's own Claude CLI, account, folder and model whether ultracode can turn on,
-//! through the `get_settings` control answer the TUI's own toggle reads, sending no prompt.
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -15,11 +13,8 @@ const FRAMES: &[u8] =
     br#"{"type":"control_request","request_id":"initialize","request":{"subtype":"initialize"}}
 {"type":"control_request","request_id":"get_settings","request":{"subtype":"get_settings"}}
 "#;
-/// Hooks stay off so the probe starts nothing, and ultracode is asked for so the answer shows
-/// whether the request takes effect.
 const SETTINGS: &str = r#"{"disableAllHooks":true,"ultracode":true}"#;
 const TIMEOUT: Duration = Duration::from_secs(5);
-/// One answer serves the suggestions typed for a command and the save that follows them.
 const FRESH: Duration = Duration::from_secs(30);
 
 type Launch = (Option<String>, Option<PathBuf>, PathBuf);
@@ -35,8 +30,6 @@ struct Applied {
     available: bool,
 }
 
-/// Whether a launch of `model` under `home` in `cwd` can turn ultracode on. A launch folder that
-/// is not known, a probe that fails and an answer that does not add up are all unknown.
 pub fn ultracode_available(
     model: Option<&str>,
     home: Option<&Path>,
@@ -68,7 +61,6 @@ pub fn ultracode_available(
 }
 
 fn probe(model: Option<&str>, home: Option<&Path>, cwd: &Path) -> Result<bool, String> {
-    // A test never reaches an installed CLI and its account: it names the binary it probes.
     #[cfg(test)]
     if std::env::var_os("AGENTDESK_CLAUDE_PATH").is_none() {
         return Err("no test Claude binary".into());
@@ -97,7 +89,6 @@ fn probe(model: Option<&str>, home: Option<&Path>, cwd: &Path) -> Result<bool, S
         .into_command()?
         .spawn()
         .map_err(|error| format!("spawn: {error}"))?;
-    // Only control frames are written, and the closed input ends the process: no prompt is sent.
     let sent = child
         .stdin
         .take()
@@ -109,8 +100,6 @@ fn probe(model: Option<&str>, home: Option<&Path>, cwd: &Path) -> Result<bool, S
     observed(&output.stdout)
 }
 
-/// The availability in the settings answer, taken only when the requested ultracode is in effect
-/// exactly where the answer calls it available.
 fn observed(raw: &[u8]) -> Result<bool, String> {
     let answer = raw
         .split(|byte| *byte == b'\n')
@@ -145,7 +134,6 @@ pub mod tests {
         .into_bytes()
     }
 
-    /// A stand-in CLI that records how it was run and prints the answer file beside it.
     #[cfg(unix)]
     pub fn stand_in(dir: &Path, answer: &[u8]) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
@@ -191,11 +179,9 @@ pub mod tests {
         );
         assert_eq!(frames[1]["request"]["subtype"], "get_settings");
 
-        // The same launch inside the freshness window is not probed again; another model is.
         std::fs::write(dir_path.join("answer"), answer(true, false, false)).unwrap();
         assert_eq!(ask("claude-opus-4-8"), Ok(true));
         assert_eq!(ask("claude-haiku-4-5"), Ok(false));
-        // A failed or inconsistent answer is unknown, and is asked again rather than remembered.
         std::fs::write(dir_path.join("answer"), answer(true, true, false)).unwrap();
         assert_eq!(ask("claude-sonnet-4-6").unwrap_err(), UNKNOWN);
         std::fs::write(dir_path.join("answer"), answer(true, true, true)).unwrap();

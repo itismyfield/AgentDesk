@@ -1,9 +1,6 @@
-//! Pre-payload fence for managed Claude prompts on the provider execution thread.
-
 use std::cell::RefCell;
 use std::sync::Arc;
 
-/// The durable "may have submitted" mark could not be persisted, so no payload was written.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreSubmitPersistenceRefused {
     pub reason: String,
@@ -15,11 +12,8 @@ impl std::fmt::Display for PreSubmitPersistenceRefused {
     }
 }
 
-/// Durable submission boundary of one turn attempt.
 pub trait SubmissionFence: Send + Sync {
-    /// Persists the boundary before the first payload; idempotent once it succeeded.
     fn before_first_payload(&self) -> Result<(), PreSubmitPersistenceRefused>;
-    /// The refusal that closed this attempt's input, if any.
     fn refusal(&self) -> Option<PreSubmitPersistenceRefused>;
 }
 
@@ -36,7 +30,6 @@ impl Drop for ScopeReset {
     }
 }
 
-/// Runs `run` with `fence` as this thread's submission boundary; the previous one returns after.
 pub fn with_scope<R>(fence: Option<Arc<dyn SubmissionFence>>, run: impl FnOnce() -> R) -> R {
     let previous = SCOPE.with(|slot| std::mem::replace(&mut *slot.borrow_mut(), fence));
     let _reset = ScopeReset(previous);
@@ -47,7 +40,6 @@ fn current() -> Option<Arc<dyn SubmissionFence>> {
     SCOPE.with(|slot| slot.borrow().clone())
 }
 
-/// Input calls this after its final readiness checks; an unmanaged prompt passes unchanged.
 pub fn before_first_payload() -> Result<(), String> {
     match current() {
         Some(fence) => fence

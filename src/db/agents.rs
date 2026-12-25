@@ -22,7 +22,6 @@ impl AgentChannelBindings {
         self.provider.as_deref().and_then(ProviderKind::from_str)
     }
 
-    /// A configured provider that was removed; it must not fall back to the default provider.
     pub(crate) fn retired_provider(&self) -> Option<&'static str> {
         self.provider
             .as_deref()
@@ -104,11 +103,6 @@ impl AgentChannelBindings {
     fn codex_channel(&self) -> Option<String> {
         normalized_opt(self.discord_channel_cdx.as_deref())
             .or_else(|| normalized_opt(self.discord_channel_alt.as_deref()))
-            // A Codex agent may be bound only via the legacy primary channel
-            // (discord_channel_id) without an explicit cdx/alt mailbox. Treat
-            // that primary channel as Codex-owned so provider resolution keeps
-            // Codex instead of falling back to the Claude counterpart, which
-            // would reserve a Claude turn on a Codex mailbox (P1, #3556).
             .or_else(|| {
                 (self.configured_provider_kind() == Some(ProviderKind::Codex)
                     && normalized_opt(self.discord_channel_cc.as_deref()).is_none())
@@ -155,7 +149,6 @@ impl AgentChannelBindings {
             .filter(|channel| channel != &primary_channel)
     }
 
-    /// Explicit provider columns win over the legacy primary channel.
     pub fn provider_for_channel(&self, matches: impl Fn(&str) -> bool) -> Option<ProviderKind> {
         let legacy = [
             (ProviderKind::Claude, self.discord_channel_cc.as_deref()),
@@ -209,7 +202,6 @@ mod tests {
     use super::*;
 
     impl AgentChannelBindings {
-        /// The provider a claimed run launches with; a retired provider is refused with its reason.
         fn require_primary_provider(&self, agent_id: &str) -> anyhow::Result<ProviderKind> {
             self.resolved_primary_provider_kind()
                 .ok_or_else(|| match self.retired_provider() {
@@ -315,9 +307,6 @@ mod tests {
 
     #[test]
     fn resolved_primary_provider_keeps_codex_for_primary_only_binding() {
-        // A Codex agent bound only via discord_channel_id (no cdx/alt) must
-        // resolve to Codex, not slide to the Claude counterpart aliasing the
-        // same primary channel (#3556 P1 handoff fallback bug).
         let bindings = binding("codex", "1470000000000000005");
 
         assert_eq!(
@@ -332,9 +321,6 @@ mod tests {
 
     #[test]
     fn resolved_primary_provider_keeps_codex_cc_only_binding_on_claude() {
-        // Config import can mirror channels.claude into both the legacy primary
-        // and explicit cc column for a Codex-configured row with no Codex
-        // mailbox. That explicit cc-only shape must remain Claude-owned.
         let bindings = AgentChannelBindings {
             provider: Some("codex".to_string()),
             discord_channel_id: Some("1470000000000000006".to_string()),
@@ -413,7 +399,6 @@ pub async fn resolve_agent_channel_for_provider_pg(
         .and_then(|bindings| bindings.channel_for_provider(provider)))
 }
 
-/// Seeds a Claude-primary agent row with the given cc/cdx channel bindings.
 #[cfg(any(test, feature = "test-support"))]
 pub async fn insert_agent_channels_for_tests(
     pool: &PgPool,

@@ -1,8 +1,3 @@
-//! DB-backed health diagnostics shared by the health API routes.
-//!
-//! Every Postgres await here runs under [`ProbedPool`](crate::services::hang_forensics::ProbedPool),
-//! so a watchdog kill line can say whether the health handler was inside one.
-
 use std::collections::HashMap;
 use std::future::Future;
 
@@ -172,7 +167,6 @@ pub async fn mark_channel_sessions_disconnected(
     Err("postgres pool unavailable".to_string())
 }
 
-/// The mailbox channels of a detail body, as [`enrich_mailbox_sessions`] reads them.
 pub fn mailbox_session_channels(json: &serde_json::Value) -> Vec<u64> {
     json.get("mailboxes")
         .and_then(serde_json::Value::as_array)
@@ -182,7 +176,6 @@ pub fn mailbox_session_channels(json: &serde_json::Value) -> Vec<u64> {
         .collect()
 }
 
-/// The latest session row of every channel in one read.
 pub async fn load_mailbox_session_states(
     pg_pool: Option<&PgPool>,
     channels: &[u64],
@@ -212,13 +205,11 @@ pub async fn load_mailbox_session_states(
     })
 }
 
-/// One health request's session lookups; `not_started` when the deadline passed before they began.
 pub struct MailboxSessions {
     pub lookups: SessionLookups,
     pub not_started: bool,
 }
 
-/// Writes each mailbox row's session fields, or its `session_lookup_error`, from `sessions`.
 pub async fn enrich_mailbox_sessions(json: &mut serde_json::Value, sessions: &MailboxSessions) {
     let cause = sessions.not_started.then_some("not_started");
     enrich_with(json, cause, |channel_id| {
@@ -348,8 +339,6 @@ async fn enrich_with<F: Future<Output = Result<Option<ChannelSessionState>, Stri
 mod tests {
     use crate::services::hang_forensics;
 
-    /// A pool that never connects: port 1 refuses instantly and the short
-    /// `acquire_timeout` bounds sqlx's retries, so every await fails fast in its bracket.
     fn unreachable_pool() -> sqlx::PgPool {
         sqlx::postgres::PgPoolOptions::new()
             .max_connections(1)
@@ -358,8 +347,6 @@ mod tests {
             .expect("a lazy pool never connects at construction")
     }
 
-    /// `ProbedPool` makes a missing bracket a compile error; this pins that each
-    /// bracket runs, records once per await, and leaks no in-flight slot.
     #[test]
     fn every_health_path_database_await_is_bracketed() {
         adk_test_support::test_support::serial_runtime::run(
@@ -394,7 +381,6 @@ mod tests {
                     }};
                 }
 
-                // The `GET /api/health` path from the module table.
                 assert_bracketed!("probe_server_up", 1, super::probe_server_up(Some(&pool)));
                 assert_bracketed!(
                     "load_health_kv_meta",
@@ -415,7 +401,6 @@ mod tests {
         );
     }
 
-    /// A stuck probe must be visible while it is stuck, not only on completion.
     #[test]
     fn a_pending_health_await_is_visible_as_in_flight() {
         adk_test_support::test_support::serial_runtime::run(
@@ -424,8 +409,6 @@ mod tests {
                 let pool = unreachable_pool();
 
                 let before = hang_forensics::snapshot();
-                // Boxed, not `pin!`ed: dropping a `Pin<&mut _>` would drop only the
-                // pointer, not the future.
                 let mut probe = Box::pin(super::probe_server_up(Some(&pool)));
                 tokio::select! {
                     biased;

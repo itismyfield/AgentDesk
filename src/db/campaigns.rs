@@ -1,5 +1,3 @@
-//! Durable, revision-fenced campaign DAGs on the canonical PostgreSQL pool.
-//! Callers write node state; github-sync also makes linked nodes follow their issue (`issue_sync`).
 use std::collections::{BTreeMap, HashMap};
 
 use chrono::{DateTime, Utc};
@@ -31,7 +29,6 @@ pub enum NodeStatus {
     Skipped,
 }
 
-/// Structured workflow step, separate from the free-text `stage` note.
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -105,7 +102,6 @@ pub struct NodeInput {
     pub title: String,
     pub status: NodeStatus,
     pub stage: String,
-    /// Null on documents written before the field existed.
     #[serde(default)]
     pub phase: Option<NodePhase>,
     #[serde(default)]
@@ -123,12 +119,10 @@ pub struct NodeInput {
     pub evidence: Vec<String>,
     pub next_action: Option<String>,
     pub blocker: Option<String>,
-    /// Plain-language one-line gist and expected benefit for the dashboard's first screen.
     #[serde(default)]
     pub summary: Option<String>,
     #[serde(default)]
     pub benefit: Option<String>,
-    /// Work left after merge (deploy, observation); while set, a closed issue does not complete the node.
     #[serde(default)]
     pub post_merge_hold: Option<String>,
     #[serde(default)]
@@ -168,8 +162,6 @@ pub struct CampaignInput {
     pub auto_queue: Option<bool>,
 }
 
-/// Server-owned node fields are absent from `NodeInput`, so a whole-document PUT
-/// can neither drop nor forge them; `checkpoint` carries them over.
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Node {
@@ -178,7 +170,6 @@ pub struct Node {
     pub updated_at: DateTime<Utc>,
     #[serde(default)]
     pub phase_entered_at: Option<DateTime<Utc>>,
-    /// Repair legs started: each write that moves `phase` into `repair` adds one.
     #[serde(default)]
     pub attempts: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -189,7 +180,6 @@ pub struct Node {
     pub deploy_verification: Option<deploy_checks::Verification>,
 }
 
-/// What github-sync replaced when the linked issue closed, so a reopen can put it back.
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct AutoClosedFrom {
@@ -199,10 +189,8 @@ pub struct AutoClosedFrom {
     pub to_status: NodeStatus,
     pub to_stage: String,
     pub issue_url: String,
-    /// Identifies the closing, so a node a person reopened is not closed again for it.
     pub issue_closed_at: Option<DateTime<Utc>>,
     pub synced_at: DateTime<Utc>,
-    /// A later write changed status or stage; stays set even if the values come back.
     #[serde(default)]
     pub manually_changed: bool,
     #[serde(default)]
@@ -215,9 +203,7 @@ pub struct AutoClosedFrom {
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum DriftReason {
-    /// Saved as completed while the linked issue is open.
     OpenIssue,
-    /// The issue reopened after an automatic close, but a person had changed the node.
     ChangedAfterAutoClose,
 }
 
@@ -470,7 +456,6 @@ fn trimmed(value: Option<&str>) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// The issue a node links to, as one comparable identity.
 pub(crate) fn issue_identity(issue_url: Option<&str>) -> Option<(String, i64)> {
     issue_url
         .and_then(issue_ref)
@@ -681,15 +666,12 @@ struct LiveRow {
     status: NodeLiveStatus,
 }
 
-/// `(owner/repo, issue number)` for a GitHub issue link.
 pub fn issue_ref(raw: &str) -> Option<(String, i64)> {
     let url = normalize_github_issue_url(raw)?;
     let number = url.rsplit('/').next()?.parse().ok()?;
     Some((normalize_github_repo_id(&url)?, number))
 }
 
-/// Campaign id -> node id -> live status. Nodes without a GitHub issue link, or
-/// whose issue has no card, are absent.
 pub async fn live_status(
     pool: &PgPool,
     campaigns: &[Campaign],
@@ -739,11 +721,8 @@ pub async fn live_status(
     Ok(live)
 }
 
-/// Every revision snapshots the whole DAG, so long campaigns keep only the newest ones.
 pub const REVISION_RETENTION: i64 = 10;
 
-/// A retention below one empties the keep-set, so the prune would delete the
-/// revision its own transaction just inserted. Refuse to build such a binary.
 const _: () = assert!(REVISION_RETENTION > 0);
 
 pub async fn history(pool: &PgPool, id: &str) -> Result<Vec<Campaign>, CampaignError> {
@@ -754,8 +733,6 @@ pub async fn history(pool: &PgPool, id: &str) -> Result<Vec<Campaign>, CampaignE
     Ok(rows.into_iter().map(|v| v.0).collect())
 }
 
-/// Drops every snapshot outside the newest `REVISION_RETENTION` by rank, so a gap in
-/// revision numbers cannot widen the deletion.
 async fn prune_revisions(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     id: &str,
@@ -906,8 +883,6 @@ pub async fn replace_with_warning(
     })
 }
 
-/// Removes a campaign and its revision history, returning how many revisions went with it;
-/// an active campaign is refused as a conflict.
 pub async fn delete(pool: &PgPool, id: &str) -> Result<u64, CampaignError> {
     let mut tx = pool.begin().await?;
     let current = load_locked(&mut tx, id).await?.campaign;
@@ -933,7 +908,6 @@ pub async fn delete(pool: &PgPool, id: &str) -> Result<u64, CampaignError> {
     Ok(revisions)
 }
 
-/// Writes `campaign` over the locked row still at `expected_revision`, with its history snapshot.
 async fn store_revision(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     expected_revision: i64,

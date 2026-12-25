@@ -1,11 +1,8 @@
-//! Line-delimited JSON-RPC 2.0 framing for the `agy acp` stdio pipe.
-
 use serde_json::{Value, json};
 
 use super::protocol::{ErrorClass, classify_error, session_in_use};
 
 pub(super) const AUTH_REQUIRED: i64 = -32000;
-/// `agy acp` 1.5.23+ answers an unknown `sessionId` with this instead of -32602.
 pub(super) const RESOURCE_NOT_FOUND: i64 = -32002;
 pub(super) const METHOD_NOT_FOUND: i64 = -32601;
 
@@ -54,7 +51,6 @@ pub(super) enum Inbound {
     },
 }
 
-/// Non-JSON lines (auth URLs, banners) and unknown shapes are ignored, not relayed.
 pub(super) fn parse(line: &[u8]) -> Option<Inbound> {
     let value: Value = serde_json::from_slice(line).ok()?;
     let method = value.get("method").and_then(Value::as_str);
@@ -98,8 +94,6 @@ pub fn login_required(reason: &str) -> bool {
     reason.contains(LOGIN_REQUIRED)
 }
 
-/// An auth refusal names the fix and never relays a login URL.
-/// `method` is the JSON-RPC method the error answered.
 pub(super) fn rpc_message(error: &RpcError, method: &str) -> String {
     provider_message("agy", error, method)
 }

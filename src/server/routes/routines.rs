@@ -91,7 +91,6 @@ pub struct PatchRoutineBody {
 
 #[derive(Debug, Default, Deserialize)]
 pub struct ResumeRoutineBody {
-    /// A missing field keeps the stored `next_due_at`; only an explicit null clears it.
     #[serde(default, deserialize_with = "deserialize_patch_field")]
     next_due_at: Option<Option<DateTime<Utc>>>,
 }
@@ -102,7 +101,6 @@ impl ResumeRoutineBody {
     }
 }
 
-/// With `#[serde(default)]`, a missing field stays `None` and an explicit null becomes `Some(None)`.
 fn deserialize_patch_field<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: Deserializer<'de>,
@@ -112,7 +110,6 @@ where
 }
 
 impl PatchRoutineBody {
-    /// Omitted fields stay `None`; an explicit null is `Some(None)` and is rejected downstream.
     fn execution_definition_patch(
         &self,
         current: &StoredExecutionDefinition,
@@ -209,10 +206,6 @@ mod tests {
         assert_eq!(patch.discord_thread_id, Some(None));
     }
 
-    /// #2395 — `POST /api/routines/:id/resume` with an empty body must NOT
-    /// touch `next_due_at`. Previously a `{}` body deserialized to
-    /// `next_due_at: None` and the SQL UPDATE wrote `next_due_at = NULL`,
-    /// stranding the routine until dcserver restart.
     #[test]
     fn resume_body_omitted_next_due_at_is_preserved() {
         let body: ResumeRoutineBody = serde_json::from_value(json!({})).unwrap();

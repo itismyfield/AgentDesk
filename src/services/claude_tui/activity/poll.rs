@@ -1,4 +1,3 @@
-//! Re-read known sources even when their mtime is unchanged; events shorten the wait.
 use super::{LEDGER, Ledger, Source};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::Duration;

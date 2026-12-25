@@ -1,12 +1,9 @@
-//! Routing notices post only through their owner pointer, stored nonce and cursor.
-
 use sqlx::PgPool;
 
 use super::PendingMessageOutboxRow;
 use crate::services::cluster::intake_router_hook::owner_record::event::{self, Step};
 use crate::services::discord::health::HealthRegistry;
 
-/// Terminal for the outbox row; the owner pointer keeps the original event identity.
 pub(super) const UNRESOLVED: &str = "409 Conflict";
 
 pub(super) async fn deliver(

@@ -141,8 +141,6 @@ async fn discord_control_router_rejects_non_loopback_auth_token_without_bearer()
 
 #[tokio::test]
 async fn discord_control_router_rejects_same_origin_bypass_without_bearer() {
-    // The auth middleware honours `Origin: localhost` only from a loopback peer, so a
-    // forged same-origin header from the LAN is rejected with 401.
     let mut config = crate::config::Config::default();
     config.server.host = "0.0.0.0".to_string();
     config.server.auth_token = Some("secret".to_string());
@@ -261,7 +259,6 @@ fn public_health_json_redacts_provider_and_mailbox_details() {
     assert!(public.get("providers").is_none());
     assert!(public.get("mailboxes").is_none());
     assert!(public.get("config_audit").is_none());
-    // Known-provider reasons are carried verbatim.
     assert_eq!(
         public["degraded_reasons"],
         json!(["provider:codex:recovering_channels:2"])
@@ -270,7 +267,6 @@ fn public_health_json_redacts_provider_and_mailbox_details() {
 
 #[test]
 fn public_health_json_degraded_iff_reasons_nonempty() {
-    // degraded => reasons present AND non-empty.
     let degraded = public_health_json(json!({
         "status": "degraded",
         "version": "0.1.2",
@@ -292,7 +288,6 @@ fn public_health_json_degraded_iff_reasons_nonempty() {
         json!(["db_unavailable", "provider:claude:recovering_channels:1"])
     );
 
-    // healthy => reasons present but EMPTY, and degraded is false.
     let healthy = public_health_json(json!({
         "status": "healthy",
         "version": "0.1.2",
@@ -304,7 +299,6 @@ fn public_health_json_degraded_iff_reasons_nonempty() {
     assert_eq!(healthy["degraded"], json!(false));
     assert_eq!(healthy["degraded_reasons"], json!([]));
 
-    // absent upstream array => still present as [].
     let absent = public_health_json(json!({
         "status": "healthy",
         "version": "0.1.2",
@@ -316,8 +310,6 @@ fn public_health_json_degraded_iff_reasons_nonempty() {
     assert_eq!(absent["degraded_reasons"], json!([]));
 }
 
-/// `degraded_reasons` decides `degraded`; `startup_degraded_reasons` does not, so the
-/// two must stay distinct public fields.
 #[test]
 fn public_health_json_keeps_degraded_and_startup_reasons_distinct() {
     let public = public_health_json(json!({
@@ -345,63 +337,51 @@ fn public_health_json_keeps_degraded_and_startup_reasons_distinct() {
     );
 }
 
-/// No part of an operator-chosen provider id, colons included, may reach the public
-/// body; known providers pass through verbatim.
 #[test]
 fn public_health_json_sanitizes_provider_ids_including_colons() {
-    // (raw provider name, reason suffix, sensitive tokens that must NOT
-    //  appear anywhere in public, expected sanitized public element).
     let cases: &[(&str, &str, &[&str], &str)] = &[
-        // simple unknown id
         (
             "prod-mini-01",
             "disconnected",
             &["prod-mini-01"],
             "provider:unsupported:disconnected",
         ),
-        // 1. colon IN the name — the tail (`customerA`) must not survive
         (
             "prod-mini-01:customerA",
             "disconnected",
             &["prod-mini-01", "customerA"],
             "provider:unsupported:disconnected",
         ),
-        // 2. many colons
         (
             "a:b:c",
             "restart_pending",
             &["a:b:c"],
             "provider:unsupported:restart_pending",
         ),
-        // 3. empty name
         (
             "",
             "reconcile_in_progress",
             &[],
             "provider:unsupported:reconcile_in_progress",
         ),
-        // 4. unicode + control chars in the name
         (
             "기밀-🤖\u{7}\u{202e}HOSTSECRET",
             "disconnected",
             &["기밀", "🤖", "HOSTSECRET"],
             "provider:unsupported:disconnected",
         ),
-        // colon-in-name with a COUNTED reason — only the digit count survives
         (
             "evil:host",
             "recovering_channels:7",
             &["evil", "host"],
             "provider:unsupported:recovering_channels:7",
         ),
-        // left-anchor bypass attempt: a real id used as a name prefix
         (
             "codex:leak",
             "disconnected",
             &["leak"],
             "provider:unsupported:disconnected",
         ),
-        // unknown reason keyword -> fail closed, name AND reason dropped
         (
             "secret-host",
             "totally_new_reason",
@@ -417,7 +397,6 @@ fn public_health_json_sanitizes_provider_ids_including_colons() {
             "dashboard": true, "server_up": true,
             "degraded_reasons": [raw.clone()],
         });
-        // detail/raw snapshot keeps the value verbatim (authenticated path).
         assert_eq!(
             full["degraded_reasons"],
             json!([raw]),
@@ -440,8 +419,6 @@ fn public_health_json_sanitizes_provider_ids_including_colons() {
         assert_eq!(public["degraded"], json!(true));
     }
 
-    // 5. supported providers are FULLY preserved (including numeric tails)
-    // even when mixed with a sanitized unknown id and a non-provider reason.
     let mixed = public_health_json(json!({
         "status": "unhealthy", "version": "0.1.2", "db": false,
         "dashboard": true, "server_up": true,
@@ -496,7 +473,6 @@ fn public_health_preserves_native_boot_refused_without_detail() {
     assert!(!public.to_string().contains("/private/transcript.jsonl"));
 }
 
-/// Operators need these keywords publicly to tell a standby node from a wedged reconcile.
 #[test]
 fn public_health_json_preserves_standby_and_stalled_reconcile_reasons() {
     let public = public_health_json(json!({
@@ -515,9 +491,7 @@ fn public_health_json_preserves_standby_and_stalled_reconcile_reasons() {
         json!([
             "provider:codex:gateway_standby",
             "provider:codex:reconcile_stalled",
-            // Unknown provider id is still replaced wholesale.
             "provider:unsupported:reconcile_stalled",
-            // Cluster-level reason: no `provider:` prefix, passed through.
             "gateway_standby",
         ])
     );
@@ -593,7 +567,6 @@ fn public_health_json_preserves_intake_routing_state() {
     assert_eq!(public["ok"], json!(true));
 }
 
-/// Build a `/health` or `/health/detail` request from a loopback peer.
 fn health_get(uri: &str) -> Request<Body> {
     let mut request = Request::builder()
         .method("GET")
@@ -608,8 +581,6 @@ fn health_get(uri: &str) -> Request<Body> {
     request
 }
 
-/// Serve one health request on a fresh router and return the decoded body.
-/// `Some(registry)` runs the registry arm of `health_response`, `None` the standalone arm.
 pub(super) async fn health_body(
     uri: &str,
     registry: Option<Arc<crate::services::discord::health::HealthRegistry>>,
@@ -660,7 +631,6 @@ fn public_health_reads_release_source_manifest_from_runtime_root() {
             body["release_source"]["deployed_latest_postgres_migration"],
             "0104_example.sql"
         );
-        // The checkout-cleanliness verdict rides the same public entry as its head.
         assert_eq!(body["release_source"]["deployed_repo_dirty"], "false");
         assert!(body["release_source"].get("node_hostname").is_none());
     }
@@ -671,8 +641,6 @@ fn public_health_reads_release_source_manifest_from_runtime_root() {
 
 #[test]
 fn public_health_exposes_rollout_flag_source_on_both_assembly_points() {
-    // Peer-rollout comparison reads the PUBLIC endpoint, so provenance must survive the
-    // allowlist; registry and standalone assembly are separate branches, so check both.
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -735,7 +703,6 @@ fn public_health_keeps_each_release_source_fact_independent() {
         body["release_source"]["observation_failures"],
         serde_json::json!(["repo_head_invalid"])
     );
-    // A dirty checkout is still an OBSERVED fact; only the head failed here.
     assert_eq!(body["release_source"]["deployed_repo_dirty"], "true");
     assert_eq!(
         body["release_source"]["generated_at"],
@@ -781,7 +748,6 @@ fn public_health_keeps_each_release_source_fact_independent() {
     );
 }
 
-/// A partial repair's skip reason surfaces as `registry_purge_skipped_reason`.
 #[test]
 fn registry_purge_decision_gates_on_request_and_fully_applied_repair() {
     assert_eq!(

@@ -1,4 +1,3 @@
-//! A runtime's session-key spelling survives case and DNS suffix changes.
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -115,7 +114,6 @@ fn load_label(path: &Path, current: &str) -> io::Result<String> {
             Err(error) => return Err(error),
         }
     }
-    // Publish a complete replacement so a rename or corrupt file never leaves a partial label.
     let mut replacement = tempfile::NamedTempFile::new_in(parent)?;
     writeln!(replacement, "{current}")?;
     replacement.as_file().sync_all()?;

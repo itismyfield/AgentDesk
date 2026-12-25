@@ -1,6 +1,3 @@
-//! Binding observation of a hook, judged before the hook has any other effect. A hook whose
-//! binding evidence is not durable is refused with 425 so its sender retries it.
-
 use crate::services::session_host::current_tmux_owner_marker;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -24,8 +21,6 @@ use super::relay_receipts::{RELAY_PUBLISHED_AT_HEADER, RelayReceiptLedger, Relay
 use crate::services::tui_prompt_dedupe::AdoptSkip;
 use crate::services::tui_prompt_dedupe::binding_events::HookSignal;
 
-/// Without a listed tmux, unmapped hooks of panes this runtime did not launch stop being refused
-/// this long after the receiver starts.
 const DISCOVERY_GRACE: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,14 +90,12 @@ pub(crate) fn note_receiver_start() {
     LazyLock::force(&RECEIVER_STARTED);
 }
 
-/// A rehydrate pass that listed tmux has finished. It says nothing about any single pane.
 pub fn mark_boot_discovery_complete() {
     DISCOVERY_DONE.store(true, Ordering::Release);
     #[cfg(any(test, feature = "test-support"))]
     TEST_DISCOVERY_CLOCK.set((true, Duration::ZERO));
 }
 
-/// `(a rehydrate pass listed tmux, time since the receiver started)`.
 fn discovery_clock() -> (bool, Duration) {
     let clock = (
         DISCOVERY_DONE.load(Ordering::Acquire),
@@ -135,7 +128,6 @@ pub(crate) fn set_discovery_pending_for_tests(pending: bool) {
     TEST_DISCOVERY_CLOCK.set((!pending, Duration::ZERO));
 }
 
-/// The one binding judgment of a hook; only `Unavailable` and `NotDurable` refuse it.
 pub fn observe_binding_hook(
     provider: &str,
     event: &str,
@@ -173,7 +165,6 @@ pub fn observe_binding_hook(
             && HookEventKind::from_path(event) == HookEventKind::SessionStart
             && payload["source"] == "clear")
     {
-        // A prompt of the launch session may still supersede a Pending it outlived; no switch.
         let prompt = HookEventKind::from_path(event) == HookEventKind::UserPromptSubmit;
         if provider == "claude" {
             match adoption_retry::observe_launch_hook(command, &hook, envelope.as_ref(), prompt) {
@@ -340,7 +331,6 @@ fn classify_skip(
 ) -> IngressOutcome {
     use IngressOutcome::{NotApplicable, Unavailable};
     match skip {
-        // A pane whose launch binding failed stays refused even after discovery or its grace.
         AdoptSkip::UnmappedCommandSession
             if pane_registration_failed(command_session_id, envelope) =>
         {
@@ -373,8 +363,6 @@ fn classify_skip(
     }
 }
 
-/// A hook from a Claude pane this runtime launched; the grace expiry never gives up on it, only
-/// a pass that listed tmux does. Its captured nonce already passed the adoption's execution fence.
 fn managed_here(
     envelope: Option<&crate::services::tui_prompt_dedupe::binding_context::HookBindingEnvelope>,
 ) -> bool {
@@ -385,7 +373,6 @@ fn managed_here(
             && ctx.owner_runtime_root == current_tmux_owner_marker())
 }
 
-/// 425 for a refused outcome; the in-flight receipt is dropped so the same request id retries.
 pub(crate) fn refusal(
     ledger: &RelayReceiptLedger,
     ticket: Option<RelayReceiptTicket>,

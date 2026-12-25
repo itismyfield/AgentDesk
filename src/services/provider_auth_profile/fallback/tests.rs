@@ -81,7 +81,6 @@ fn exhaustion_switches_before_launch_and_unknown_usage_is_eligible() {
             .as_deref(),
         Some("b")
     );
-    // Healthy sticky account avoids crossing homes on each new request.
     assert_eq!(
         router
             .select("codex", 1, &candidates, 101, |_| true)

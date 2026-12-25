@@ -3,7 +3,6 @@ use axum::extract::{OriginalUri, Request};
 use axum::http::Method;
 use std::net::SocketAddr;
 
-// These ranges assume direct tailnet transport; request headers cannot establish membership.
 pub(in crate::server::routes) fn is_tailnet_peer(peer: Option<SocketAddr>) -> bool {
     let Some(peer) = peer else {
         return false;

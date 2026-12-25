@@ -1,6 +1,3 @@
-//! Shared re-post rows (`o_piece_delivery`, `o_piece_receipts`), one per admitted piece. A failed
-//! read is an error, never "no row": nothing here falls back to a local budget.
-
 use std::collections::BTreeSet;
 use std::fmt;
 
@@ -12,7 +9,6 @@ use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKind};
 
 type PgQuery<'q> = sqlx::query::Query<'q, Postgres, PgArguments>;
 
-/// Placeholders `$1..$5` of every statement that names one piece.
 pub(super) const KEY_MATCH: &str = "channel_id = $1 AND provider = $2 AND native_key = $3 \
                                     AND kind = $4 AND piece_index = $5";
 pub(super) const KEY_COLUMNS: &str = "channel_id, provider, native_key, kind, piece_index";
@@ -23,9 +19,7 @@ const ROW_COLUMNS: &str = "channel_id, provider, native_key, kind, piece_index, 
 
 #[derive(Debug)]
 pub enum LedgerError {
-    /// PostgreSQL failed or was unreachable; the caller learned nothing about the row.
     Pg(sqlx::Error),
-    /// A value the schema cannot hold, or a stored row this build cannot read.
     Invalid(String),
 }
 
@@ -52,8 +46,6 @@ fn from_pg(value: i64, what: &str) -> Result<u64, LedgerError> {
     u64::try_from(value).map_err(|_| LedgerError::Invalid(format!("stored {what} {value}")))
 }
 
-/// A piece's budget identity. Session, node, epoch and local serial are deliberately absent, so a
-/// fork, a new holder or a renumbered ledger reaches the same row.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PieceKey {
     unit: UnitKey,
@@ -61,11 +53,9 @@ pub struct PieceKey {
 }
 
 impl PieceKey {
-    /// `None` for what is never posted as its own message: tool calls and Codex tool results.
     pub fn new(unit: UnitKey, piece_index: u32) -> Option<Self> {
         let postable = match (unit.provider, unit.kind) {
             (_, UnitKind::Body) | (ShadowProvider::Claude, UnitKind::ToolResult) => true,
-            // A tool image's bytes live in the spool, so the shared text re-post cannot send it.
             (_, UnitKind::Tool | UnitKind::InputNotice | UnitKind::Recap | UnitKind::ToolImage)
             | (ShadowProvider::Codex, UnitKind::ToolResult) => false,
         };
@@ -144,16 +134,13 @@ mod input_notice_tests;
 enum_labels!(
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum AdmittedBy {
-        /// An on original whose result went uncertain.
         Uncertain => "uncertain",
-        /// An operator approved re-sending a rejected piece.
         Operator => "operator",
     }
     fn as_str(self) -> &'static str
 );
 
 enum_labels!(
-    /// Why a piece ended without a confirmed message; payload and history stay.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Failure {
         NotFound => "not_found",
@@ -184,7 +171,6 @@ impl Failure {
     }
 }
 
-/// What admission records: the stored piece and the slots it already spent.
 #[derive(Clone, Debug)]
 pub struct NewDelivery {
     pub(crate) key: PieceKey,
@@ -197,9 +183,7 @@ pub struct NewDelivery {
     pub(crate) admitted_by: AdmittedBy,
     pub(crate) origin_serial: u64,
     pub(crate) origin_node: String,
-    /// What the original POST came to; it takes slot 0.
     pub(crate) original: AttemptResult,
-    /// Counted sends made before admission; they take slots 1 and 2, and any beyond are already over the cap.
     pub(crate) prior_retries: u32,
     pub(crate) failure: Option<Failure>,
 }
@@ -277,7 +261,6 @@ impl DeliveryRow {
         })
     }
 
-    /// The same content from the same sender under the same identity and split rules.
     fn same_piece(&self, new: &NewDelivery) -> bool {
         self.payload_sha256 == new.payload_sha256
             && self.identity_version == new.identity_version
@@ -288,16 +271,11 @@ impl DeliveryRow {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AdmitOutcome {
-    /// This call created the row and its spent slots.
     Admitted(DeliveryRow),
-    /// The same piece was already admitted; its budget stands.
     Existing(DeliveryRow),
-    /// Another payload or identity holds the key. No new budget: the stored row and its slots
-    /// stay, and the offered hash is kept for the operator notice.
     IdentityConflict(DeliveryRow),
 }
 
-/// Admits a piece once. Concurrent and repeated calls for a key end on one row and one slot 0.
 pub async fn admit(pool: &PgPool, new: &NewDelivery) -> Result<AdmitOutcome, LedgerError> {
     let mut tx = pool.begin().await?;
     let insert = format!(
@@ -358,12 +336,10 @@ async fn select<'c>(
     row.as_ref().map(DeliveryRow::read).transpose()
 }
 
-/// The admitted row, `None` only when PostgreSQL answered that there is none.
 pub async fn load(pool: &PgPool, key: &PieceKey) -> Result<Option<DeliveryRow>, LedgerError> {
     select(pool, key, "").await
 }
 
-/// Every key admitted in `channel_id`, for a holder to refuse their originals before it is ready.
 pub async fn admitted_keys(pool: &PgPool, channel_id: u64) -> Result<Vec<PieceKey>, LedgerError> {
     let sql = format!("SELECT {KEY_COLUMNS} FROM o_piece_delivery WHERE channel_id = $1");
     let rows = sqlx::query(AssertSqlSafe(sql))
@@ -376,9 +352,7 @@ pub async fn admitted_keys(pool: &PgPool, channel_id: u64) -> Result<Vec<PieceKe
 enum_labels!(
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum ReceiptMethod {
-        /// The POST response of a send of this piece.
         PostResponse => "post_response",
-        /// A durable local `Posted`, whatever Discord did to the content.
         LocalPosted => "local_posted",
         Marker => "marker",
         Nonce => "nonce",
@@ -387,7 +361,6 @@ enum_labels!(
     fn as_str(self) -> &'static str
 );
 
-/// A validated message of one piece, by the expected sender.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Receipt {
     pub(crate) key: PieceKey,
@@ -426,20 +399,13 @@ impl Receipt {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReceiptOutcome {
-    Recorded {
-        revision: i64,
-    },
-    /// This message was already this piece's receipt.
+    Recorded { revision: i64 },
     Known,
-    /// The message already counts for another piece; it is not moved.
     AttributedElsewhere(PieceKey),
     NotAdmitted,
-    /// Not the sender the piece was admitted for; a response id alone is no success.
     WrongAuthor,
 }
 
-/// Records a message as the piece's success. The first receipt resolves the piece; later ones
-/// stay as observed duplicates.
 pub async fn record_receipt(
     pool: &PgPool,
     receipt: &Receipt,
@@ -527,7 +493,6 @@ pub(super) async fn tick_keys(
         .collect()
 }
 
-/// Distinct channels with any unreceipted admitted piece or open attempt slot.
 pub async fn active_channels(pool: &PgPool) -> Result<BTreeSet<u64>, LedgerError> {
     let sql = "SELECT DISTINCT d.channel_id \
                FROM o_piece_delivery d \
@@ -559,7 +524,6 @@ pub async fn active_channels(pool: &PgPool) -> Result<BTreeSet<u64>, LedgerError
     Ok(active)
 }
 
-/// Bumps the row's revision inside `tx`, so evidence read before the change no longer grants.
 pub(super) async fn advance(
     tx: &mut sqlx::Transaction<'_, Postgres>,
     key: &PieceKey,

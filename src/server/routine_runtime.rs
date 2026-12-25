@@ -13,7 +13,6 @@ use crate::services::discord::pg_wakeup::{self, Topic};
 use crate::services::routines::discord_port::RoutineBotHttpPort;
 use crate::services::routines::run_diagnostics::RunEntryPath;
 
-// Preserve the target used by log filters before the loop moved here.
 const TRACING_TARGET: &str = "agentdesk::server";
 
 use crate::services::routines::{

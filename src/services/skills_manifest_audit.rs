@@ -1,25 +1,15 @@
-//! Skill root discovery and manifest-to-agent-roster audit for managed skills.
-//!
-//! Nothing is graded until its premise is confirmed at runtime; an unconfirmed premise
-//! becomes a named skip in `audit_skipped` instead of a guess.
-
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-/// Both existence sources are empty, so every id would look dead.
 const EMPTY_ROSTER: &str = "empty_roster";
-/// An existence source failed. Grading on the surviving half yields false
-/// positives, so a partial roster grades nothing.
 const ROSTER_SOURCE_UNAVAILABLE: &str = "roster_source_unavailable";
 const NO_MANIFEST: &str = "no_manifest";
 const UNREADABLE_MANIFEST: &str = "unreadable_manifest";
 const UNPARSABLE_MANIFEST: &str = "unparsable_manifest";
 const UNREADABLE_SKILL_DIRECTORY: &str = "unreadable_skill_directory";
-/// The distributor does not walk this workspace. A manually created, renamed
-/// or deleted directory is indistinguishable from a dead id, so this is a skip.
 const NESTED_ID_MISMATCH: &str = "nested_workspace_id_mismatch";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DirectoryScope {
@@ -27,7 +17,6 @@ pub(crate) enum DirectoryScope {
     AnyManifest,
 }
 
-/// `None` means "source failed", which is not an empty set and never becomes one.
 #[derive(Debug, Default)]
 pub(crate) struct ManifestAuditRequest {
     roster: Option<BTreeSet<String>>,
@@ -45,7 +34,6 @@ pub(crate) struct ManifestAuditReport {
 impl ManifestAuditReport {
     pub(crate) fn to_json(&self) -> Value {
         json!({
-            // False while any premise is unconfirmed, so empty `findings` never reads as clean.
             "audited": self.skipped.is_empty(),
             "audit_skipped": &self.skipped,
             "findings": &self.findings,
@@ -72,8 +60,6 @@ impl ManifestAuditReport {
     }
 }
 
-/// `version` and `global_core_skills` are declared, as in `runtime_layout::skill_sync`,
-/// so `#[serde(flatten)]` does not sweep them into the legacy map and fail to type them.
 #[derive(Debug, Default, Deserialize)]
 #[allow(dead_code)]
 struct AuditManifest {
@@ -98,7 +84,6 @@ impl AuditManifest {
     }
 }
 
-/// Workspace selectors and agent selectors have separate namespaces.
 #[derive(Debug, Default, Deserialize)]
 struct AuditEntry {
     #[serde(default)]
@@ -107,8 +92,6 @@ struct AuditEntry {
     agents: Vec<String>,
 }
 
-/// Trim, drop blanks and the bare `*` wildcard. `*` is matched before trimming, as the
-/// Python distributor does: there ` * ` matches no agent and must not become the wildcard.
 fn pinned_agent_ids(raw: &[String]) -> BTreeSet<String> {
     raw.iter()
         .filter(|value| value.as_str() != "*")
@@ -126,7 +109,6 @@ pub(crate) enum SkillRootKind {
     MarkdownFile,
 }
 
-/// List roots in discovery order, keeping the first kind for duplicate paths.
 pub(crate) fn skill_roots(
     runtime_root: Option<PathBuf>,
     home: Option<PathBuf>,
@@ -177,8 +159,6 @@ fn skill_roots_with_source(
     roots
 }
 
-/// Only directory roots carry a `manifest.json`; the markdown-file root must not.
-/// The runtime manifest is required; an installed vault source also needs its manifest.
 pub(crate) fn skill_manifest_paths(
     runtime_root: Option<PathBuf>,
     home: Option<PathBuf>,
@@ -207,8 +187,6 @@ pub(crate) fn skill_manifest_paths(
         .collect()
 }
 
-/// Both manifest path sources, read together: the home half carries three of the four
-/// directory roots, so a dropped home would silently shrink the audit to the runtime root.
 fn manifest_path_sources() -> (Option<PathBuf>, Option<PathBuf>) {
     (crate::config::runtime_root(), dirs::home_dir())
 }
@@ -218,8 +196,6 @@ fn default_manifest_paths() -> Vec<(PathBuf, DirectoryScope)> {
     skill_manifest_paths(runtime_root, home, configured_obsidian_skill_root())
 }
 
-/// Union of both "an agent by this id exists" authorities, split from the async
-/// caller so it is testable without a database.
 pub(crate) fn build_manifest_audit_request(
     config_agent_ids: BTreeSet<String>,
     db_agent_ids: Option<BTreeSet<String>>,
@@ -233,8 +209,6 @@ pub(crate) fn build_manifest_audit_request(
     }
 }
 
-/// The distributor's own enumeration - the walk `skill_deployment_plan` resolves
-/// manifest workspace names against - rather than a directory guess made here.
 fn distributed_workspaces() -> Option<BTreeSet<String>> {
     let root = crate::config::runtime_root()?;
     crate::runtime_layout::distributed_workspace_names(&root)
@@ -442,7 +416,6 @@ mod tests {
         let manifest = manifest_at(temp.path(), r#"{"skills":{"s":{"agents":["db-only"]}}}"#);
         let walked = Some(&["db-only"][..]);
 
-        // Config alone does not know `db-only`; the db half of the union does.
         let united = audit(
             &["cfg-only"],
             Some(&["db-only"][..]),
@@ -475,7 +448,6 @@ mod tests {
         let missing = audit(&["agentdesk"], roster, walked, vec![]);
         assert_eq!(skips(&missing), vec![NO_MANIFEST]);
 
-        // A path that resolves to a directory reads as unreadable, not missing.
         let unreadable = audit(
             &["agentdesk"],
             roster,

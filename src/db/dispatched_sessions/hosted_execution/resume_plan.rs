@@ -1,4 +1,3 @@
-//! The approved target and original plan survive replacement of the hosted row's nonce.
 use super::*;
 use crate::db::dispatched_sessions::provider_session_claim::{
     lock_provider_session, provider_session_bound_elsewhere_pg,

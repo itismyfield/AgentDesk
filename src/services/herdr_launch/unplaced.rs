@@ -1,6 +1,3 @@
-//! A Pending whose create outcome never came back, resolved under the channel's transition lease:
-//! close unrecorded executions, remove the launch's untouched shell, adopt its provider or retire.
-
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
@@ -23,13 +20,10 @@ use crate::services::tui_prompt_dedupe::binding_context::{
     BindingContext, context_of_env_path, execution_context,
 };
 
-/// How long after a launch's last client work, or this process's start, before it is judged.
 pub const UNPLACED_QUIET: Duration = Duration::from_secs(60);
 const ENDED_KEPT: Duration = Duration::from_secs(3_600);
-/// Reads after one round of orphan closes and one residue removal; neither is ever repeated.
 const PASSES: usize = 3;
 
-/// Each launch this process started, and when its last client work ended (`None` while running).
 static IN_FLIGHT: LazyLock<Mutex<HashMap<String, Option<Instant>>>> = LazyLock::new(Mutex::default);
 static PROCESS_SEEN: LazyLock<Instant> = LazyLock::new(Instant::now);
 
@@ -41,7 +35,6 @@ pub fn launch_in_flight(nonce: &str) -> bool {
     matches!(in_flight().get(nonce), Some(None))
 }
 
-/// One launch's client work; it ends when the launch and every worker it started drop their clone.
 pub(crate) struct LaunchInFlight(String);
 
 impl LaunchInFlight {
@@ -64,7 +57,6 @@ impl Drop for LaunchInFlight {
     }
 }
 
-/// Refuses a launch still running here, or one whose last work or context is too recent.
 fn quiet_since(nonce: &str, created: SystemTime, quiet: Duration) -> Result<(), String> {
     let since = match in_flight().get(nonce) {
         Some(None) => return Err("launch in flight".into()),
@@ -78,19 +70,16 @@ fn quiet_since(nonce: &str, created: SystemTime, quiet: Duration) -> Result<(), 
     Ok(())
 }
 
-/// One pane of a workspace whose label names the channel, and what runs in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChannelPane {
     pub workspace_id: String,
     pub pane_id: String,
     pub label: String,
     pub token: Option<String>,
-    /// Its workspace holds this pane alone in one tab.
     pub pristine: bool,
     pub occupant: PaneOccupant,
 }
 
-/// The shell a lost create left, read on `witness`'s server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Residue {
     pub child_tab: bool,
@@ -102,7 +91,6 @@ pub struct Residue {
 }
 
 enum Label<'a> {
-    /// A workspace with the channel's display name and no valid launch token.
     Bare,
     Marked(&'a str),
 }
@@ -137,7 +125,6 @@ fn label_of<'a>(logical_key: &str, label: &'a str, token: Option<&'a str>) -> Op
     valid_nonce(nonce).then_some(Label::Marked(nonce))
 }
 
-/// Whether a workspace label is one a launch of `logical_key` gives; no other pane is read.
 pub(crate) fn candidate_label(logical_key: &str, label: &str) -> bool {
     label_of(logical_key, label, None).is_some()
 }
@@ -145,7 +132,6 @@ pub(crate) fn candidate_label(logical_key: &str, label: &str) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Plan {
     Held(String),
-    /// Unrecorded executions of this channel, by nonce and pane.
     Orphans(Vec<(String, String)>),
     Dispose {
         pane_id: String,
@@ -158,7 +144,6 @@ pub(crate) enum Plan {
     Retire,
 }
 
-/// What to do about Pending `nonce` from every pane its channel's labels hold; nothing is read.
 pub(crate) fn judge(
     panes: &[ChannelPane],
     owner: &HostedOwner,
@@ -187,7 +172,6 @@ pub(crate) fn judge(
                     continue;
                 }
                 match label {
-                    // A distinct token under the same display label can identify another launch.
                     Label::Marked(marked)
                         if pane.label == owner.logical_key
                             && marked != nonce
@@ -237,14 +221,11 @@ pub(crate) fn judge(
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Resolution {
-    /// The row now records the launch's pane and provider.
     Adopted,
-    /// The row is Retired, by this resolution or an earlier one; a fresh launch may follow.
     Retired,
     Held(String),
 }
 
-/// One unplaced Pending and where its launch went.
 pub struct Unplaced<'a> {
     pub pool: &'a PgPool,
     pub owner: &'a HostedOwner,
@@ -252,12 +233,10 @@ pub struct Unplaced<'a> {
     pub endpoint: &'a HerdrLaunchEndpoint,
     pub host: Arc<dyn HerdrLaunchHost>,
     pub quiet: Duration,
-    /// Closes an orphan no row records while `holds` still reads true under its fence.
     pub close_unrecorded:
         for<'b> fn(&'b HostedExecution, BoxFuture<'b, bool>) -> BoxFuture<'b, Result<(), String>>,
 }
 
-/// Resolves the Pending while `lease` holds its channel; every write is a CAS on what was read.
 pub async fn resolve_unplaced(lease: &UnplacedLease, target: &Unplaced<'_>) -> Resolution {
     resolve_leased(lease, target, None, None).await
 }
@@ -292,7 +271,6 @@ async fn resolve(
     expected: Option<&HostedExecution>,
 ) -> Resolution {
     let (owner, nonce) = (target.owner, target.nonce);
-    // Callers read only this node's rows and endpoints; the row must name both and this runtime.
     let root = crate::config::runtime_root().map(|root| root.display().to_string());
     if target.endpoint.execution_node != owner.owner_node
         || root.as_deref() != Some(owner.runtime_root.as_str())
@@ -411,8 +389,6 @@ async fn resolve(
     Resolution::Held("the channel's panes kept changing".into())
 }
 
-/// A turn's resolution of its row's unplaced Pending: `Adopted` or `Retired`, the lease released
-/// before the caller launches anew; Held refuses the turn.
 pub(crate) fn resolve_for_turn(
     runtime: &tokio::runtime::Handle,
     lease: Result<UnplacedLease, String>,
@@ -431,7 +407,6 @@ pub(crate) fn resolve_for_turn(
     }
 }
 
-/// The quiet a turn or pass waits out; a test on this thread may shorten it.
 pub fn quiet() -> Duration {
     #[cfg(any(test, feature = "test-support"))]
     if let Some(quiet) = QUIET.with(std::cell::Cell::get) {
@@ -445,7 +420,6 @@ thread_local! {
     pub static QUIET: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
 }
 
-/// `Ok(true)` while the row is still `nonce`'s Pending with no pane; `Ok(false)` once it is retired.
 async fn unplaced(
     target: &Unplaced<'_>,
     expected: Option<&HostedExecution>,
@@ -488,7 +462,6 @@ async fn dispose(
     .unwrap_or_else(|| Err("residue removal panicked".into()))
 }
 
-/// Where execution `nonce` runs and its provider, proven by the launch's own evidence rule.
 async fn probe(
     target: &Unplaced<'_>,
     witness: ServerWitness,
@@ -510,8 +483,6 @@ async fn probe(
     }
 }
 
-/// Closes each orphan's pane through the terminate service while the row still holds; any
-/// refusal, disabled switch or unconfirmed end holds.
 async fn close_orphans(
     target: &Unplaced<'_>,
     witness: &ServerWitness,
@@ -538,7 +509,6 @@ async fn close_orphans(
     Ok(())
 }
 
-/// Records the pane and its probed provider in one CAS; a failed probe writes nothing.
 async fn adopt(
     target: &Unplaced<'_>,
     witness: ServerWitness,

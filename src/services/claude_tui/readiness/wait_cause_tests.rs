@@ -1,10 +1,7 @@
-//! A readiness wait that ends without a proof names its open cause; a source an older launch lost
-//! settles as retained instead of holding for good.
 #[cfg(test)]
 use super::*;
 
 #[cfg(test)]
-/// An older launch whose finished turn this restarted daemon has not seen.
 fn restarted() -> Rig {
     initialize();
     let r = Rig::launched(None, Utc::now() - chrono::Duration::days(10));

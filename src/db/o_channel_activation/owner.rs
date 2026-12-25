@@ -1,4 +1,3 @@
-//! First init holds the existing execution key and intake fence through its local commit.
 use super::*;
 use crate::db::channel_custody_lock;
 use crate::domain::intake_identity::OwnerIdentity;

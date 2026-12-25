@@ -81,7 +81,6 @@ pub async fn read_agy_binding(
     Ok(rows.pop())
 }
 
-/// Only the inserted GUID owner may perform delivery; duplicates require a fresh read.
 pub async fn reserve_admission(
     pool: &PgPool,
     identity: &AdmissionIdentity<'_>,
@@ -89,7 +88,6 @@ pub async fn reserve_admission(
     reserve_admission_for_source(pool, identity, "imessage").await
 }
 
-/// Storage source determines reply authority from the same commit as origin reservation.
 pub async fn reserve_admission_for_source(
     pool: &PgPool,
     identity: &AdmissionIdentity<'_>,
@@ -113,7 +111,6 @@ pub async fn reserve_admission_for_source(
     Ok(inserted.is_some())
 }
 
-/// Settlement changes admission metadata without reopening a resolution recorded by an early ACK.
 pub async fn settle_admission(
     pool: &PgPool,
     origin_id: &str,
@@ -166,7 +163,6 @@ impl DeliveryAuditEntry {
         Ok(())
     }
 
-    /// A deferred originless audit can be flushed by several requests or after a lost commit reply.
     pub async fn insert_once(&self, pool: &PgPool, id: Uuid) -> Result<(), sqlx::Error> {
         let mut tx = lock_audit_id(pool, id).await?;
         let exists: bool = sqlx::query_scalar(
@@ -186,7 +182,6 @@ impl DeliveryAuditEntry {
     }
 }
 
-/// Serialize immediate attempts and receipt replays for the same audit.
 pub async fn lock_audit_id(
     pool: &PgPool,
     id: Uuid,
@@ -199,7 +194,6 @@ pub async fn lock_audit_id(
     Ok(tx)
 }
 
-/// Persist the completed backend result before attempting its audit. The origin remains reserved.
 pub async fn stage_audited_admission(
     pool: &PgPool,
     origin_id: &str,
@@ -218,7 +212,6 @@ pub async fn stage_audited_admission(
     Ok(())
 }
 
-/// Only the transaction that changes the reserved row can insert its audit entry.
 pub async fn settle_audited_admission(
     pool: &PgPool,
     origin_id: &str,
@@ -247,8 +240,6 @@ pub async fn settle_audited_admission(
     Ok(true)
 }
 
-/// Before a start or busy paste: the delivering admission names its episode candidate, once.
-/// Each guarded UPDATE autocommits, so `true` means exactly one committed row.
 pub async fn bind_episode(
     pool: &PgPool,
     origin_id: &str,
@@ -269,7 +260,6 @@ pub async fn bind_episode(
     Ok(changed.rows_affected() == 1)
 }
 
-/// Before a queue write: the delivering admission names the queue entry it becomes.
 pub async fn bind_queued(
     pool: &PgPool,
     origin_id: &str,
@@ -287,7 +277,6 @@ pub async fn bind_queued(
     Ok(changed.rows_affected() == 1)
 }
 
-/// A start refused before any effect gives its candidate up, so no turn ever claims it.
 pub async fn release_episode(
     pool: &PgPool,
     origin_id: &str,

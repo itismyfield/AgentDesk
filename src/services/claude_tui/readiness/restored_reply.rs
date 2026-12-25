@@ -1,4 +1,3 @@
-//! A completed reply of this launch, over the exact pinned source and an audited quiet suffix.
 mod source;
 use super::{closed_turn, evidence::Stamp, source::Source};
 use crate::services::agent_protocol::claude_record::{ClaudeKind as Kind, ClaudeRecord};
@@ -37,7 +36,6 @@ fn checked(source: &Source, stamp: &Stamp) -> Option<()> {
             return summaries.is_subset(&stops).then_some(());
         }
         let attachment = &record["attachment"];
-        // A closed idle compaction passes its boundary, summary and its quiet `SessionStart`.
         if compacted
             && (row.kind != Kind::Attachment
                 || attachment["type"] != "hook_success"

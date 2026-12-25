@@ -1,10 +1,5 @@
-//! The live Herdr reader commits its timestamp boundary before streaming the turn.
-
 use super::*;
 
-/// Under settlement the transcript is read to this turn's own turn-end record, returned unsent;
-/// offsets advance only over processed records. Idleness, EOF or a dead pane end no turn, but a
-/// terminal its gone writer left without a newline (`ended`) is read and ends where the file does.
 pub(super) fn read_to_provider_terminal(
     transcript: &str,
     start: u64,
@@ -18,16 +13,13 @@ pub(super) fn read_to_provider_terminal(
     let mut lines = HerdrTurnLines::default();
     let opened = std::cell::Cell::new(SourceFileIdentity::Unavailable);
     let tail = std::cell::RefCell::new(None);
-    // A buffer's raw end is sent only once a later read shows all its records were processed.
     let pending = std::cell::Cell::new(None::<u64>);
-    // A stop delivered before any reply leaves no record to end on; its quiet turn ends here.
     let state = token.herdr_interrupt_state();
     let unanswered = std::cell::Cell::new(false);
     let (offsets, relay) = (sender.clone(), sender.clone());
     let (local, local_rx) = std::sync::mpsc::channel();
     let mut process = |line: &str, lines: &mut HerdrTurnLines| {
         let processed = lines.process(line, &local);
-        // The turn's Done is the typed frame sent after the read, never the stream's own.
         for message in local_rx.try_iter() {
             if !matches!(message, StreamMessage::Done { .. }) {
                 let _ = relay.send(message);

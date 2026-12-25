@@ -4,8 +4,6 @@ use crate::db::normalized_opt;
 
 const USER_DERIVED_PREVIEW_CHARS: usize = 240;
 
-/// Marker appended to truncated `full_content` so transcript readers can detect
-/// the truncation client-side without reading the schema.
 const TRUNCATION_MARKER: &str = "...[truncated by retention policy]";
 
 pub(super) fn apply_byte_cap(body: String, cap: Option<usize>) -> (String, bool) {
@@ -16,15 +14,11 @@ pub(super) fn apply_byte_cap(body: String, cap: Option<usize>) -> (String, bool)
         return (body, false);
     }
     let marker = TRUNCATION_MARKER;
-    // Reserve room for the marker; if the cap is smaller than the marker
-    // itself, just emit a marker-only body so the row still hashes the
-    // original content but stores something legible.
     if cap <= marker.len() {
         return (marker.to_string(), true);
     }
     let budget = cap - marker.len();
     let mut end = budget;
-    // Walk back to the nearest UTF-8 char boundary.
     while end > 0 && !body.is_char_boundary(end) {
         end -= 1;
     }

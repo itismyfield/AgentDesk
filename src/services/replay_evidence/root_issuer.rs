@@ -1,4 +1,3 @@
-//! Only the singleton owner can assemble a root from its existing lock handle.
 #![cfg(unix)]
 use super::OwnedRuntimeRoot;
 use crate::services::dcserver_singleton::issuer_key::SingletonRootKey;

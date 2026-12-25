@@ -55,15 +55,12 @@ async fn local_get(app: &Router, uri: &str) -> (StatusCode, Value) {
     get_from(app, uri, Some("127.0.0.1:50000"), &[]).await
 }
 
-/// A request's peer, its headers and the status and error it gets back.
 type Case<'a> = (
     Option<&'a str>,
     Vec<(&'a str, &'a str)>,
     (StatusCode, Option<&'a str>),
 );
 
-/// The human-input caller check stands on the route itself: without a configured token the
-/// API middleware admits everyone, and only the extractor refuses a remote caller.
 #[tokio::test]
 async fn only_a_local_process_or_the_server_token_reaches_the_lookup() {
     let open = router_with(crate::config::Config::default(), None);
@@ -318,8 +315,6 @@ async fn owner_records_alone_answer_for_every_bound_channel_pg() {
         "{body}"
     );
 
-    // A delivery that answered `started` but left no owner record: its stored status is no
-    // evidence of an execution or of an end.
     sqlx::query(
         "INSERT INTO imsg_reply_obligations (origin_id, agent_id, channel_id, person_id,
             request_hash, opened_at, expires_at, admission, admission_kind, admission_result,
@@ -351,7 +346,6 @@ async fn owner_records_alone_answer_for_every_bound_channel_pg() {
         (StatusCode::NOT_FOUND, Some("agent_not_found"))
     );
 
-    // An unreadable owner record is an error, never "unknown".
     std::fs::write(&queue, "{not json").unwrap();
     let (status, body) = local_get(&app, &ask("G-never")).await;
     assert_eq!(
@@ -365,8 +359,6 @@ async fn owner_records_alone_answer_for_every_bound_channel_pg() {
     db.drop().await;
 }
 
-/// An origin still queued reads accepted, one its owner removed unrun reads the owed cancelled
-/// receipt before any database write, and a pool that cannot read the binding is 503, never 404.
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn a_queued_origin_reads_accepted_then_its_owed_receipt_pg() {

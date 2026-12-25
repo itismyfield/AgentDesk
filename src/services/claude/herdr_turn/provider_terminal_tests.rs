@@ -40,7 +40,6 @@ fn herdr_token() -> Arc<CancelToken> {
     token
 }
 
-/// Reads `lines` on a reader thread; the pane is reported dead once `alive_for` passes.
 fn read(
     path: &Path,
     lines: &[&str],
@@ -71,8 +70,6 @@ fn record_end(lines: &[&str]) -> u64 {
     lines.iter().map(|line| line.len() as u64 + 1).sum()
 }
 
-/// A Herdr Claude read returns its own turn's interrupt as an abort and its result or turn_duration
-/// as a completion, offsets never past it; an earlier turn's tail or a dead pane ends nothing.
 #[test]
 fn a_herdr_claude_turn_ends_only_on_its_own_transcript_terminal() {
     let dir = tempfile::tempdir().unwrap();
@@ -126,7 +123,6 @@ fn a_herdr_claude_turn_ends_only_on_its_own_transcript_terminal() {
     assert!(terminal.is_none(), "a dead pane is no terminal: {frames:?}");
 }
 
-/// The reader's terminal and admission's replay of `lines`, each stamped after the input.
 type TerminalCoordinates = (u64, NativeTerminalKind, u64);
 
 fn read_and_replay(
@@ -152,8 +148,6 @@ fn read_and_replay(
     (terminal.map(|t| (t.start, t.kind, t.end)), replayed)
 }
 
-/// A compact summary is neither a turn's own prompt nor the next turn's head; a second ordinary
-/// prompt, however its summary flag is spelt, and a summary with no own prompt still end nothing.
 #[test]
 fn a_compact_summary_neither_starts_nor_splits_a_herdr_claude_turn() {
     use serde_json::json;
@@ -179,7 +173,6 @@ fn a_compact_summary_neither_starts_nor_splits_a_herdr_claude_turn() {
         let lines = [compacted(last), vec![reply("NEXT")]].concat();
         let path = dir.path().join(format!("{name}.jsonl"));
         let (read, replayed) = read_and_replay(&path, &lines, alive);
-        // The terminal is the record before the next turn's, so it ends where that one begins.
         let body = std::fs::read_to_string(&path).unwrap();
         let end = body.trim_end().rfind('\n').unwrap() as u64 + 1;
         assert_eq!(read, Some((0, kind, end)), "{name}");

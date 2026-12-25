@@ -1,11 +1,3 @@
-//! Preserve the distinction between confirmed release-source facts and observation failures:
-//! the repository head and latest PostgreSQL migration stay typed as observed or unobserved, and
-//! missing evidence must never become a value that consumers could mistake for a confirmed fact.
-//! Field independence applies only after the whole manifest parses against the expected schema.
-//! A type mismatch in any recognized field, including optional `generated_at`, intentionally
-//! rejects the whole manifest as `manifest_invalid_json` and `unobserved`. After parsing,
-//! `generated_at` is optional metadata and does not determine the observation status.
-
 use serde::Deserialize;
 use std::path::Path;
 
@@ -38,10 +30,6 @@ enum_labels!(
     fn as_str(self) -> &'static str
 );
 
-/// The recognized release-source facts: repository head, latest PostgreSQL
-/// migration, and checkout cleanliness. `unobserved` means every one of them
-/// failed; anything short of that is `partial`, so a confirmed fact is never
-/// published under a status that denies it exists.
 const RECOGNIZED_FACT_COUNT: usize = 3;
 
 #[derive(Debug, Deserialize)]
@@ -90,40 +78,21 @@ fn read(path: impl AsRef<Path>) -> ReleaseSourceObservation {
     };
 
     let generated_at = nonempty(manifest.generated_at);
-    // An absent value and an empty or whitespace-only string both use `repo_head_missing`.
     let repo_head = match nonempty(manifest.repo_head) {
         Some(value) if is_git_object_id(&value) => Ok(value),
         Some(_) => Err(ReleaseSourceUnobservedReason::RepoHeadInvalid),
         None => Err(ReleaseSourceUnobservedReason::RepoHeadMissing),
     };
-    // `_write_release_source_manifest` currently emits a basename selected by its
-    // migration glob, but this reader cannot establish filesystem provenance. Keep
-    // the filename opaque beyond non-empty trimming so future valid naming schemes
-    // are not rejected while still refusing to turn absence into a sentinel value.
     let latest_postgres_migration = match nonempty(manifest.latest_postgres_migration) {
         Some(value) => Ok(value),
         None => Err(ReleaseSourceUnobservedReason::LatestPostgresMigrationMissing),
     };
-    // #5262 asks for a "clean" deployment, so the writer's checkout-cleanliness
-    // verdict is passed through verbatim rather than reduced to a boolean. The
-    // writer emits `true`, `false`, or its own `unknown` when it could not tell,
-    // and collapsing `unknown` into either answer would manufacture the very
-    // confirmed-fact-from-missing-evidence this module refuses to produce. An
-    // absent field is a reader-side failure and stays typed as one.
     let repo_dirty = match nonempty(manifest.repo_dirty) {
         Some(value) => Ok(value),
         None => Err(ReleaseSourceUnobservedReason::RepoDirtyMissing),
     };
 
     ReleaseSourceObservation::Manifest {
-        // This is the manifest writer's timestamp, not proof that the manifest
-        // describes the currently executing binary. `deploy-release.sh` starts and
-        // health-checks the promoted binary before `_write_release_source_manifest`,
-        // so a response exposes the preceding manifest temporarily only when the
-        // later manifest replacement succeeds. Because `DEPLOY_OK` is set before
-        // that replacement, a write failure is outside the EXIT trap's rollback and
-        // can leave the preceding manifest indefinitely. This response cannot
-        // distinguish either stale case from an older successful deployment.
         generated_at,
         repo_head,
         latest_postgres_migration,
@@ -138,8 +107,6 @@ fn nonempty(value: Option<String>) -> Option<String> {
     })
 }
 
-// This accepts only the writer's 40-character lowercase SHA-1 form. Repositories
-// using Git's SHA-256 object format produce longer IDs and are not supported here.
 fn is_git_object_id(value: &str) -> bool {
     value.len() == 40
         && value
@@ -162,8 +129,6 @@ fn health_json_for(
             latest_postgres_migration,
             repo_dirty,
         } => {
-            // `observed` means only that the parsed manifest supplied values accepted
-            // by this reader, not that they are proven to match repository state.
             let mut health = serde_json::json!({ "observation_status": "observed" });
             let mut failures = Vec::new();
             if let Some(value) = generated_at {
@@ -194,12 +159,6 @@ fn health_json_for(
                 }
             }
             if !failures.is_empty() {
-                // Recognizing `repo_dirty` intentionally moves legacy two-fact
-                // manifests from `observed` to `partial`, and a confirmed dirty
-                // verdict can move the old no-head/no-migration shape from
-                // `unobserved` to `partial`. This changes health observation output,
-                // not deployment readiness: the deploy gate consumes existing
-                // top-level readiness fields, not this release-source status.
                 health["observation_status"] =
                     serde_json::json!(if failures.len() == RECOGNIZED_FACT_COUNT {
                         "unobserved"
@@ -260,10 +219,6 @@ mod tests {
 
     #[test]
     fn release_source_passes_through_every_written_repo_dirty_verdict() {
-        // #5071 T1 S8-1r2: #5262 asks for a *clean* 40-hex deployment on both
-        // nodes, so the writer's three verdicts must survive the read intact.
-        // `unknown` in particular is the writer admitting it could not tell, and
-        // it must not arrive as either a clean or a dirty claim.
         let temp = tempfile::tempdir().expect("tempdir");
         for verdict in ["true", "false", "unknown"] {
             let path = temp.path().join(format!("dirty-{verdict}.json"));
@@ -283,9 +238,6 @@ mod tests {
 
     #[test]
     fn release_source_reports_absent_repo_dirty_as_a_partial_observation() {
-        // An old manifest written before the reader recognized this field keeps
-        // its other two facts and is downgraded to `partial`, never silently
-        // reported as a clean checkout.
         let temp = tempfile::tempdir().expect("tempdir");
         let path = temp.path().join("no-dirty.json");
         std::fs::write(
@@ -303,7 +255,6 @@ mod tests {
             Err(ReleaseSourceUnobservedReason::RepoDirtyMissing)
         );
 
-        // An empty or whitespace-only value is absence, matching the other facts.
         let blank = temp.path().join("blank-dirty.json");
         std::fs::write(
             &blank,
@@ -321,8 +272,6 @@ mod tests {
 
     #[test]
     fn release_source_reserves_unobserved_for_a_manifest_with_no_confirmed_fact() {
-        // Adding a third fact must not let a manifest that still carries a
-        // confirmed 40-hex head be published as `unobserved`.
         let temp = tempfile::tempdir().expect("tempdir");
         let path = temp.path().join("head-only.json");
         std::fs::write(&path, format!(r#"{{"repo_head":"{REPO_HEAD}"}}"#)).expect("write manifest");
@@ -390,9 +339,6 @@ mod tests {
 
     #[test]
     fn release_source_rejects_wrong_repo_dirty_type_with_other_facts_intact() {
-        // Once `repo_dirty` became a recognized field, its schema mismatch stopped
-        // being ignored and began rejecting the whole manifest. Keep that expanded
-        // rejection surface explicit rather than mistaking this slice for shape-only.
         let temp = tempfile::tempdir().expect("tempdir");
         let path = temp.path().join("wrong-repo-dirty-type.json");
         std::fs::write(

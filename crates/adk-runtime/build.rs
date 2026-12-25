@@ -1,7 +1,6 @@
 use std::{env, fs, path::Path};
 
 fn main() {
-    // The source checkout root (two levels above this manifest) for `runtime_layout::REPO_ROOT`.
     let manifest_dir = env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
     let repo_root = Path::new(&manifest_dir)
         .parent()

@@ -1,5 +1,3 @@
-//! Candidate reads and conditional writes for stale session cleanup.
-
 use sqlx::{PgPool, Row};
 
 use super::hosted_execution::{CleanupRow, ROUTINE_THREAD_PROVENANCE, UNOCCUPIED};

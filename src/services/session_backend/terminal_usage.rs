@@ -1,26 +1,8 @@
 use super::*;
 
-/// #3344: backstop ceiling for impossible-magnitude session-cumulative terminal
-/// usage from NON-codex providers (codex-legacy is gated by provenance, not
-/// magnitude — see [`adopt_terminal_result_usage`]). MAINTENANCE RULE: keep
-/// strictly above the largest registry context window (1_000_000) so it never
-/// rejects honest per-call usage.
 const MAX_PLAUSIBLE_PER_CALL_CONTEXT_TOKENS: u64 = 2_000_000;
 
-/// Provenance gate (primary): the codex legacy wrapper's `emit_success_result`
-/// ALWAYS stamps top-level `input_tokens`/`output_tokens` (some clients emit a nested
-/// `usage` only), so that marker identifies codex-legacy, whose terminal
-/// accounting is session-cumulative. Its nested `usage` is NEVER adopted — even
-/// small/early values — because honest-unknown CTW beats a sometimes-right
-/// number that drifts into a misleading clamped 100%; codex per-call occupancy
-/// flows from session `token_count` records (#3331). Magnitude gate (backstop):
-/// non-codex providers adopt unchanged unless input+cache clears
-/// [`MAX_PLAUSIBLE_PER_CALL_CONTEXT_TOKENS`]. Suppression leaves accumulators
-/// untouched → honest "unknown". Claude never reaches this path
-/// (`saw_per_message_usage` is set on its per-message `usage` frames).
 pub fn adopt_terminal_result_usage(frame: &Value, state: &mut StreamLineState) {
-    // Provenance: top-level token fields mark the codex legacy wrapper, whose
-    // terminal usage is known-cumulative — suppress always.
     let is_codex_legacy_frame =
         frame.get("input_tokens").is_some() || frame.get("output_tokens").is_some();
     if state.saw_per_message_usage || is_codex_legacy_frame {

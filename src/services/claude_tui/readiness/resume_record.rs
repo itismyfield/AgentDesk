@@ -1,5 +1,3 @@
-//! The resume start a SessionStart hook was accepted for, kept on disk so a restarted daemon can
-//! tell the composer this execution resumed into from a turn of this run.
 use super::evidence::{Stamp, Tail};
 use super::source::Source;
 use crate::services::tui_prompt_dedupe::binding_context::{self, BindingContext};
@@ -14,7 +12,6 @@ pub(super) struct Record {
     native: String,
     path: PathBuf,
     file: (u64, u64),
-    /// The transcript length at acceptance: anything after it is a turn of this run.
     len: u64,
     launched: DateTime<Utc>,
     published_at: DateTime<Utc>,
@@ -41,9 +38,7 @@ impl Record {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Written {
-    /// No byte of this record replaced the previous file.
     NotPublished,
-    /// The whole record is in place; only its directory entry may not survive a crash.
     Published,
     Durable,
 }
@@ -59,7 +54,6 @@ pub(super) fn runtime_file(kind: &str, name: &str) -> Option<PathBuf> {
     Some(root.join("runtime").join(kind).join(format!("{name}.json")))
 }
 
-/// Never refuses the hook: a start left unrecorded only keeps a later restart's floor.
 pub(super) fn write(
     record: &Record,
     sync_parent: impl FnOnce(&Path) -> std::io::Result<()>,
@@ -90,8 +84,6 @@ pub(super) fn write(
     }
 }
 
-/// The current execution's recorded start while it still names this transcript and `tail`, the
-/// same bytes the observation judges, shows nothing of this run after the recorded length.
 pub(super) fn restored(source: &Source, tail: &Tail) -> Option<(u64, DateTime<Utc>)> {
     let nonce = source.nonce.as_deref()?;
     let record: Record = serde_json::from_slice(&std::fs::read(record_path(nonce)?).ok()?).ok()?;

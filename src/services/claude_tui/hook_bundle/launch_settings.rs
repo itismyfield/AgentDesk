@@ -1,4 +1,3 @@
-//! Hooks and channel launch choices share the single session settings payload.
 use super::{HookBundleConfig, hook_relay_command, render_claude_hook_settings, session_state};
 use serde_json::Value;
 use std::path::Path;

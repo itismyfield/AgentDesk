@@ -2,7 +2,6 @@ use crate::db::turns::*;
 use chrono::{DateTime, Duration, SubsecRound, Utc};
 use sqlx::PgPool;
 
-/// Postgres keeps microseconds; instants compared after a round trip are taken at that precision.
 fn now_us() -> DateTime<Utc> {
     Utc::now().trunc_subsecs(6)
 }
@@ -56,8 +55,6 @@ fn origins(ids: &[&str]) -> Vec<String> {
     ids.iter().map(|id| id.to_string()).collect()
 }
 
-/// A second terminal for the same execution keeps the first outcome and instant; its origins
-/// join the first, and replaying either write changes nothing.
 #[tokio::test]
 async fn first_terminal_wins_origins_accumulate_and_replays_are_idempotent_pg() {
     let (db, pool) = database("turn_receipt_first").await;
@@ -80,8 +77,6 @@ async fn first_terminal_wins_origins_accumulate_and_replays_are_idempotent_pg() 
     db.drop().await;
 }
 
-/// Two producers ending one execution at once leave exactly one outcome, the one whose instant
-/// is stored with it, and both origins.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn concurrent_terminals_keep_one_outcome_with_its_own_instant_pg() {
     let (db, pool) = database("turn_receipt_race").await;
@@ -114,8 +109,6 @@ async fn concurrent_terminals_keep_one_outcome_with_its_own_instant_pg() {
     db.drop().await;
 }
 
-/// The analytics writer and the receipt writer share a row in either order without either
-/// erasing the other's columns; a row only analytics wrote is never a terminal receipt.
 #[tokio::test]
 async fn analytics_rows_and_receipts_share_a_row_in_either_order_pg() {
     let (db, pool) = database("turn_receipt_analytics").await;
@@ -235,8 +228,6 @@ async fn an_origin_receipt_is_found_only_for_its_agent_or_channel_pg() {
     db.drop().await;
 }
 
-/// Retention moves an aged receipt to the archive with the same three columns, and the origin
-/// lookup still finds it there.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn retention_keeps_receipt_columns_and_the_origin_lookup_reads_the_archive_pg() {
     let (db, pool) = database("turn_receipt_retention").await;
@@ -286,8 +277,6 @@ async fn retention_keeps_receipt_columns_and_the_origin_lookup_reads_the_archive
     db.drop().await;
 }
 
-/// Under a non-UTC host clock and a non-UTC database session, the terminal instant is stored
-/// as given and a local start string is read as the host's local time.
 #[tokio::test]
 async fn receipt_instants_survive_non_utc_host_and_session_zones_pg() {
     if std::env::var_os("AGENTDESK_TURN_RECEIPT_TZ_CHILD").is_none() {

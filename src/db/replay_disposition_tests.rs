@@ -328,7 +328,6 @@ async fn receipt_transitions_old_writers_and_delivery_settlement_preserve_author
         matches!(error, crate::db::intake_outbox_force_fail::ForceFailError::Db(ref e) if is_replay_fence_refusal(e))
     );
 
-    // An ordinary delivery receipt may settle even while its execution is withheld.
     let normal = legacy_on(&pool, "delivery", "claude", "delivery-source", "spawned")
         .await
         .unwrap();

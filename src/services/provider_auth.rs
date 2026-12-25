@@ -37,8 +37,6 @@ impl ProviderCredentialStatus {
     }
 }
 
-/// Operator-facing hint for verifying provider auth. Falls back to env/settings
-/// guidance for CLIs that have no auth subcommand.
 pub fn auth_check_hint(auth_check_argv: Option<&[&str]>, binary_name: &str) -> String {
     auth_check_argv
         .map(|argv| argv.join(" "))

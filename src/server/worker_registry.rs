@@ -109,10 +109,6 @@ impl WorkerStartStage {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WorkerRestartPolicy {
     SkipWhenDisabled,
-    /// The worker future owns its retry/backoff loop and should only end during
-    /// runtime shutdown. Leader-only Tokio workers re-enter on future exit after
-    /// the next leader epoch; worker-local Tokio workers record a terminal
-    /// supervision signal and do not auto-restart.
     LoopOwned,
     ManualProcessRestart,
 }
@@ -337,21 +333,6 @@ enum WorkerHandle {
     SpawnHelper,
 }
 
-/// #5142 D-4 / r5: test-only record of the `HealthRegistry` the spawned
-/// `policy-tick` thread actually captured.
-///
-///
-/// Rounds 3 and 4 pinned this with a source guard that asserted on the text of
-/// the call site. A single adjacent line defeated it — re-binding
-/// `tick_health_registry` to `None` after the correct assignment left both the
-/// positive and the negative string assertion satisfied while the thread
-/// captured `None` (#5142 r5, mutation S2). This records the pointer identity of
-/// what the thread really closed over, so the assertion is about the value that
-/// reaches the tick rather than about the characters in this file.
-///
-/// The recorded value is a raw address used only for identity comparison; it is
-/// never dereferenced, and the test holds its own `Arc` for the whole
-/// comparison so the address cannot be reused.
 #[cfg(test)]
 fn policy_tick_captured_slot() -> &'static Mutex<Option<Option<usize>>> {
     static SLOT: OnceLock<Mutex<Option<Option<usize>>>> = OnceLock::new();
@@ -372,9 +353,6 @@ fn record_policy_tick_captured_registry(registry: Option<usize>) {
         .unwrap_or_else(|poison| poison.into_inner()) = Some(registry);
 }
 
-/// `None` until the spawned tick thread reaches its first statement; then
-/// `Some(None)` for a tick started without a registry, or `Some(Some(addr))` for
-/// the registry it captured.
 #[cfg(test)]
 fn policy_tick_captured_registry() -> Option<Option<usize>> {
     *policy_tick_captured_slot()
@@ -404,11 +382,6 @@ impl Drop for SupervisedWorkerRegistry {
     }
 }
 
-// #2202 regression guard. Verifies that `supervise_leader_tokio_worker` re-spawns
-// the underlying worker future after a lease takeover (leader=true → false → true),
-// which is the contract the PR #2115 fix introduced. Without it, leader-only
-// workers like `routine-runtime` go dormant on the new leader until dcserver
-// restart.
 #[cfg(test)]
 mod leader_takeover_tests {
     use super::{
@@ -685,7 +658,6 @@ mod leader_takeover_tests {
         });
     }
 
-    /// Without leadership only a worker-local maintenance loop reaches the record store.
     #[tokio::test]
     async fn local_maintenance_starts_on_a_node_without_leadership() {
         let store = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -791,9 +763,6 @@ mod leader_takeover_tests {
             "the policy-tick thread must close over the process health registry"
         );
 
-        // Standalone / no-Discord mode (`launch.rs` passes `None` to
-        // `server::run`) legitimately has no registry, and must stay `None`
-        // rather than fabricate one.
         assert_eq!(
             spawn_policy_tick_and_capture(None).await,
             Some(None),
@@ -801,17 +770,12 @@ mod leader_takeover_tests {
         );
     }
 
-    /// Start the real `policy-tick` worker with `health_registry` and return what
-    /// `policy_tick_captured_registry` saw the spawned thread capture.
     async fn spawn_policy_tick_and_capture(
         health_registry: Option<Arc<crate::services::discord::health::HealthRegistry>>,
     ) -> Option<Option<usize>> {
         super::reset_policy_tick_captured_registry();
 
         let config = crate::config::Config::default();
-        // `start_worker` only requires the pool to exist. Nothing here issues a
-        // query, and the address is deliberately unroutable so a regression that
-        // did issue one could never reach a real PostgreSQL server.
         let pg_pool = sqlx::Pool::<sqlx::Postgres>::connect_lazy(
             "postgres://agentdesk-test@127.0.0.1:1/agentdesk-policy-tick-probe",
         )
@@ -825,8 +789,6 @@ mod leader_takeover_tests {
             Some(Arc::new(pg_pool)),
             cluster_runtime,
         );
-        // Stop the thread at its first leader check, after it has recorded what
-        // it captured but before it touches the pool.
         worker_registry.shutdown.store(true, Ordering::Release);
         worker_registry
             .start_worker(policy_tick_spec(), None)
@@ -863,8 +825,6 @@ mod leader_takeover_tests {
 
     #[tokio::test(start_paused = true)]
     async fn supervisor_respawns_worker_after_lease_takeover() {
-        // Reset the globals the supervisor mutates so this test stays
-        // deterministic regardless of other tests in the binary.
         LEADER_ONLY_WORKERS_STARTED.store(false, Ordering::Release);
         LEADER_ONLY_WORKER_ACTIVE_COUNT.store(0, Ordering::Release);
         LEADER_ONLY_WORKER_LAST_SPAWN_UNIX_MS.store(0, Ordering::Release);
@@ -892,19 +852,15 @@ mod leader_takeover_tests {
                     counter.fetch_add(1, Ordering::Release);
                     tick.notified().await;
                     tick_count.fetch_add(1, Ordering::Release);
-                    // Park so the supervisor only re-spawns on a leader flip,
-                    // not because the worker future returned on its own.
                     std::future::pending::<()>().await;
                 }
             },
         ));
 
-        // Not leader yet → supervisor blocks in wait_until_leader.
         tokio::time::advance(Duration::from_secs(3)).await;
         tokio::task::yield_now().await;
         assert_eq!(spawn_count.load(Ordering::Acquire), 0);
 
-        // Acquire leadership → supervisor must spawn the worker.
         leader_active.store(true, Ordering::Release);
         tokio::time::advance(Duration::from_secs(2)).await;
         tokio::task::yield_now().await;
@@ -916,7 +872,6 @@ mod leader_takeover_tests {
         assert!(LEADER_ONLY_WORKERS_STARTED.load(Ordering::Acquire));
         assert_eq!(LEADER_ONLY_WORKER_ACTIVE_COUNT.load(Ordering::Acquire), 1);
 
-        // Lose leadership → supervisor self-fences the worker.
         leader_active.store(false, Ordering::Release);
         tick.notify_one();
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -929,10 +884,7 @@ mod leader_takeover_tests {
         tokio::task::yield_now().await;
         assert_eq!(LEADER_ONLY_WORKER_ACTIVE_COUNT.load(Ordering::Acquire), 0);
 
-        // Lease takeover: regain leadership while supervisor is in the
-        // post-loss 5s cooldown. The supervisor must re-enter the spawn loop.
         leader_active.store(true, Ordering::Release);
-        // 5s cooldown + 1s poll interval + jitter buffer.
         tokio::time::advance(Duration::from_secs(8)).await;
         tokio::task::yield_now().await;
         assert_eq!(
@@ -943,7 +895,6 @@ mod leader_takeover_tests {
         assert_eq!(LEADER_ONLY_WORKER_ACTIVE_COUNT.load(Ordering::Acquire), 1);
 
         shutdown.store(true, Ordering::Release);
-        // Let the supervisor observe shutdown on its next poll tick and exit.
         tokio::time::advance(Duration::from_secs(2)).await;
         tokio::task::yield_now().await;
         let _ = tokio::time::timeout(Duration::from_secs(2), supervisor).await;

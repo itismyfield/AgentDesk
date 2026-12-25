@@ -1,4 +1,3 @@
-//! A turn this execution finished with a non-continuing AgentDesk Stop, read back from the transcript.
 use super::evidence::Stamp;
 use crate::services::agent_protocol::claude_record::{ClaudeKind as Kind, ClaudeRecord};
 use chrono::{DateTime, Utc};
@@ -9,8 +8,6 @@ use std::path::Path;
 const WINDOW: u64 = 256 * 1024;
 const QUIET_STOP: &str = r#"{"suppressOutput":true}"#;
 
-/// Whether `path` ends on a turn closed at or after `since` by the relay's quiet Stop, the only Stop
-/// output and the one its summary names, then `turn_duration`; any other shape proves nothing.
 pub(super) fn closed_since(path: &Path, stamp: &Stamp, native: &str, since: DateTime<Utc>) -> bool {
     let Some(records) = tail(path, stamp) else {
         return false;
@@ -41,7 +38,6 @@ pub(super) fn closed_since(path: &Path, stamp: &Stamp, native: &str, since: Date
         }
         let output = &record.raw["attachment"];
         if output["toolUseID"].as_str() == Some(stop) || output["hookEvent"] == "Stop" {
-            // A Stop output the summary does not name belongs to no turn this proves closed.
             if output["toolUseID"].as_str() != Some(stop) || !quiet_relay_stop(output, native) {
                 return false;
             }
@@ -67,7 +63,6 @@ fn at(record: &Value) -> Option<DateTime<Utc>> {
         .map(|seen| seen.to_utc())
 }
 
-/// Complete records of the bounded tail, only while the file is still the one `stamp` names.
 fn tail(path: &Path, stamp: &Stamp) -> Option<Vec<Value>> {
     let mut file = std::fs::File::open(path).ok()?;
     let start = stamp.len.saturating_sub(WINDOW);

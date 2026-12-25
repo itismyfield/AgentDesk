@@ -1,4 +1,3 @@
-//! Host and occupancy observations for stale thread and fixed-channel session GC.
 use sqlx::PgPool;
 
 use crate::db::dispatched_sessions::hosted_execution::CleanupRow;

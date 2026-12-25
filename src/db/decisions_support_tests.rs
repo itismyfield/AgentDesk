@@ -1,9 +1,7 @@
-//! Approved Decision events for tests, inserted as the service that approves one will.
 use super::EventKind;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-/// Inserts an approved event of `text` and its workflow row in `state`.
 pub async fn insert_event(
     pool: &PgPool,
     (kind, channel, actor): (EventKind, u64, u64),
@@ -31,7 +29,6 @@ pub async fn insert_event(
     .execute(pool)
     .await
     .unwrap();
-    // A started workflow is held by the node whose run moved it: here, this one.
     let holder = (state != "not_started")
         .then(crate::services::cluster::node_registry::resolve_self_instance_id_without_config);
     sqlx::query(
@@ -47,7 +44,6 @@ pub async fn insert_event(
     event_id
 }
 
-/// The workflow row: state, whether normalization was used, the stored ticket, turn and detail.
 pub async fn row(
     pool: &PgPool,
     event: Uuid,

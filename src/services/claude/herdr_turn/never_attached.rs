@@ -1,11 +1,7 @@
-//! A Pending execution no attach ever took: its turn is refused with why, and with the exit the
-//! live terminate switch leaves. Only the launch probe may write, filling missing evidence once.
-
 use tokio::runtime::Handle;
 
 use super::{HerdrTurn, HerdrTurnPorts, launch, reprobe_pending_pane};
 use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
-/// Probes the recorded pane of a Pending without evidence again; it never creates a pane.
 pub(super) fn probe_again(
     turn: &HerdrTurn<'_>,
     runtime: &Handle,
@@ -19,8 +15,6 @@ pub(super) fn probe_again(
         host,
     )
 }
-/// Why the turn of execution `record`, whose session `session_id` logged no start or whose pane
-/// is not `proven` its provider's, is refused.
 pub(super) fn refusal(
     turn: &HerdrTurn<'_>,
     record: &HostedExecution,

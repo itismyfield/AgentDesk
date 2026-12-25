@@ -101,7 +101,6 @@ impl Fixture {
         event: &str,
         reason: Option<&str>,
     ) -> IngressOutcome {
-        // The seed's later process reads the immutable incarnation rather than the launch caller.
         let context =
             binding_context::execution_context("codex", &self.context.execution_nonce).unwrap();
         let envelope = HookBindingEnvelope {
@@ -233,8 +232,6 @@ fn replaced_execution_cannot_publish_a_late_rollout() {
     assert!(fixture.binding().output_path.is_empty());
 }
 
-/// Another test thread holding STATE or REVISIONS is not marker IO under this thread's binding
-/// publication; marker IO inside this thread's publication is rejected.
 #[test]
 fn marker_io_guard_rejects_only_this_threads_binding_publication() {
     use crate::services::cluster::stream_relay::source_read_proof::tests::hold_revisions_for_tests;
@@ -256,7 +253,6 @@ fn marker_io_guard_rejects_only_this_threads_binding_publication() {
     release_tx.send(()).unwrap();
     join_within(holder, WAIT_CAP);
 
-    // Catching inside the publication keeps the unwind from poisoning STATE for other tests.
     let panic = super::super::with_runtime_binding_authority("marker-guard-same-thread", |_| {
         std::panic::catch_unwind(
             crate::services::tui_prompt_dedupe::assert_marker_publication_unlocked_for_tests,

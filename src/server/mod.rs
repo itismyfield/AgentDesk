@@ -77,8 +77,6 @@ pub(crate) async fn run(
     crate::services::running_binary::initialize();
     let modules = config.cluster.runtime_profile.modules();
     let pg_pool = match pg_pool {
-        // Callers that provide a runtime pool have already completed the
-        // startup migrate/config-audit/reseed sequence under the startup lock.
         Some(pool) => Some(pool),
         None => {
             let pool = crate::db::postgres::connect(&config)
@@ -191,8 +189,6 @@ pub(crate) async fn run(
         None => app,
     };
 
-    // Auth is fail-open without `server.auth_token`, so a non-loopback bind would hand the
-    // mutating control plane to any LAN peer. Force loopback rather than refuse to boot.
     let (bind_host, bind_decision) = routes::resolve_secure_bind_host(&config);
     bind_security_diagnostics::log_decision(&config, &bind_host, &bind_decision);
     let addr = format!("{}:{}", bind_host, config.server.port);
@@ -348,7 +344,6 @@ pub(crate) async fn trigger_claude_rate_limit_refresh_if_leader(
     }
 }
 
-/// Rebuild the `dispatch_gate` snapshots off the hot dispatch path, once per rate-limit tick.
 async fn refresh_dispatch_gate_snapshots(pg_pool: &PgPool) {
     crate::services::provider_usage::snapshots::refresh_provider_pressure_from_db(pg_pool).await;
 }
@@ -380,8 +375,6 @@ mod message_outbox_retry_tests {
         assert!(snippet.ends_with('…'));
     }
 
-    /// Via the hourly `relay_signal_alerter` entry point, a breached signal is reported (WARN and
-    /// event, see the `relay_signal_alert` tests) and never becomes an outbox row.
     #[tokio::test]
     async fn relay_signal_threshold_report_enqueues_nothing_pg() {
         let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
@@ -524,7 +517,6 @@ mod message_outbox_retry_tests {
         pg_db.drop().await;
     }
 
-    /// Mutation sentinel: removing the drain loop's fence call turns this into a delivery.
     #[tokio::test]
     async fn drain_skips_a_row_reclaimed_before_delivery_pg() {
         let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
@@ -678,8 +670,6 @@ where
                 settle::settle_outbox_lease_pg(pg_pool, row, Some((&error_text, action))).await;
             if settled && matches!(action, MessageOutboxFailureAction::Fail { .. }) {
                 settle::release_session(pg_pool, row, &error_text).await;
-                // After the release, so reporting never delays freeing the channel. The
-                // destination is never notified: it may be the failing target itself.
                 outbox_delivery_alert::note_terminal_outbox_delivery_failure(row, &error_text);
             }
             tracing::warn!(
@@ -712,8 +702,6 @@ mod control_plane_auth_tests {
 
     fn test_app_state(auth_token: Option<&str>) -> AppState {
         let mut config = crate::config::Config::default();
-        // Non-loopback host so the middleware cannot fall back to a host-based
-        // shortcut; the boundary must be proven by peer addr / Bearer alone.
         config.server.host = "0.0.0.0".to_string();
         config.server.auth_token = auth_token.map(str::to_string);
         let tx = crate::eventbus::new_broadcast();

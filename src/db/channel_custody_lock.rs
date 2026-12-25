@@ -1,4 +1,3 @@
-//! Channel custody is held by the caller's existing PostgreSQL transaction.
 use crate::domain::intake_identity::OwnerIdentity;
 use sqlx::{Postgres, Transaction};
 

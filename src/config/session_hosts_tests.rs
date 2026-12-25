@@ -3,7 +3,6 @@ use crate::config::load_from_path;
 
 const BINDINGS: &str = "claude: {id: '41', runtime: tui}\n      codex: {id: '42', runtime: tui}\n      gemini: {id: '43'}";
 
-/// An endpoint whose paths are written as YAML strings; a temp dir path is absolute everywhere.
 fn endpoint(node: &str, socket: &str, home: &str) -> String {
     format!(
         "{{mode: user_default, execution_node: {node}, socket_path: {socket}, herdr_home: {home}, herdr_session: agentdesk}}"
@@ -29,8 +28,6 @@ fn herdr(endpoints: &str, channels: &str) -> String {
     format!("session_hosts: {{herdr: {{endpoints: {endpoints}, channels: {channels}}}}}")
 }
 
-// The boot loader takes a complete endpoint for registered Claude or Codex TUI channels, refuses
-// every other shape, and an empty section serializes to nothing and changes no restart verdict.
 #[test]
 fn session_hosts_boot_loader_takes_tui_channels_on_complete_endpoints_and_refuses_the_rest() {
     let root = tempfile::tempdir().unwrap();
@@ -106,8 +103,6 @@ fn session_hosts_boot_loader_takes_tui_channels_on_complete_endpoints_and_refuse
     );
 }
 
-// Provider keys match as the installed hosting resolver matches them (trimmed, case-folded, last
-// entry in key order wins), so the boot check and the resolver give the same TUI verdict.
 #[test]
 fn herdr_check_reads_provider_keys_as_the_installed_resolver_does() {
     use crate::services::provider::ProviderKind;

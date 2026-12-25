@@ -52,7 +52,6 @@ async fn resolve_known_agent_id_pg(pool: &PgPool, agent_id: Option<&str>) -> Opt
     exists.then_some(agent_id)
 }
 
-/// The agent with a channel binding equal to `channel`.
 async fn resolve_agent_id_from_exact_channel_pg(pool: &PgPool, channel: &str) -> Option<String> {
     let row = sqlx::query(
         "SELECT id FROM agents
@@ -111,7 +110,6 @@ async fn resolve_agent_id_from_thread_channel_id_pg(
     resolve_agent_id_from_channel_name_pg(pool, &thread_channel_id).await
 }
 
-/// Agent of the parent session, found by the parent key through its primary or alias locator.
 async fn resolve_agent_id_from_parent_session_pg(
     pool: &PgPool,
     session_key: &str,
@@ -121,8 +119,6 @@ async fn resolve_agent_id_from_parent_session_pg(
     resolve_known_agent_id_pg(pool, agent_id.as_deref()).await
 }
 
-/// Agent of a thread session's parent: the agent bound exactly to the confirmed parent channel,
-/// else the agent of the parent session row.
 async fn resolve_agent_id_from_thread_parent_pg(
     pool: &PgPool,
     parent_channel_id: Option<&str>,
@@ -156,7 +152,6 @@ pub async fn session_row_agent_pg(pool: &PgPool, session_key: &str) -> Option<St
     normalize_nonempty(agent_id.as_deref())
 }
 
-/// What a caller knows about which agent owns a session.
 #[derive(Clone, Copy, Default)]
 pub struct SessionAgentEvidence<'a> {
     pub explicit_agent_id: Option<&'a str>,
@@ -164,7 +159,6 @@ pub struct SessionAgentEvidence<'a> {
     pub session_name: Option<&'a str>,
     pub thread_channel_id: Option<&'a str>,
     pub channel_id: Option<&'a str>,
-    /// Numeric parent channel of a thread session, as the runtime confirmed it.
     pub parent_channel_id: Option<&'a str>,
 }
 
@@ -203,7 +197,6 @@ pub async fn resolve_session_agent_pg(
         return Some(agent_id);
     }
 
-    // Prefer the persisted channel id so hooks bind sessions to the numeric agent channel.
     if let Some(channel_id) = normalize_thread_channel_id(channel_id) {
         if let Some(agent_id) = resolve_agent_id_from_channel_name_pg(pool, &channel_id).await {
             return Some(agent_id);
@@ -268,12 +261,10 @@ pub async fn resolve_session_agent_pg(
 mod tests {
     use super::{parse_channel_name_from_session_key, parse_thread_channel_id_from_session_key};
 
-    /// A parent channel id names an agent only through an exact binding, never a partial match.
     #[tokio::test(flavor = "current_thread")]
     async fn parent_channel_id_needs_an_exact_binding_pg() {
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
-        // Synthetic ids; the bound value is a substring of the parent id but not equal to it.
         let seed = crate::db::agents::insert_agent_channels_for_tests;
         seed(&pool, "partial-agent", Some("0000000099"), None).await;
         seed(&pool, "exact-agent", Some("1489000000000000098"), None).await;

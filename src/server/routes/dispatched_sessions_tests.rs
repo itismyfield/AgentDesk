@@ -319,7 +319,6 @@ fn check_bound_herdr_output(owner_case: OutputOwnerCase) {
     });
 }
 
-/// A row a removed provider left behind lists as it was stored and is never torn down as another's.
 #[tokio::test(flavor = "current_thread")]
 async fn retired_provider_session_row_lists_and_reads_as_unsupported_pg() {
     use crate::services::provider::{ProviderKind, session_source::session_provider};

@@ -1,4 +1,3 @@
-//! Cancel queue-truth tests that read the pending queue through ROOT health and DL shared data.
 use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
 use crate::services::provider::ProviderKind;
 use poise::serenity_prelude::ChannelId;
@@ -128,8 +127,6 @@ fn compute_queue_preserved_detects_disk_and_memory_loss() {
     }
 }
 
-/// #5176: the cancel response must name the user instructions it destroyed.
-/// Depth is not enough — a swapped queue keeps the same depth.
 #[test]
 fn dropped_queue_message_ids_names_the_lost_user_instructions() {
     use crate::services::discord::health::PendingQueueSnapshot;
@@ -142,7 +139,6 @@ fn dropped_queue_message_ids_names_the_lost_user_instructions() {
         }
     }
 
-    // The #5176 incident shape: queued_before=1, queued_remaining=0.
     assert_eq!(
         crate::services::turn_lifecycle::dropped_queue_message_ids(
             Some(&snapshot(vec![9_001])),
@@ -151,8 +147,6 @@ fn dropped_queue_message_ids_names_the_lost_user_instructions() {
         vec![9_001]
     );
 
-    // Same depth, different message: still a lost user instruction, and the
-    // reason a depth comparison alone cannot audit the lossless contract.
     assert_eq!(
         crate::services::turn_lifecycle::dropped_queue_message_ids(
             Some(&snapshot(vec![9_001])),
@@ -161,7 +155,6 @@ fn dropped_queue_message_ids_names_the_lost_user_instructions() {
         vec![9_001]
     );
 
-    // Preservation, and growth, report nothing.
     assert!(
         crate::services::turn_lifecycle::dropped_queue_message_ids(
             Some(&snapshot(vec![9_001])),
@@ -170,7 +163,6 @@ fn dropped_queue_message_ids_names_the_lost_user_instructions() {
         .is_empty()
     );
 
-    // An unobservable side is not evidence of a drop.
     assert!(
         crate::services::turn_lifecycle::dropped_queue_message_ids(
             Some(&snapshot(vec![9_001])),
@@ -233,7 +225,6 @@ pub(crate) mod policy_observability {
         let temp = tempfile::tempdir().unwrap();
         let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
         let mut shared = crate::services::discord::make_shared_data_for_tests();
-        // An embedded NUL makes metadata lookup fail on every platform.
         Arc::get_mut(&mut shared)
             .unwrap()
             .set_token_hash_for_test("invalid\0path");

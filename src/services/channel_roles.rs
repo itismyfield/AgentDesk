@@ -1,4 +1,3 @@
-//! Channel role projections and memory settings independent of Discord assembly.
 pub mod config_projection;
 
 use std::collections::{BTreeMap, HashSet};
@@ -181,7 +180,6 @@ pub fn resolve_memory_settings(
     let requested = requested_backend(merged.backend.as_deref(), configured.as_deref());
     let active = matches!(requested, "auto" | "memento")
         && crate::services::memory::backend_is_active(MemoryBackendKind::Memento);
-    // A failed explicit request has always made a second, fresh state observation.
     let unavailable_state = if requested == "memento" && !active {
         crate::services::memory::backend_state(MemoryBackendKind::Memento)
             .map(|state| (state.configured, state.consecutive_failures))

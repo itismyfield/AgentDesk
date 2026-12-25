@@ -1,6 +1,3 @@
-//! `adk-upper-relay`: relay lib tests mounted in place under their root module paths,
-//! so a moved test keeps its name and only its binary ID changes.
-
 #![deny(clippy::drop_non_drop)]
 #![deny(clippy::await_holding_lock)]
 #![deny(clippy::mistyped_literal_suffixes)]

@@ -115,19 +115,13 @@ pub fn claude_project_dir_candidates_for_cwd(
     Ok(project_dirs)
 }
 
-/// Prefix bytes read to find a transcript's recorded entrypoint; SDK prompts can precede it.
 const CLAUDE_ENTRYPOINT_PROBE_BYTES: u64 = 1024 * 1024;
 
-/// What a transcript's bounded prefix says about the Claude session that writes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ClaudeTranscriptEntrypoint {
-    /// The first record carrying `entrypoint` names an interactive one (`cli`).
     Interactive,
-    /// The first record carrying `entrypoint` names an SDK one (`sdk-cli`, ...): headless `claude -p`.
     HeadlessSdk,
-    /// The whole file was read and records no entrypoint yet, as a fresh compaction successor.
     NotYetRecorded,
-    /// The probe bound ran out before an entrypoint, or the file could not be read.
     Undetermined,
 }
 
@@ -140,7 +134,6 @@ pub(crate) fn claude_transcript_entrypoint(path: &Path) -> ClaudeTranscriptEntry
     let Ok(file) = std::fs::File::open(path) else {
         return Undetermined;
     };
-    // One byte past the bound tells a file that ends at the bound from one that runs past it.
     let probe = std::io::Read::take(file, CLAUDE_ENTRYPOINT_PROBE_BYTES + 1);
     let mut reader = std::io::BufReader::new(probe);
     let (mut line, mut read) = (Vec::new(), 0u64);
@@ -154,7 +147,6 @@ pub(crate) fn claude_transcript_entrypoint(path: &Path) -> ClaudeTranscriptEntry
         if read > CLAUDE_ENTRYPOINT_PROBE_BYTES {
             return Undetermined;
         }
-        // A partial last line inside the bound is a record still being written.
         if line.last() != Some(&b'\n') {
             return NotYetRecorded;
         }
@@ -171,7 +163,6 @@ pub(crate) fn claude_transcript_entrypoint(path: &Path) -> ClaudeTranscriptEntry
     }
 }
 
-/// Claude keeps the last `repl-mode` record for the native session.
 #[cfg(unix)]
 pub(crate) fn recorded_code_mode(
     path: &Path,
@@ -257,14 +248,12 @@ pub fn find_last_complete_line<T>(
         let bytes = &mut block[..len];
         file.seek(SeekFrom::Start(offset))?;
         file.read_exact(bytes)?;
-        // Keep a split record across blocks and flush the first row at offset zero.
         for byte in bytes
             .iter()
             .rev()
             .copied()
             .chain((offset == 0).then_some(b'\n'))
         {
-            // Bytes after the last newline may belong to a record still being written.
             if skipping_tail {
                 line_end -= u64::from(byte != b'\n');
                 skipping_tail = byte != b'\n';
@@ -299,20 +288,12 @@ pub fn observe_transcript_turn_state(
 }
 
 pub fn encode_project_path(path: &Path) -> String {
-    // Matches Claude Code's project-dir bucket shape observed under
-    // ~/.claude/projects: every non-ASCII-alphanumeric path byte surface is
-    // collapsed to '-'.
     path.to_string_lossy()
         .chars()
         .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
         .collect()
 }
 
-/// The Claude home this host reads rollout transcripts under, honouring the
-/// `CLAUDE_CONFIG_DIR` override. `pub(crate)` since #5452 PR-A so
-/// `tmux_common::classify_watcher_jsonl_owner` recognises a provider-owned
-/// transcript through the same resolver the readers here use, instead of
-/// matching a hardcoded `~/.claude` the override would walk away from.
 pub fn default_claude_home() -> Option<PathBuf> {
     crate::config::test_instance::environment::default_provider_home(
         "claude",

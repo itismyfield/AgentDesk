@@ -1,5 +1,3 @@
-//! HTTP response shaping and runtime identity resolution belong to callers.
-
 use sqlx::{PgPool, Postgres, QueryBuilder};
 
 macro_rules! agent_rows_query {

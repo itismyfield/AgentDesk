@@ -64,7 +64,6 @@ use crate::services::tui_prompt_dedupe::binding_events::{
 const START_WAIT: Duration = Duration::from_secs(15);
 const SOURCE_WAIT: Duration = Duration::from_secs(60);
 
-/// One turn; `row` is the record the turn host read for the channel's sessions row.
 #[derive(Clone)]
 pub struct CodexHerdrTurn<'a> {
     pub pool: &'a PgPool,
@@ -77,19 +76,15 @@ pub struct CodexHerdrTurn<'a> {
     pub system_prompt: Option<&'a str>,
     pub allowed_tools: &'a [String],
     pub model: Option<&'a str>,
-    /// The channel's saved effort; without one the environment's default applies.
     pub effort: Option<&'a str>,
     pub fast_mode: Option<bool>,
     pub compact_token_limit: Option<u64>,
     pub cancel: Option<Arc<CancelToken>>,
-    /// The retired canary's bootstrap launch; its old pane must still be vacant under the fence.
     pub bootstrap: bool,
 }
 
-/// What a turn takes from its caller: the launch host and the source attach.
 pub trait CodexHerdrPorts {
     fn launch_host(&self) -> Option<Arc<dyn HerdrLaunchHost>>;
-    /// `Ok(bound)` once the launch's own hook source is confirmed; `Err` attached nothing.
     fn attach(
         &self,
         owner: &HostedOwner,
@@ -97,18 +92,15 @@ pub trait CodexHerdrPorts {
         source: &SourceId,
         confirmed: Confirmed<'_>,
     ) -> Result<bool, String>;
-    /// `Ok` only while the reconcile reads the Bound execution as a match.
     fn confirm_bound(
         &self,
         owner: &HostedOwner,
         record: &HostedExecution,
         confirmed: Confirmed<'_>,
     ) -> Result<(), String>;
-    /// The channel's transition lease for resolving `owner`'s unplaced Pending.
     fn unplaced_lease(&self, _owner: &HostedOwner) -> Result<UnplacedLease, String> {
         Err("no channel lease".into())
     }
-    /// The owner runtime's side of this turn's launch and unplaced resolution.
     fn owner_port(&self) -> OwnerPort;
     fn hold_notice(&self) -> Option<Arc<HoldNotice>> {
         None
@@ -176,12 +168,9 @@ impl CodexSeat for HerdrTarget {
     }
 }
 
-/// Why a pane took no prompt; nothing was written to it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PromptRefused {
-    /// No attached source names a session and a rollout for the pane.
     NoSource,
-    /// The turn's launch options are not the ones the pane was launched with, or none were kept.
     LaunchOptionsChanged,
 }
 
@@ -251,8 +240,6 @@ pub(crate) fn execute_on<T: CodexSeat>(
         Some(turn.channel_id),
         Some(&turn.owner.logical_key),
     );
-    // The turn takes its stop state before launch, so a stop is recorded whatever the switch says;
-    // a stop that cancelled it first, or another turn's state, leaves it to write nothing.
     crate::services::provider::herdr_before_start::prepare_interrupt(
         ProviderKind::Codex,
         &turn.owner,
@@ -364,7 +351,6 @@ fn launch_of(
     (launch, previous)
 }
 
-/// A new execution; hooks and daemon isolation are judged before its Pending row is written.
 fn fresh_launch<T: CodexSeat>(
     turn: &CodexHerdrTurn<'_>,
     runtime: &Handle,
@@ -509,8 +495,6 @@ fn fresh_launch<T: CodexSeat>(
     launched(open(launch, prepare, None))
 }
 
-/// The pane command of `prepared`: a resume names the exact thread its incarnation expects, a
-/// fresh launch names none. Its options are kept before the Pending row, for each later prompt.
 fn pane_command(
     mut settings: TurnSettings<'_>,
     prepared: &PreparedIncarnation,
@@ -593,8 +577,6 @@ fn pending_launch(
     Ok(true)
 }
 
-/// Whether any hook of execution `nonce` reached the pane's log; Codex sends its first hook only
-/// with the first prompt. An unreadable log counts as one.
 pub(crate) fn hook_logged(channel: u64, logical: &str, nonce: &str) -> Result<bool, String> {
     let events = binding_events_since(channel, 0)
         .map_err(|error| format!("herdr turn: binding log unreadable: {error}"))?;
@@ -613,8 +595,6 @@ pub(crate) fn prompt_logged(channel: u64, logical: &str, nonce: &str) -> Result<
     }
 }
 
-/// The source execution `nonce`'s own startup/resume hook recorded, while it is the pane's
-/// latest record; refusal audits do not move the pane.
 fn logged_source(turn: &CodexHerdrTurn<'_>, nonce: &str) -> Option<SourceId> {
     execution_source(turn.channel_id, &turn.owner.logical_key, nonce)
 }
@@ -654,7 +634,6 @@ fn execution_source(channel: u64, logical: &str, nonce: &str) -> Option<SourceId
     }
 }
 
-/// The row's execution while it is still `nonce`'s.
 fn current_record(
     turn: &CodexHerdrTurn<'_>,
     runtime: &Handle,
@@ -694,7 +673,6 @@ fn owned_hold(reason: &'static str) -> SubmissionError {
     SubmissionError::Legacy(format!("herdr turn: {reason}"))
 }
 
-/// The launch of `turn`, for tests outside this module.
 #[cfg(any(test, feature = "test-support"))]
 pub fn launch_of_for_test(
     turn: &CodexHerdrTurn<'_>,
@@ -712,7 +690,6 @@ pub fn launch_of_for_test(
     Ok(launch_of(turn, root, start).0)
 }
 
-/// The pane command of `prepared`, for tests outside this module.
 #[cfg(any(test, feature = "test-support"))]
 pub fn pane_command_for_test(
     turn: &CodexHerdrTurn<'_>,
@@ -739,7 +716,6 @@ pub fn pane_command_for_test(
     )
 }
 
-/// The Source execution `nonce`'s own hook recorded, for tests outside this module.
 #[cfg(any(test, feature = "test-support"))]
 pub fn logged_source_for_test(turn: &CodexHerdrTurn<'_>, nonce: &str) -> Option<SourceId> {
     logged_source(turn, nonce)
@@ -759,7 +735,6 @@ pub fn record_launch_for_test(
     )
 }
 
-/// The launch-options check of a later prompt, for tests outside this module.
 #[cfg(any(test, feature = "test-support"))]
 pub fn options_kept_for_test(turn: &CodexHerdrTurn<'_>, nonce: &str) -> Result<(), String> {
     TurnSettings::new(turn).kept(nonce)
@@ -802,7 +777,6 @@ fn release_closed_hold(logical: &str, nonce: &str) {
     warn_release(logical, release_hold(nonce));
 }
 
-/// A test's recorded Codex execution handed to the owner hook on this thread, unobserved.
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub fn owned_first_prompt_for_tests(
     turn: &CodexHerdrTurn<'_>,
@@ -837,7 +811,6 @@ fn first_prompt<T: CodexSeat>(
 }
 
 use crate::services::provider::herdr_before_start::codex_observed_input as observed_input;
-/// Records where this token's turn began, under settlement only; a second, different start refuses.
 fn record_turn_start(cancel: Option<&CancelToken>, start: HerdrTurnStart) -> Result<(), String> {
     let state = cancel.filter(|_| herdr_stop_settlement_available());
     match state.and_then(CancelToken::herdr_interrupt_state) {
@@ -883,7 +856,6 @@ fn followup<T: CodexSeat>(
     };
     let meta = std::fs::metadata(&path).map_err(|_| refused(PromptRefused::NoSource))?;
     let written = match crate::services::claude_tui::owner_input::launch_hook() {
-        // The owner waiting on this thread writes the prompt as its own effect.
         Some(hook) => {
             use std::os::unix::fs::MetadataExt;
             let socket = record
@@ -1071,7 +1043,6 @@ fn write_guarded(
     Ok(true)
 }
 
-/// The rollout from `offset` until its turn ends, then the watcher handoff.
 fn read_reply(
     turn: &CodexHerdrTurn<'_>,
     target: &impl Seat,
@@ -1088,8 +1059,6 @@ fn read_reply(
         session_id: session_id.clone(),
         raw_session_id: Some(session_id.clone()),
     });
-    // Under settlement only the provider's terminal or the row pass's wake ends the read; the
-    // tail asks whether the provider lives only of a final record that lacks its newline.
     let settled =
         crate::services::provider::herdr_provider_terminal_only(turn.cancel.as_deref()).is_some();
     let read = crate::services::codex_tui::rollout_tail::tail_rollout_file_from_offset(
@@ -1126,8 +1095,6 @@ mod observed_input_tests {
     use super::*;
     use crate::services::provider::cancel_token_claude_interrupt::HERDR_SETTLEMENT_OVERRIDE;
 
-    /// A follow-up's turn start, a stat of its rollout, is built only under settlement and then
-    /// before its write; without settlement the write is all that runs.
     #[test]
     fn a_followup_builds_its_turn_start_only_under_settlement() {
         let owner = HostedOwner {

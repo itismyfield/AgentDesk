@@ -1,4 +1,3 @@
-//! A source visit is the binding owner's verified pin within one immutable execution.
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::claude_tui::source_verify::{self, FirstRecord, OpenedTranscript};
 use crate::services::tui_prompt_dedupe::{

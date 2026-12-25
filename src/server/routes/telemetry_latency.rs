@@ -1,6 +1,3 @@
-//! `GET /api/telemetry/latency-range` returns bucketed p50/p95/max latency
-//! for the `pro/latency-range` dashboard kit.
-
 use std::collections::HashMap;
 
 use axum::{
@@ -20,11 +17,9 @@ use super::{
 };
 use crate::error::{AppError, AppResult};
 
-/// Same target the agent overview uses for its timeline duration chart.
 const TURN_TARGET_MS: i64 = 60_000;
 const TURN_SCOPE: &str = "turn";
 const HOUR_SECS: i64 = 3_600;
-/// Seoul is UTC+09:00 throughout the retained telemetry window.
 const KST_OFFSET_SECS: i64 = 9 * HOUR_SECS;
 
 #[derive(Debug, Default, Deserialize)]
@@ -171,7 +166,6 @@ async fn load_latency_range(
     })
 }
 
-/// Reuses the analytics 60s in-process cache and ETag revalidation.
 pub async fn latency_range(
     State(state): State<AppState>,
     Query(params): Query<LatencyRangeQuery>,

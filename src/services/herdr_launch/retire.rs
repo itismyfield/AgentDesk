@@ -12,7 +12,6 @@ pub enum Scope {
     Missing,
 }
 
-/// Why a retire changed nothing: the row and every hold are as they were.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RetireRefusal {
     NoLocalEndpoint,
@@ -22,7 +21,6 @@ pub enum RetireRefusal {
     Changed(String),
 }
 
-/// A retired execution and what became of its input hold.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Retired {
     pub nonce: String,
@@ -35,14 +33,12 @@ pub struct Proof {
     pub ended: bool,
 }
 
-/// Keeps a Missing retirement for the next front's judgement; a manual retire never records one.
 pub fn note_missing(record: &HostedExecution) {
     let mut missing = MISSING.lock().unwrap_or_else(|e| e.into_inner());
     missing.retain(|(owner, _)| owner != &record.owner);
     missing.push((record.owner.clone(), record.execution_nonce.clone()));
 }
 
-/// The hold goes only after this observation's CAS wrote Retired.
 pub async fn on_reading(
     pool: &PgPool,
     row: &HostedObservation,
@@ -80,7 +76,6 @@ pub async fn on_reading(
     }
 }
 
-// Preserve the restart repair's scope until the next front can be judged; no input is stored.
 type MissingRetirements = Vec<(HostedOwner, String)>;
 static MISSING: std::sync::LazyLock<std::sync::Mutex<MissingRetirements>> =
     std::sync::LazyLock::new(Default::default);

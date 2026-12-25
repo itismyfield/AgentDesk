@@ -33,7 +33,6 @@ struct Harness {
     payload: Value,
     header: Value,
     path: PathBuf,
-    // Last field: the env guards above restore while this lock is still held.
     _env_lock: crate::config::test_env_lock::SharedTestEnvLockGuard,
 }
 

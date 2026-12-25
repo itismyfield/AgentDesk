@@ -25,7 +25,6 @@ pub(crate) fn clear_put_back(
     })
 }
 
-/// The best-effort cleanup after a delivered stop, off the stop's own thread.
 pub fn spawn(
     target: Box<dyn HostedPane>,
     logical: String,
