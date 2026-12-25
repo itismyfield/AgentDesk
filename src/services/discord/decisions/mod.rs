@@ -15,7 +15,7 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::db::campaigns::validate_id;
+use crate::db::campaigns::{stale::blocked_until, validate_id};
 use crate::db::decisions::requests::{self, CampaignWait, NewRequest, Publication, Stored};
 use crate::domain::decision_options::{self, AskOption, OptionRow};
 use crate::services::project_engine::Question;
@@ -153,6 +153,12 @@ pub(crate) async fn store(
         items.push(serde_json::json!({ "multiple": true }));
     }
     let payload_sha256 = hex::encode(Sha256::digest(payload.to_string().as_bytes()));
+    let expires_at = match &campaign_wait {
+        Some(wait) => blocked_until(pool, &serde_json::json!(wait))
+            .await
+            .map_err(AskError::Storage)?,
+        None => None,
+    };
     let new = NewRequest {
         agent_id: &ask.agent_id,
         logical_channel_id,
@@ -168,7 +174,7 @@ pub(crate) async fn store(
         options: &options,
         multiple: ask.multiple,
         record_only: ask.record_only,
-        expires_at: None,
+        expires_at,
         campaign_wait: campaign_wait.as_ref(),
         recipient: ask.recipient(),
         stage_run_id: ask.stage_run_id,

@@ -81,7 +81,7 @@ fn summary(report: &DispatchReport) -> Summary {
     let kind = match &report.outcome {
         WireOutcome::Created(_) => "created",
         WireOutcome::Refused(_) => "refused",
-        WireOutcome::Throttled => "throttled",
+        WireOutcome::Throttled(_) => "throttled",
         WireOutcome::Uncertain(_) => "uncertain",
         WireOutcome::Withheld(_) => "withheld",
         WireOutcome::Unsent(_) => "unsent",

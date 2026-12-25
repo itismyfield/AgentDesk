@@ -65,7 +65,7 @@ The matrix above is the operational lookup. The per-vector notes below capture i
 
 The release-managed `agentdesk.yaml` is the entry point for Discord bindings, agent roster, MCP servers, and database routing. The repository-root `agentdesk.example.yaml` documents the configuration format. The resolver does not discover `~/.adk/release/agentdesk.yaml` automatically. Move any remaining root-level file to `config/agentdesk.yaml` before installing or upgrading. For a manually launched process, `AGENTDESK_CONFIG` still selects the exact file. Remove `session_hosts.claude_guard_channels` and `AGENTDESK_CLAUDE_SUBMIT_GUARD_CHANNEL_IDS`; the Claude submit canary no longer uses either. Run `agentdesk config audit --dry-run` to confirm the live configuration reflects the intended change.
 
-Memory settings use `memory:` in YAML, or `config/memory-backend.json` when YAML has no memory section. The root-level `memory-backend.json` is no longer discovered. In JSON, `sak_path`, `sam_path`, and `ltm_root` belong under `file`.
+Memory settings use `memory:` in YAML, or `config/memory-backend.json` when YAML has no memory section. The root-level `memory-backend.json` is no longer discovered. In JSON, `sak_path` and `ltm_root` belong under `file`.
 
 For a fresh portable operator, `python3 scripts/operator-init-portable.py --root ~/.adk/release` creates the canonical config path, prompt stubs, runtime directories, and `config/launchd.env.example`. It does not write secrets and does not overwrite existing files unless `--force` is supplied.
 

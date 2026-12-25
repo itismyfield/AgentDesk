@@ -135,6 +135,26 @@ export type ConversationTurn = z.infer<typeof conversationTurnSchema>;
 export type ConversationPage = z.infer<typeof conversationResponse>;
 export type ConversationChannel = NonNullable<ConversationPage["channels"]>[number];
 
+const liveResponse = z.object({
+  turns: z.array(conversationTurnSchema.extend({
+    status: z.literal("running"),
+    revision: z.int().nonnegative(),
+    partial: z.boolean(),
+  })),
+  sources: z.object({ session_node: z.object({ status: z.enum(["ok", "unavailable"]) }) }),
+});
+export type LiveTurn = z.infer<typeof liveResponse>["turns"][number];
+
+export function getLiveConversation(agentId: string, channelId: string | null, after: number | undefined, signal: AbortSignal) {
+  const query = new URLSearchParams();
+  if (channelId) query.set("channel_id", channelId);
+  if (after !== undefined) query.set("after", String(after));
+  return request(
+    `/api/agents/${encodeURIComponent(agentId)}/transcripts/live${query.size ? `?${query}` : ""}`,
+    { signal, suppressErrorToast: true, maxRetries: 0 }, liveResponse,
+  );
+}
+
 export function getAgentConversation(
   agentId: string,
   page: { limit: number; channelId: string | null; before: string | null },

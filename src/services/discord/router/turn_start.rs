@@ -20,10 +20,25 @@ pub(crate) struct HeadlessTurnReservation {
     /// How the start claims the mailbox: at once, or behind input queued or reserved before it.
     admission: TurnAdmissionOrder,
     pub(super) http_input: bool,
+    pub(super) agy_compact: bool,
     pub(super) preserve_prompt_whitespace: bool,
 }
 
 impl HeadlessTurnReservation {
+    #[cfg(unix)]
+    pub(in crate::services::discord) async fn agy_compact(
+        shared: &SharedData,
+        channel: ChannelId,
+    ) -> Result<Self, ClaimBusy> {
+        if super::super::mailbox_has_blocking_active_turn_or_unreachable(shared, channel).await {
+            return Err(ClaimBusy::Mailbox(channel.get()));
+        }
+        Ok(Self {
+            agy_compact: true,
+            ..reserve_headless_turn().behind_queue()
+        })
+    }
+
     pub(in crate::services::discord) fn http_start(self) -> Self {
         Self {
             http_input: true,
@@ -123,6 +138,7 @@ pub(in crate::services::discord) fn owner_headless_turn(
         user_msg_id: message,
         admission,
         http_input: false,
+        agy_compact: false,
         preserve_prompt_whitespace: false,
     }
 }
@@ -132,6 +148,7 @@ pub(in crate::services::discord) fn reserve_headless_turn() -> HeadlessTurnReser
         user_msg_id: next_headless_turn_message_id(),
         admission: TurnAdmissionOrder::Immediate,
         http_input: false,
+        agy_compact: false,
         preserve_prompt_whitespace: false,
     }
 }

@@ -1,8 +1,3 @@
-//! Agent runtime identity formatter.
-//!
-//! Pure functions only: no I/O, no env reads. This is the single source of
-//! `model_short`, `identity_short`, and `identity_label`.
-
 use crate::services::dashboard_response::AgentIdentityResponse;
 use crate::services::provider::ProviderKind;
 

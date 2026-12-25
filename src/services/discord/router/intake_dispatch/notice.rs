@@ -24,15 +24,24 @@ fn claim_blocked_notice_slot(key: (String, u64), now: Instant) -> bool {
     true
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum BlockedNotice {
+    Held,
+    Refused(Option<&'static str>),
+}
+
+fn replays(submission: &IntakeSubmission) -> bool {
+    submission.origin == super::IntakeOrigin::LiveMessage
+        && submission.attachments.is_empty()
+        && submission.preloaded_uploads.is_empty()
+}
+
 fn resend_guidance(
     submission: &IntakeSubmission,
     reason: &IntakeBlockedReason,
     cause: Option<&str>,
 ) -> &'static str {
-    let queued_later = submission.origin == super::IntakeOrigin::LiveMessage
-        && submission.attachments.is_empty()
-        && submission.preloaded_uploads.is_empty()
-        && cause != Some("local_input_excluded");
+    let queued_later = replays(submission) && cause != Some("local_input_excluded");
     match (super::queue_discards(reason), queued_later) {
         (true, _) => "",
         (false, true) => {
@@ -46,7 +55,7 @@ pub(super) async fn notify_blocked_intake(
     deps: &message_handler::IntakeDeps<'_>,
     submission: &IntakeSubmission,
     reason: &IntakeBlockedReason,
-    cause: Option<&'static str>,
+    notice: BlockedNotice,
 ) {
     let (code, detail, recovery) = match reason {
         IntakeBlockedReason::Transient(_) | IntakeBlockedReason::RemoteOWriter { .. } => return,
@@ -120,10 +129,22 @@ pub(super) async fn notify_blocked_intake(
     if !claim_blocked_notice_slot((provider.to_owned(), channel.get()), Instant::now()) {
         return;
     }
-    let content = format!(
-        "⛔ {detail} 잘못된 노드에 새 세션을 만들지 않도록 turn을 시작하지 않았습니다. {recovery}{}",
-        resend_guidance(submission, reason, cause)
-    );
+    let (cause, held) = match notice {
+        BlockedNotice::Held => (None, replays(submission)),
+        BlockedNotice::Refused(cause) => (cause, false),
+    };
+    let (content, reason_class, notice_kind) = if held {
+        let content = format!(
+            "⏳ 입력을 보관했고 준비되면 실행합니다. 다시 보내지 않으셔도 됩니다. {detail} clear로 이 입력을 지웠을 때만 다시 보내 주세요."
+        );
+        (content, "transient", "held")
+    } else {
+        let content = format!(
+            "⛔ {detail} 잘못된 노드에 새 세션을 만들지 않도록 turn을 시작하지 않았습니다. {recovery}{}",
+            resend_guidance(submission, reason, cause)
+        );
+        (content, "permanent", "blocked")
+    };
     match crate::services::discord::http::send_channel_message(
         deps.http.as_ref(),
         channel,
@@ -137,8 +158,8 @@ pub(super) async fn notify_blocked_intake(
             input_id = submission.request.user_msg_id.get(),
             notice_id = message.id.get(),
             reason = cause.unwrap_or(code),
-            reason_class = "permanent",
-            notice_kind = "blocked",
+            reason_class,
+            notice_kind,
             "intake_notice_posted"
         ),
         Err(error) => {

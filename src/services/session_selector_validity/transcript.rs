@@ -305,7 +305,7 @@ impl Probe {
                 let mut found = None;
                 for path in paths {
                     if let Some((metadata, modified, expired)) =
-                        transcript_evidence::inspect(&path, now).map_err(|_| ())?
+                        transcript_evidence::inspect_auto_clear(&path, now).map_err(|_| ())?
                     {
                         if !expired || found.is_some() {
                             return Err(());
@@ -334,7 +334,7 @@ impl Probe {
             let proven = (self.codex_proof)(Some(&self.id), Some(cwd), Some(&sessions));
             if let Ok(path) = &proven
                 && let Some((_, _, false)) =
-                    transcript_evidence::inspect(path, now).map_err(|_| ())?
+                    transcript_evidence::inspect_auto_clear(path, now).map_err(|_| ())?
             {
                 return Err(());
             }
@@ -356,9 +356,10 @@ impl Probe {
             });
             match (&named, proven) {
                 (Some((_, path)), Ok(proven)) if proven == *path => {
-                    let (metadata, modified, expired) = transcript_evidence::inspect(path, now)
-                        .map_err(|_| ())?
-                        .ok_or(())?;
+                    let (metadata, modified, expired) =
+                        transcript_evidence::inspect_auto_clear(path, now)
+                            .map_err(|_| ())?
+                            .ok_or(())?;
                     if !expired {
                         return Err(());
                     }
