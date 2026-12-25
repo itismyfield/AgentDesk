@@ -338,6 +338,7 @@ fn image_row(id: &str, images: &[(&str, &str)]) -> CapturedRecord {
 const PNG: (&str, &str) = ("image/png", "iVBORw0KGgo=");
 const JPEG: (&str, &str) = ("image/jpeg", "/9j/");
 const RESIZED: (&str, &str) = ("image/png", "iVBORw0KGgpyZXNpemVk");
+const PLOT: (&str, &str) = ("image/png", "iVBORw0KGgpuZXc=");
 
 fn image_work(writer: &mut Writer, row: &CapturedRecord) -> Vec<Derived> {
     super::super::actor::fresh_resume::configured_deriver(
@@ -509,6 +510,16 @@ async fn codex_view_image_of_a_resized_upload_is_not_reposted() {
     let script = format!(
         "image(await tools.view_image({{path:{uploaded:?}}}));\nimage(await tools.view_image({{path:'/tmp/plot.png'}}));"
     );
+    let reversed = format!(
+        "const old = await tools.view_image({{path:{uploaded:?}}});\nconst plot = await tools.view_image({{path:'/tmp/new.png'}});\nimage(plot);\nimage(old.image_url);"
+    );
+    let looped = format!(
+        "const all = await Promise.all([tools.view_image({{path:{uploaded:?}}}), tools.view_image({{path:{uploaded:?}}})]);\nfor (const one of all) image(one);"
+    );
+    let exec = |id: &str, script: &str| {
+        json!({"type":"response_item","payload":{"type":"custom_tool_call",
+            "id":format!("item-{id}"),"call_id":id,"name":"exec","input":script}})
+    };
     let rows = [
         turn("task_started", "upload-turn"),
         json!({"type":"response_item","payload":{"type":"message","role":"user",
@@ -517,9 +528,12 @@ async fn codex_view_image_of_a_resized_upload_is_not_reposted() {
         output("function_call_output", "upload", &[RESIZED]),
         call("new", "/tmp/generated.jpeg"),
         output("function_call_output", "new", &[JPEG]),
-        json!({"type":"response_item","payload":{"type":"custom_tool_call",
-            "id":"item-script","call_id":"script","name":"exec","input":script}}),
+        exec("script", &script),
         output("custom_tool_call_output", "script", &[RESIZED, PNG]),
+        exec("reversed", &reversed),
+        output("custom_tool_call_output", "reversed", &[PLOT, RESIZED]),
+        exec("looped", &looped),
+        output("custom_tool_call_output", "looped", &[RESIZED, RESIZED]),
         turn("task_complete", "upload-turn"),
     ]
     .map(record);
@@ -544,7 +558,7 @@ async fn codex_view_image_of_a_resized_upload_is_not_reposted() {
                 assert_eq!(writer.deliver(&item).await, Step::Done);
             }
         }
-        for id in ["upload", "new", "script"] {
+        for id in ["upload", "new", "script", "reversed", "looped"] {
             assert_eq!(
                 writer.store().ledger().excluded(&UnitKey {
                     provider,
@@ -554,9 +568,9 @@ async fn codex_view_image_of_a_resized_upload_is_not_reposted() {
             );
         }
         let attachments = harness.port.attachments.lock().unwrap();
-        assert_eq!(attachments.len(), 2);
-        assert_eq!(attachments[0].1.as_slice(), b"\xff\xd8\xff");
-        assert_eq!(attachments[1].1.as_slice(), upload);
+        let posted: Vec<_> = attachments.iter().map(|sent| sent.1.as_slice()).collect();
+        let plot = b"\x89PNG\r\n\x1a\nnew";
+        assert_eq!(posted, [&b"\xff\xd8\xff"[..], &upload[..], &plot[..]]);
     }
 }
 
