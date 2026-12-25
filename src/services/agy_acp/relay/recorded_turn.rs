@@ -1368,7 +1368,7 @@ mod tests {
             .unwrap();
             if failed {
                 let spec = launch.dir().parent().unwrap().join("spec.json");
-                let failure = await_within(super::super::serve(&spec), WAIT_CAP)
+                let failure = await_within(super::super::serve(&spec, |_, _| {}), WAIT_CAP)
                     .await
                     .unwrap_err();
                 assert_eq!(failure.kind(), std::io::ErrorKind::NotFound);
