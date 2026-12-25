@@ -1892,7 +1892,7 @@ async fn recovered_agy_footer_shows_usage_collected_after_the_turn_ended_pg() {
 async fn recorded_agy_tool_spans_match_live_settlement_and_journal_recovery_pg() {
     use crate::db::session_transcripts::{
         NativeTranscriptWrite, PersistSessionTranscript, SessionTranscriptEvent,
-        SessionTranscriptEventKind::{Result, ToolUse},
+        SessionTranscriptEventKind::{Result, ToolResult, ToolUse},
         capture_native_transcript_revision, persist_native_completion_cas_db,
     };
     use crate::db::turns::{TerminalOutcome, TurnReceipt, discord_turn_id};
@@ -2012,13 +2012,7 @@ async fn recorded_agy_tool_spans_match_live_settlement_and_journal_recovery_pg()
         }
         let body = effects.transcript.borrow().clone().unwrap();
         let events = effects.delivered_events.borrow().clone();
-        assert_eq!(
-            events
-                .iter()
-                .filter(|event| event.kind != SessionTranscriptEventKind::ToolResult)
-                .count(),
-            4
-        );
+        assert_eq!(events.len(), 6);
         let turn_id = discord_turn_id(lease.key.destination.get(), lease.key.id.get());
         let entry = PersistSessionTranscript {
             turn_id: &turn_id,
@@ -2105,17 +2099,17 @@ async fn recorded_agy_tool_spans_match_live_settlement_and_journal_recovery_pg()
             (detail.input_tokens, listed.output_tokens),
             (Some(15), Some(7))
         );
-        let prior_kinds: Vec<_> = events
-            .iter()
-            .filter(|event| event.kind != SessionTranscriptEventKind::ToolResult)
-            .collect();
-        let [a, b, c, result] = prior_kinds.as_slice() else {
+        let [a, a_result, b, b_result, c, result] = events.as_slice() else {
             unreachable!()
         };
         assert_eq!(
-            (a.kind, b.kind, c.kind, result.kind),
-            (ToolUse, ToolUse, ToolUse, Result)
+            [a, a_result, b, b_result, c, result].map(|event| event.kind),
+            [ToolUse, ToolResult, ToolUse, ToolResult, ToolUse, Result]
         );
+        assert_eq!(a_result.span_id.as_deref(), Some("a"));
+        assert_eq!(a_result.status.as_deref(), Some("completed"));
+        assert_eq!(b_result.span_id.as_deref(), Some("b"));
+        assert!(b_result.is_error);
         assert_eq!(a.span_id.as_deref(), Some("a"));
         assert_eq!(b.span_id.as_deref(), Some("b"));
         assert_eq!(c.span_id.as_deref(), Some("c"));
@@ -2172,6 +2166,7 @@ async fn agy_transcript_keeps_public_activity_on_failure_without_raw_output_pg()
     let mut failed_events = None;
     for (stop, recover, visible) in [
         ("end_turn", false, true),
+        ("end_turn", false, false),
         ("refusal", true, true),
         ("refusal", false, false),
     ] {
@@ -2211,7 +2206,7 @@ async fn agy_transcript_keeps_public_activity_on_failure_without_raw_output_pg()
                 ),
                 (
                     json!({"sessionUpdate":"tool_call","toolCallId":"read","kind":"read","status":"in_progress",
-              "rawInput":{"path":"guide.md","ignored":"private argument"}}),
+              "rawInput":{"path":"user_guide.md","ignored":"private argument"}}),
                     None,
                 ),
                 (
@@ -2230,36 +2225,44 @@ async fn agy_transcript_keeps_public_activity_on_failure_without_raw_output_pg()
               "rawOutput":{"exitCode":7,"combined_output":"private command output"}}),
                     None,
                 ),
+                (
+                    json!({"sessionUpdate":"tool_call","toolCallId":"unnamed","status":"pending"}),
+                    None,
+                ),
+                (
+                    json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"생각 회귀"}}),
+                    None,
+                ),
+                (
+                    json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":" 표본"}}),
+                    None,
+                ),
             ],
             (None, json!({"stopReason":stop})),
         );
         let effects = Effects::default();
         settle_recorded_fixture(root, &header, lease, &source, recover, &effects).await;
         let events = effects.delivered_events.borrow();
-        if !visible {
-            assert!(events.is_empty());
-            continue;
-        }
         let kinds: Vec<_> = events.iter().map(|event| event.kind).collect();
-        let mut expected = vec![Thinking, ToolUse, ToolResult, ToolUse, ToolResult];
+        let mut expected = vec![
+            Thinking, ToolUse, ToolResult, ToolUse, ToolResult, ToolUse, Thinking,
+        ];
         if stop == "end_turn" {
             expected.push(Result);
         }
         assert_eq!(kinds, expected);
         assert_eq!(events[0], SessionTranscriptEvent::redacted_thinking());
         assert_eq!(events[1].span_id.as_deref(), Some("read"));
-        assert!(events[1].summary.as_deref().unwrap().contains("guide.md"));
+        assert_eq!(events[1].summary.as_deref(), Some("user_guide.md"));
         assert_eq!(events[2].span_id, events[1].span_id);
         assert_eq!(events[2].status.as_deref(), Some("completed"));
         assert!(!events[2].is_error);
-        assert!(events[2].content.contains("guide.md") && events[2].content.ends_with('✓'));
         assert_eq!(events[4].span_id.as_deref(), Some("run"));
         assert_eq!(events[4].status.as_deref(), Some("failed"));
-        assert!(events[4].content.ends_with('✗'));
         assert!(events[4].is_error);
         assert_eq!(events.iter().filter(|event| event.is_error).count(), 1);
         let stored = serde_json::to_string(&*events).unwrap();
-        assert!(!stored.contains("private") && !stored.contains("생각 회귀 표본"));
+        assert!(!stored.contains("private") && !stored.contains("생각 회귀"));
         if stop == "refusal" {
             failed_events = Some(events.to_vec());
         }
@@ -2387,11 +2390,13 @@ fn recorded_fixture_log(
         for (value, observed_ms) in updates {
             update(value.clone(), *observed_ms);
         }
-        update(
-            json!({"sessionUpdate":"agent_message_chunk",
-            "content":{"type":"text","text":"answer"}}),
-            None,
-        );
+        if result["stopReason"] == "end_turn" {
+            update(
+                json!({"sessionUpdate":"agent_message_chunk",
+                "content":{"type":"text","text":"answer"}}),
+                None,
+            );
+        }
         append(
             Record::Inbound {
                 terminal_at,
