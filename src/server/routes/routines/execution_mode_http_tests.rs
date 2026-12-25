@@ -1923,7 +1923,10 @@ impl StopNode {
         use std::sync::atomic::Ordering::SeqCst;
 
         let pool = Some(f.pool.clone());
-        let shared = crate::services::discord::make_shared_data_for_tests_with_storage(pool);
+        let mut shared = crate::services::discord::make_shared_data_for_tests_with_storage(pool);
+        if api_opens_late {
+            Arc::get_mut(&mut shared).unwrap().token_hash = "global-stop-second-node".into();
+        }
         shared.restart.reconcile_done.store(true, SeqCst);
         let registry = HealthRegistry::new();
         registry.register("claude".into(), shared.clone()).await;
@@ -2085,15 +2088,11 @@ async fn a_global_stop_holds_every_node_until_resume_and_leaves_paused_routines_
     let (status, resumed) = control(local, resume).await;
     assert_eq!(status, StatusCode::OK, "{resumed}");
     assert_eq!(resumed["global_stop"], Value::Null, "{resumed}");
-    let cancel = |channel: &str| format!("/api/turns/{channel}/cancel");
     for (node, target) in [(&node, "8540001"), (&restarted, "8540011")] {
         node.until("resume opens", |node| !node.holds_starts())
             .await;
         let interrupts = node.interrupts.lock().unwrap();
-        assert!(interrupts.contains(&cancel(target)), "{interrupts:?}");
-        for unowned in ["8540002", "8540003", "8540004"] {
-            assert!(!interrupts.contains(&cancel(unowned)), "{interrupts:?}");
-        }
+        assert_eq!(*interrupts, [format!("/api/turns/{target}/cancel")]);
     }
     let claimed = store.claim_due_runs(10).await.unwrap().into_iter();
     let claimed: std::collections::BTreeSet<_> = claimed.map(|run| run.routine_id).collect();
