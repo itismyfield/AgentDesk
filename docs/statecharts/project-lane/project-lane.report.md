@@ -42,3 +42,13 @@ done
 The normal config must exit 0 and each expected mutant must exit 12 naming its designated invariant. `expected/project-lane/ProjectLane.tsv` registers these outcomes for CI. The repository checker was also run with `--root` set to a temporary tree containing only these five configs, their shared model, and their expected TSV: **PASS 5/5, 0 incomplete, 6.0s, STEP_RC=0**.
 
 This finite safety model deliberately does not prove liveness when quota or host access never returns. Lost contact is modeled for an already-known live turn; startup ambiguity, dead host/process details, stale transport responses, concurrent separate runs competing for DB resource locks, account-selection ordering and quota freshness, cancellation process-group mechanics, artifact/commit validation, and actual launcher model/effort semantics require fixture or host tests. No account access, credentials, actual quota values or provider execution is modeled.
+
+## Stop confirmed at the dispatch boundary (#7438)
+
+| Event entering the model | Code boundary | Result |
+|---|---|---|
+| Finish or immediate stop through the projects API | `src/db/projects/control.rs:15-46`, `src/domain/pipeline/settle.rs:307-330` | The exclusive project lock increments the control epoch. An unstarted reservation is not an assignment that may begin later. Finish retains an already operating stage; immediate additionally requests cancellation. |
+| Poll, wake, retry or restart selects a registered tool | `src/db/projects/runs.rs:79-89,446-464,772-875`, `src/services/project_engine/tool.rs:75-113,190-299` | The runner saves its intent before handing over the request and rechecks the epoch under the dispatch lock at process start. A claimed command with no dispatched input cannot start after a confirmed stop. Both modes can observe an already identified external action through the original run and handle. A log file is not evidence of dispatch. |
+| Thread admission or final stop | `src/services/project_engine/agent.rs:79-93,177-223`, `src/db/projects/runs.rs:619-627,643-660` | A thread checks its current run and epoch at admission. Final stop requires no open work and no still-live work session belonging to that agent and thread; an unrelated management session is not closed. |
+
+`FinishAssigned` records the number of starts when finish is accepted. `FinishStartsNothing` requires it not to grow. The unrestricted-launch control violates this rule on Reserved → Ready → finish → Launch. For this single model, the normal config visited 434 distinct states and exited 0; the five controls each exited 12 on its named invariant. This is a model result, not a live server or Rust test result.

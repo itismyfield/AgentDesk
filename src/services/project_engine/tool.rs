@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
 use std::fs::{File, OpenOptions};
-use std::io::Write;
+use std::io::Seek;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 use super::{WHY_LIMIT, end, excused, lane, submit, work};
 use crate::config::Config;
+use crate::db::projects::Control;
 use crate::db::projects::runs::{self, Open};
 use crate::domain::pipeline::{Executor, Outcome, Run, State};
 use crate::services::process::{GroupStop, capture_group_output, configure_child_process_group};
@@ -23,6 +24,7 @@ use crate::utils::format::safe_suffix;
 
 const CALL_LIMIT: Duration = Duration::from_secs(10 * 60);
 const OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
+const INTENT: &str = "tool_intent";
 
 pub struct Runner {
     pub pool: PgPool,
@@ -36,17 +38,23 @@ pub struct Runner {
 type Answer = Result<Value, (Outcome, String)>;
 
 fn halted(run: &Run) -> bool {
-    excused(run) && run.evidence["cancel"] != true
+    excused(run) && (run.evidence["cancel"] != true || unknown_effect(run))
 }
 
-fn run_tool(mut command: Command, input: &Value, stopped: impl Fn() -> bool) -> Answer {
+fn dispatched(run: &Run) -> bool {
+    run.evidence[INTENT] == true || run.started_at.is_some() || run.handle.is_some()
+}
+
+fn unknown_effect(run: &Run) -> bool {
+    run.agent().is_none()
+        && run.evidence[INTENT] == true
+        && run.started_at.is_none()
+        && run.handle.is_none()
+}
+
+fn run_tool(child: Child, stopped: impl Fn() -> bool) -> Answer {
     let broken = |why: String| (Outcome::Errored, why);
-    let mut child = command.spawn().map_err(|error| broken(error.to_string()))?;
-    let (mut stdin, input) = (child.stdin.take(), input.to_string());
-    let output = std::thread::scope(|scope| {
-        scope.spawn(move || stdin.as_mut().map(|to| to.write_all(input.as_bytes())));
-        capture_group_output(child, CALL_LIMIT, OUTPUT_LIMIT, stopped)
-    });
+    let output = capture_group_output(child, CALL_LIMIT, OUTPUT_LIMIT, stopped);
     let output = output.map_err(|error| broken(error.to_string()))?;
     match output.stop {
         GroupStop::Cancelled => return Err((Outcome::Cancelled, "중단했습니다.".to_owned())),
@@ -117,7 +125,6 @@ impl Runner {
         let name = lead.batch_id.unwrap_or(lead.id);
         std::fs::create_dir_all(&self.dir)?;
         let path = self.dir.join(format!("{name}.log"));
-        let resumed = path.exists();
         let log = OpenOptions::new().create(true).append(true).open(&path)?;
         if log.try_lock().is_err() {
             return Ok(());
@@ -141,20 +148,24 @@ impl Runner {
             return Ok(());
         }
         log.set_len(0)?;
-        let whole = opened.iter().any(|(_, run)| {
-            run.agent().is_some() || run.state == State::Started && run.resource_held
+        let whole = opened.iter().any(|(open, run)| {
+            open.project.control != Control::Running && unknown_effect(run)
+                || run.agent().is_some()
+                || run.external_action()
+                || run.state == State::Started && run.resource_held
         });
         let mut runs = opened.iter().map(|(_, run)| run);
         let answer = if !whole && runs.all(|run| run.evidence["cancel"] == true) {
             Err((Outcome::Cancelled, "중단했습니다.".to_owned()))
         } else {
-            let input = self.input(&opened, resumed).await?;
+            let input = self.input(&opened).await?;
             match command(config, workspace, &opened[0].1, log.try_clone()?) {
                 Ok(command) => {
-                    let cancelled = self.cancelled.subscribe();
-                    let stopped =
-                        move || !whole && ids.iter().all(|id| cancelled.borrow().contains(id));
-                    tokio::task::spawn_blocking(move || run_tool(command, &input, stopped)).await?
+                    let Some(answer) = self.launch(config, &opened, command, input, whole).await?
+                    else {
+                        return Ok(());
+                    };
+                    answer
                 }
                 Err(error) => Err((Outcome::Errored, error.to_string())),
             }
@@ -176,7 +187,117 @@ impl Runner {
         Ok(())
     }
 
-    async fn input(&self, opened: &[(Open, Run)], resumed: bool) -> Result<Value> {
+    async fn launch(
+        &self,
+        config: &Config,
+        opened: &[(Open, Run)],
+        mut command: Command,
+        input: Value,
+        whole: bool,
+    ) -> Result<Option<Answer>> {
+        let mut request = tempfile::tempfile()?;
+        serde_json::to_writer(&mut request, &input)?;
+        request.rewind()?;
+        command.stdin(request);
+        let projects: Vec<_> = opened
+            .iter()
+            .map(|(open, _)| open.project.id.as_str())
+            .collect();
+        let items: Vec<_> = opened.iter().map(|(_, run)| run.item_uid).collect();
+        let ids: Vec<_> = opened.iter().map(|(_, run)| run.id).collect();
+        for prepared in [false, true] {
+            let mut tx = self.pool.begin().await?;
+            sqlx::query("SELECT id FROM projects WHERE id = ANY($1) ORDER BY id FOR SHARE")
+                .bind(&projects)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query(
+                "SELECT uid FROM project_items WHERE uid = ANY($1) ORDER BY uid FOR UPDATE",
+            )
+            .bind(&items)
+            .execute(&mut *tx)
+            .await?;
+            let rows: Vec<(Uuid, String, bool, bool, Value)> = sqlx::query_as(
+            "SELECT r.id, p.id, p.control = 'running' AND p.control_epoch = r.control_epoch
+                AND i.status <> 'cancelled', COALESCE(p.stop_mode = 'immediate', false), r.evidence
+             FROM stage_runs r JOIN project_items i ON r.item_uid = i.uid JOIN projects p ON i.project_id = p.id
+             WHERE r.id = ANY($1) AND r.node_id = $2 AND r.state <> 'settled' AND r.check_after IS NULL
+             ORDER BY r.id",
+        ).bind(&ids).bind(&self.node).fetch_all(&mut *tx).await?;
+            if rows.len() != opened.len() {
+                return Ok(None);
+            }
+            let mut unstarted = Vec::new();
+            let mut uncertain = Vec::new();
+            let mut cancelling = false;
+            for ((open, run), (id, project, live, immediate, evidence)) in opened.iter().zip(rows) {
+                let mut expected = run.evidence.clone();
+                if prepared {
+                    expected[INTENT] = json!(true);
+                }
+                if run.id != id || open.project.id != project || expected != evidence {
+                    return Ok(None);
+                }
+                if !live && !dispatched(run) {
+                    unstarted.push(run);
+                } else if !live && unknown_effect(run) {
+                    uncertain.push(run);
+                } else if immediate && evidence["cancel"] != true {
+                    cancelling = true;
+                }
+            }
+            if !unstarted.is_empty() || !uncertain.is_empty() {
+                tx.rollback().await?;
+                for run in unstarted {
+                    end(
+                        &self.pool,
+                        config,
+                        run,
+                        Outcome::Cancelled,
+                        "도구 시작 전에 중단했습니다.",
+                    )
+                    .await?;
+                }
+                for run in uncertain {
+                    let report = json!({"status":"exception","started":false,"reason":"외부 도구의 실행 요청은 남았지만 결과를 확인할 식별자가 없습니다. 다시 시작하지 않고 확인을 기다립니다."});
+                    if let Some(refused) = submit(&self.pool, config, run, &report).await? {
+                        bail!("{refused}");
+                    }
+                }
+                self.called.notify_one();
+                return Ok(None);
+            }
+            if cancelling {
+                return Ok(None);
+            }
+            if !prepared {
+                sqlx::query(
+            "UPDATE stage_runs SET evidence = evidence || jsonb_build_object($2::text, true)
+                     WHERE id = ANY($1) AND NOT evidence ? $2",
+        )
+        .bind(&ids)
+        .bind(INTENT)
+        .execute(&mut *tx)
+        .await?;
+                tx.commit().await?;
+                continue;
+            }
+            let child = match command.spawn() {
+                Ok(child) => child,
+                Err(error) => return Ok(Some(Err((Outcome::Errored, error.to_string())))),
+            };
+            let cancelled = self.cancelled.subscribe();
+            let task = tokio::task::spawn_blocking(move || {
+                let stopped = || !whole && ids.iter().all(|id| cancelled.borrow().contains(id));
+                run_tool(child, stopped)
+            });
+            drop(tx);
+            return Ok(Some(task.await?));
+        }
+        Ok(None)
+    }
+
+    async fn input(&self, opened: &[(Open, Run)]) -> Result<Value> {
         let mut entries = Vec::new();
         for (open, run) in opened {
             let mut entry = match run.agent() {
@@ -193,7 +314,7 @@ impl Runner {
             .fetch_one(&self.pool)
             .await?;
             entry["item"]["open_siblings"] = json!(siblings);
-            entry["resume"] = json!(resumed);
+            entry["resume"] = json!(dispatched(run));
             entries.push(entry);
         }
         let (open, run) = &opened[0];

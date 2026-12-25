@@ -301,6 +301,12 @@ impl Run {
         verdict.is_some_and(|verdict| verdict.choice.as_deref() == Some(choice))
     }
 
+    pub fn external_action(&self) -> bool {
+        matches!(&self.executor, Executor::Tool(_))
+            && self.started_at.is_some()
+            && self.handle.is_some()
+    }
+
     pub fn agent(&self) -> Option<&Candidate> {
         match &self.executor {
             Executor::Agent(by) => Some(by),

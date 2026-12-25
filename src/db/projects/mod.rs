@@ -180,6 +180,26 @@ impl Project {
         Ok(())
     }
 
+    pub(super) async fn graph_editable(&self, conn: &mut PgConnection) -> Result<()> {
+        self.editable()?;
+        let working: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM project_items i JOIN stage_runs r ON r.item_uid = i.uid
+             WHERE i.project_id = $1 AND r.kind = 'work' AND r.executor->>'type' = 'agent'
+               AND (r.state IN ('started', 'unknown') OR r.state = 'consumed' AND r.node_id IS NOT NULL
+                    AND r.check_after IS NULL AND r.evidence->>'error' IS NULL))",
+        )
+        .bind(&self.id)
+        .fetch_one(&mut *conn)
+        .await?;
+        if working || !runs::sessions(conn, &self.id).await?.is_empty() {
+            return Err(conflict(
+                "project_session_live",
+                "작업이나 리뷰 세션을 끝낸 뒤에 의존 관계를 고치세요.",
+            ));
+        }
+        Ok(())
+    }
+
     fn live(&self) -> bool {
         self.status == ProjectStatus::Active && self.control == Control::Running
     }

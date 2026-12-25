@@ -80,6 +80,8 @@ macro_rules! due {
     () => {
         "(r.state = 'reserved' OR r.state <> 'settled' AND r.check_after <= clock_timestamp())
          AND (r.resource_held OR p.control = 'running' AND r.control_epoch = p.control_epoch
+              OR p.control = 'stopping' AND r.node_id IS NOT NULL AND r.state <> 'reserved'
+                 AND r.executor->>'type' = 'tool' AND r.started_at IS NOT NULL AND r.handle IS NOT NULL
               OR r.node_id IS NOT NULL AND r.executor->>'lane' IS NOT NULL
                  AND r.evidence->'cancel' = 'true')"
     };
@@ -617,8 +619,9 @@ pub(super) async fn busy(conn: &mut PgConnection, project: &str) -> Result<Vec<U
 pub async fn sessions(conn: &mut PgConnection, project: &str) -> Result<Vec<String>> {
     let rows = sqlx::query_scalar(
         "SELECT DISTINCT s.session_key FROM project_items i JOIN stage_runs r ON r.item_uid = i.uid
-         JOIN sessions s ON r.evidence->>'thread_id' IN (s.thread_channel_id, s.channel_id)
-         WHERE i.project_id = $1 AND s.status NOT IN ('disconnected', 'aborted')",
+         JOIN sessions s ON s.agent_id = r.executor->>'agent'
+             AND r.evidence->>'thread_id' = COALESCE(NULLIF(s.thread_channel_id, ''), s.channel_id)
+         WHERE i.project_id = $1 AND r.kind = 'work' AND r.executor->>'type' = 'agent' AND s.status NOT IN ('disconnected', 'aborted')",
     );
     Ok(rows.bind(project).fetch_all(conn).await?)
 }

@@ -22,6 +22,7 @@ stateDiagram-v2
     Running --> Ready: quota exit, block account
     Running --> Unknown: host stops answering
     Unknown --> Running: observe owner again
+    Running --> Running: finish requested, no new turn
     Running --> Review: process exits
     Review --> Passed: valid result
     Review --> Ready: first invalid result, ask once

@@ -277,6 +277,23 @@ fn a_late_result_never_touches_the_new_round() {
 }
 
 #[test]
+fn ci_advances_only_on_nonempty_execution_with_no_skipped_required_checks() {
+    for (executed, skipped, passed) in [(0, 0, false), (10, 1, false), (1, 0, true)] {
+        let mut flow = until(Flow::new("code", 0), "ci");
+        let ci = flow.only("ci");
+        let mut report = flow.good(ci);
+        report["measures"]["tests_executed"] = json!(executed);
+        report["measures"]["required_skipped"] = json!(skipped);
+        flow.settle(ci, report).unwrap();
+        assert_eq!(
+            flow.run(ci).ended(Outcome::Passed),
+            passed,
+            "{executed}/{skipped}"
+        );
+    }
+}
+
+#[test]
 fn a_new_commit_behind_the_same_pr_runs_ci_again() {
     let mut flow = ready_to_review(|_, _, _| Ok(0));
     for round in 1..=2 {
