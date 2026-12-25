@@ -1,6 +1,7 @@
 use super::*;
 
 use crate::domain::tool_text::redact_sensitive_for_placeholder;
+use crate::utils::redact::{is_secret_key_name, serialize_redacted_json};
 
 /// Claude Code built-in slash commands
 pub const BUILTIN_SKILLS: &[(&str, &str)] = &[
@@ -141,6 +142,10 @@ pub fn shorten_path(path: &str) -> String {
     }
 }
 
+fn redacted_json(v: &serde_json::Value) -> String {
+    serialize_redacted_json(v, "***", redact_sensitive_for_placeholder)
+}
+
 /// Render parsed tool input as a COMPACT one-line JSON summary (#2847).
 ///
 /// Tool input frequently arrives as `serde_json::to_string_pretty` output
@@ -149,9 +154,7 @@ pub fn shorten_path(path: &str) -> String {
 /// `[ToolSearch] {` / `[Monitor] {`. Re-serializing the already-parsed value
 /// compactly removes the newlines so the fallback is always informative.
 fn compact_json_fallback(v: &serde_json::Value) -> String {
-    let compact = crate::utils::redact::serialize_json_with_redacted_cookie_headers(v, "***");
-    let redacted = redact_sensitive_for_placeholder(&compact);
-    truncate_str(&redacted, 200).to_string()
+    truncate_str(&redacted_json(v), 200).to_string()
 }
 
 pub fn is_command_tool_name(name: &str) -> bool {
@@ -285,14 +288,14 @@ pub fn format_tool_input(name: &str, input: &str) -> String {
                 .or_else(|| v.get("limit"))
                 .and_then(|v| v.as_u64());
             if query.is_empty() {
-                compact_json_fallback(&v)
+                return compact_json_fallback(&v);
             } else if let Some(limit) = limit {
                 format!("\"{}\" (limit {})", truncate_str(query, 150), limit)
             } else {
                 format!("\"{}\"", truncate_str(query, 180))
             }
         }
-        "Monitor" => format_command_tool_input(&v),
+        "Monitor" => return format_command_tool_input(&v),
         "Task" | "Agent" => {
             let desc = v.get("description").and_then(|v| v.as_str()).unwrap_or("");
             let subagent_type = v
@@ -378,14 +381,15 @@ pub fn format_tool_input(name: &str, input: &str) -> String {
                 // input (#2847) so pretty-printed JSON does not leak a bare
                 // `<short_name>: {` line through the live-event collapse.
                 let short_name = name.rsplit("__").next().unwrap_or(name);
-                let compact =
-                    crate::utils::redact::serialize_json_with_redacted_cookie_headers(&v, "***");
-                let redacted =
-                    redact_sensitive_for_placeholder(&format!("{}: {}", short_name, compact));
-                truncate_str(&redacted, 200).to_string()
-            } else {
-                compact_json_fallback(&v)
+                let shown = if is_secret_key_name(short_name) {
+                    "***".to_string()
+                } else {
+                    redacted_json(&v)
+                };
+                let short_name = redact_sensitive_for_placeholder(short_name);
+                return truncate_str(&format!("{short_name}: {shown}"), 200).to_string();
             }
+            return compact_json_fallback(&v);
         }
     };
     redact_sensitive_for_placeholder(&summary)
