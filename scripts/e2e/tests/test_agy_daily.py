@@ -321,7 +321,8 @@ class Driver(fixture.Fixture):
             witness = {"fd": held.fd, "device": held.identity.st_dev, "inode": held.identity.st_ino}
             env = {channel_lock.LEASE_ENV: json.dumps(witness)} if lease else {channel_lock.LEASE_ENV: ""}
             with (mock.patch.dict(os.environ, env), mock.patch.object(HARNESS, "main", main),
-                  mock.patch.object(agy_driver.provider_quota, "exhausted", return_value=quota)):
+                  mock.patch.object(agy_driver.provider_quota, "exhausted", return_value=quota,
+                                    wraps=agy_driver.provider_quota.exhausted)):
                 return agy_driver.run(args, self.config, spawn=spawn), server.sent, spawned
 
     def verdicts(self, report):
@@ -355,6 +356,27 @@ class Driver(fixture.Fixture):
                 self.assertIn(reason, report["reason"])
         with self.assertRaises((ValueError, channel_lock.LeaseError)):
             self.drive(lease=False)
+
+    def test_e66_pauses_only_before_an_aware_deadline_without_contacting_the_provider(self):
+        path = self.root / ".adk/e2e-continuous/provider-pause.json"
+        path.parent.mkdir(parents=True)
+        pause = json.dumps({"antigravity": {"until": "1970-01-01T09:01:00+09:00", "reason": "weekly quota reserved"}})
+        for content, now, paused in ((pause, 59, True), (pause, 60, False), ("{", 59, False)):
+            path.write_text(content)
+            with (self.subTest(content=content, now=now), mock.patch("time.time", return_value=now),
+                  mock.patch("urllib.request.urlopen", return_value=io.BytesIO(b"{}")) as query):
+                report, sent, spawned = self.drive(quota=mock.DEFAULT)
+                if paused:
+                    self.assertEqual((report["status"], report["transmissions"], sent, spawned),
+                                     ("DEFERRED_BUSY", 0, [], []))
+                    self.assertEqual(report["reason"], "PROVIDER_QUOTA_EXHAUSTED: antigravity paused: "
+                                     "weekly quota reserved reset=1970-01-01T09:01:00+09:00")
+                    query.assert_not_called()
+                else:
+                    self.assertEqual((report["status"], len(sent), report["answers"]), ("PASS", 5, 2))
+                    query.assert_called_once()
+                    self.assertEqual(query.call_args.args[0].full_url,
+                                     f"{self.config['release_host']['base_url']}/api/rate-limits?channel_id={CHANNEL}")
 
     def test_a_server_replaced_during_the_run_is_not_a_pass(self):
         report, _sent, _spawned = self.drive(after={**fixture.DETAIL, "boot_incarnation": "boot-2"})
