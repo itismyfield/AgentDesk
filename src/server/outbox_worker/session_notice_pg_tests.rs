@@ -219,13 +219,6 @@ async fn eligible_lifecycle_notice_pins_provider_display_and_deduplicates_after_
     .await
     .expect("unhinted lookup must resolve the actual channel owner");
     assert_eq!(resolved.as_str(), "claude");
-    let channel_http = crate::services::discord::session_notice_delivery::channel_http(
-        &registry,
-        poise::serenity_prelude::ChannelId::new(CHANNEL),
-    )
-    .await
-    .expect("direct notice HTTP lookup must reuse the channel owner contract");
-    assert!(Arc::ptr_eq(&channel_http, &discord.provider));
     assert!(
         crate::services::discord::session_notice_delivery::channel_provider(
             &registry,
@@ -257,13 +250,14 @@ async fn eligible_lifecycle_notice_pins_provider_display_and_deduplicates_after_
             )
             .await;
         assert!(
-            crate::services::discord::session_notice_delivery::channel_http(
+            crate::services::discord::session_notice_delivery::channel_provider(
                 &ambiguous,
                 poise::serenity_prelude::ChannelId::new(CHANNEL),
+                None,
             )
             .await
             .is_err(),
-            "direct notice lookup must defer when two providers own the channel"
+            "unhinted lookup must defer when two providers own the channel"
         );
     }
     assert!(

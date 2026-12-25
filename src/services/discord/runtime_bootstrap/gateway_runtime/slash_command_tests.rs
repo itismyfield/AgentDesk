@@ -361,7 +361,7 @@ fn wrong_provider_command_explains_which_bot_to_choose_once_ephemerally() {
         assert!(content.contains("claude"), "{content}");
         assert!(content.contains("/cancel-queued"), "{content}");
         rig.replies.lock().unwrap().clear();
-        let allowed = rig.invoke(&data(ProviderKind::Claude), "pwd", None).await;
+        let allowed = rig.invoke(&data(ProviderKind::Claude), "model", None).await;
         assert_eq!(allowed["allowed"], true);
         assert_eq!(allowed["replies"], json!([]));
     });
@@ -438,9 +438,9 @@ fn registered_skill_autocomplete_filters_caps_and_hides_unauthorized_results() {
                 "relay-scan",
                 "restart-scan",
                 "x-relay",
-                "pwd",
                 "stop",
-                "a-00"
+                "a-00",
+                "a-01"
             ]
         );
         assert!(
@@ -782,7 +782,7 @@ fn restricted_bot_is_silent_for_slash_commands_outside_its_channels() {
             data.shared.settings.write().await.owner_user_id = Some(42);
             data.shared.settings.write().await.allowed_channel_ids =
                 vec![discord_mock::CHANNEL_ID + 20];
-            let denied = rig.invoke(&data, "pwd", None).await;
+            let denied = rig.invoke(&data, "model", None).await;
             assert_eq!(denied["allowed"], false);
             assert_eq!(denied["replies"], json!([]));
             let choices = rig.invoke(&data, "skill", Some(("skill", ""))).await;
@@ -790,7 +790,7 @@ fn restricted_bot_is_silent_for_slash_commands_outside_its_channels() {
             if thread {
                 data.shared.settings.write().await.allowed_channel_ids =
                     vec![discord_mock::CHANNEL_ID + 10];
-                let allowed = rig.invoke(&data, "pwd", None).await;
+                let allowed = rig.invoke(&data, "model", None).await;
                 assert_eq!(allowed["allowed"], true);
             }
         }
@@ -1334,7 +1334,7 @@ fn transient_channel_lookup_failure_asks_to_retry_instead_of_switching_bots() {
             },
         )
         .await;
-        let result = rig.invoke(&data(ProviderKind::Claude), "pwd", None).await;
+        let result = rig.invoke(&data(ProviderKind::Claude), "model", None).await;
         assert_eq!(result["allowed"], false);
         let replies = result["replies"].as_array().unwrap();
         assert_eq!(replies.len(), 1);
