@@ -14,7 +14,7 @@
 | `InitialSession="boundStored"` (`tui`/`hook`) | TUI pane 훅이 남긴 검증 기록: `claude_fold.rs` `verified_claude_sources` | 사람·Tmux 루틴 스레드(E4) |
 | `InitialSession="noneStored"` | 새 스레드 첫 입력, `/clear` 뒤 | 저장 세션 없음(E6) |
 | `RLaunch` → `RRefuse` | `tui_session_launch.rs` `reserve(.., ResumePane::Cold)` → `claude_fold.rs` `reserve_thread_resume` "has no verified binding" → 원문 보관 알림 | 현재 코드의 거절 |
-| `RLaunch` → `RFresh` (`RFix="fresh"`) | `unverified_thread_resume.rs` `apply`(intake `session_preparation.rs` `restore` 끝, `headless_turn.rs` 복원 블록 뒤) → `claude_thread.rs` `cold_resume_unverified`. 호스트가 tmux로 읽힐 때만(`turn_host.rs` `for_observation`) | 수리: 세션을 비우고 fresh 시작, `rnotice="fresh"` 알림 1회 |
+| `RLaunch` → `RFresh` (`RFix="fresh"`) | `unverified_thread_resume.rs` `apply`(글 턴과 무인 턴이 함께 쓰는 `message_handler/intake_turn.rs` `Selection::resume` 끝) → `claude_thread.rs` `cold_resume_unverified`. 호스트가 tmux로 읽힐 때만(`turn_host.rs` `for_observation`) | 수리: 세션을 비우고 fresh 시작, `rnotice="fresh"` 알림 1회 |
 | `rprompt="withRecent"` / `"withRecentAndPrevious"` | `channel_recent_context.rs` `load_channel_recent_context` | 일반 fresh는 최근 쌍, 미검증 세션을 대체한 fresh는 직전 세션 참조도 포함 |
 | `RWarm` | `claude.rs` `resolve_live_claude_tui_session`의 live pane 경로. 판정은 pane이 없다고 관측될 때만 참(`probe_tmux_session_pane_liveness`) | 살아 있는 pane 입력은 바뀌지 않음 |
 | `RRoutineNext` | 다음 루틴 process 실행이 세션 행을 다시 바꿈 | 예약 대상 child에서만 다시 fresh |
@@ -37,7 +37,7 @@
 
 | 전이·진입점 | 코드 좌표 | 결과 |
 |---|---|---|
-| `RLaunch` → `RFresh` | `intake_turn/session_preparation.rs:91`, `headless_turn.rs:673` → `unverified_thread_resume.rs:65-76` → `previous_provider_session.rs:55-89` | 교체할 native ID를 버리기 전에 기록한다. 검증된 resume과 살아 있는 pane은 대체하지 않는다. |
+| `RLaunch` → `RFresh` | `message_handler/intake_turn.rs` `Selection::resume` → `unverified_thread_resume.rs:65-76` → `previous_provider_session.rs:55-89` | 교체할 native ID를 버리기 전에 기록한다. 검증된 resume과 살아 있는 pane은 대체하지 않는다. |
 | 공유 세션 자동 retry | `turn_bridge/retry_state/replay.rs:26`, `terminal_outcome_delivery/recovery_retry.rs:64` → `retry_state.rs:184-235` → `previous_provider_session.rs:24-53` | 호스트가 허용한 공유 세션만 초기화 전에 기록한다. 격리 루틴, ExactRetry, Hold는 이 경계를 만들지 않는다. |
 | `RRestart`, `RShowFailure` | `src/db/session_transcripts/channel_clear_boundary.rs:35-45,48-95,99-139` | 세대가 같고 이후 채널 문맥용 transcript가 없으면 재접속 뒤에도 JSONB가 pending이다. 증거 전용 행은 소비하지 않는다. |
 | 첫 프롬프트 | `intake_turn.rs:889`, `headless_turn.rs:703` → `prompt_builder/channel_recent_context.rs:57-110` → `turn_context.rs:19-33`, `input_payload.rs:13-20` | 일반 fresh는 최근 쌍과 참조, retry는 참조만 싣는다. `prompt_builder/manifest.rs:117-140`에서 경로와 ID가 미리보기에 들어가지 않는다. |

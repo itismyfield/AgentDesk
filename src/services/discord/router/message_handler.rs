@@ -9,7 +9,7 @@ pub(crate) use super::turn_start::{
 };
 use super::turn_start::{
     emit_planned_session_strategy, log_session_strategy_diagnostic,
-    refresh_session_strategy_after_pending_reset, try_intake_runtime_transition_after_redirect,
+    try_intake_runtime_transition_after_redirect,
 };
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::cluster::intake_turn::IntakeExecution;
@@ -28,7 +28,7 @@ mod headless_turn;
 pub(crate) use headless_turn::replay_start_tests::Host as HeadlessHost;
 pub(in crate::services::discord) mod input_payload;
 mod intake_turn;
-use intake_turn::Selection;
+use intake_turn::{PromptContext, Running, Selection, TurnStart, Unprepared};
 mod latency_spans;
 mod pre_admission_control;
 mod provider_dispatch;

@@ -231,10 +231,7 @@ use queue_dispatch::{
 };
 use restart_report::flush_restart_reports;
 use serenity::{ChannelId, MessageId, UserId};
-use session_status_hook::{
-    post_canonical as post_adk_session_status_with_canonical_identity,
-    post_channel_turn as post_adk_session_status_for_channel,
-};
+use session_status_hook::post_channel_turn as post_adk_session_status_for_channel;
 use settings::{channel_upload_dir, cleanup_old_uploads, direct_role_binding, load_bot_settings};
 pub(super) use skills_scan::scan_skills;
 
