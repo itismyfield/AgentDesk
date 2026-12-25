@@ -127,7 +127,7 @@ impl Snapshot {
         let running = if routine.is_some_and(|owners| owners.routine_thread_running()) {
             Some("routine_running")
         } else {
-            self.pane_may_run.then_some("foreign_candidate_trace")
+            (self.pane_may_run == Some(true)).then_some("foreign_candidate_trace")
         };
         if let Some(reason) = running {
             return HostScope {

@@ -578,10 +578,11 @@ impl SocketHerdrLaunchHost {
     pub fn launch_may_run(
         &self,
         owns: impl Fn(&str) -> bool,
+        runs: impl Fn(&Path) -> bool,
         no_server: impl Fn(&Path) -> bool,
     ) -> bool {
         self.endpoints.iter().any(|(endpoint, transport)| {
-            self.runs_launch(transport, &owns)
+            self.runs_launch(transport, &owns, &runs)
                 .unwrap_or_else(|_| !no_server(endpoint.socket_path()))
         })
     }
@@ -590,6 +591,7 @@ impl SocketHerdrLaunchHost {
         &self,
         transport: &HerdrSocketTransport,
         owns: &impl Fn(&str) -> bool,
+        runs: &impl Fn(&Path) -> bool,
     ) -> Result<bool, String> {
         let witness = transport
             .server_witness()
@@ -610,8 +612,11 @@ impl SocketHerdrLaunchHost {
             });
             if panes.any(|pane| {
                 let reading = self.read_processes(transport, &pane.pane_id);
-                let occupant = pane_probe::occupant(reading, self.os.as_ref(), &witness);
-                !matches!(occupant, pane_probe::PaneOccupant::LoneShell { .. })
+                match pane_probe::occupant(reading, self.os.as_ref(), &witness) {
+                    pane_probe::PaneOccupant::LoneShell { .. } => false,
+                    pane_probe::PaneOccupant::Provider { context, .. } => runs(&context),
+                    pane_probe::PaneOccupant::Unreadable(_) => true,
+                }
             }) {
                 return Ok(true);
             }
