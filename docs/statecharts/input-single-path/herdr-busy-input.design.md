@@ -2,6 +2,7 @@
 <!-- doc-path-refs: removed src/services/discord/inflight/clear_store/herdr_row_end.rs src/services/discord/recovery_engine/herdr_row_end.rs -->
 
 <!-- doc-path-refs: proposed src/services/discord/router/message_handler/provider_dispatch/owner_input/busy_target.rs src/services/discord/router/message_handler/provider_dispatch/owner_input/claude_pane.rs -->
+<!-- doc-path-refs: removed docs/statecharts/session-lifecycle/herdr-busy-handoff.design.md -->
 
 기준: main/lane `5bcbb82297f5cc3ab8897b81ddb9891459e0321b`, 2026-11-12 KST.
 #8080 대조: `refs/review/i8080-land1=b63a97c5115bf469c85996242d61732557122427`.
@@ -103,7 +104,7 @@ P2 early/clear 보완은 아래 본문에 반영했다. 새 사용자 요구의 
 |---|---|---|
 | `runtime_bootstrap/queued_recovery.rs:26-52` | V2 파일 재채택 후 owner_recover. registry가 처음 비어도 같은 원문/티켓 | Restart*; fresh process fixture |
 | `provider_dispatch/owner_input.rs:658-678`, `input_owner/recovery.rs:8-39` | tick→known-unsent requeue→history sync→notice drain→handoff recover→wake 순서 유지 | 보낸/불확실 입력을 retryable Held로 복원하지 않음 |
-| `claude_handoff.rs:32-224` | journal과 old exact pane close가 Busy 관측보다 먼저; Bound면 prepare=false | #8077 handoff 컨트롤 재실행, exact-close 권한 확대 0 |
+| `claude_handoff.rs` | journal과 old exact pane close가 Busy 관측보다 먼저; Bound면 prepare=false | #8077 handoff 컨트롤 재실행, exact-close 권한 확대 0 |
 | `claude/herdr_turn.rs:260-279` | Bound/Pending/Created 분기 유지. Pending/new execution은 새 Busy 경로로 탈출 못 함 | Pending/Created 0 busy keys |
 | `claude/herdr_turn.rs:290-306`, `binding_events.rs:507-535` | Bound exact incarnation/current source 관측 | old global pin+new nonce(current=None), incomplete/awaiting history, inode 교체, same text twin |
 | `session_host/herdr_gate.rs:433-451,525-586` | 각 pin/write에 현 server/pane/execution/physical writer 검증 | target replacement 전후 stale target key=0 |

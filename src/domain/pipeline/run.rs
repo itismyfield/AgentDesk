@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::definition::{Candidate, Criterion, DEFAULT_CLASS, OutputKind, ToolCall};
+use super::definition::{
+    Candidate, Criterion, DEFAULT_CLASS, Definition, OutputKind, Stage, ToolCall,
+};
 use crate::domain::decision_options::AskOption;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -306,6 +308,11 @@ impl Run {
             Executor::Agent(by) => Some(by),
             _ => None,
         }
+    }
+
+    pub fn builds(&self, definition: &Definition) -> bool {
+        let stage = definition.stage(&self.stage_id);
+        self.kind == Kind::Work && self.agent().is_some() && stage.is_some_and(Stage::commits)
     }
 
     pub(super) fn products(&self) -> impl Iterator<Item = &BTreeMap<String, Artifact>> {

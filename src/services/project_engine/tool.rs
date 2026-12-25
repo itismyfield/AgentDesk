@@ -15,9 +15,9 @@ use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 use super::{WHY_LIMIT, end, excused, lane, submit, work};
-use crate::config::Config;
+use crate::config::{Config, WorkspaceConfig};
 use crate::db::projects::runs::{self, Open};
-use crate::domain::pipeline::{Executor, Outcome, Run, State};
+use crate::domain::pipeline::{Definition, Executor, Kind, Outcome, Owner, Run, State};
 use crate::services::process::{GroupStop, capture_group_output, configure_child_process_group};
 use crate::utils::format::safe_suffix;
 
@@ -79,8 +79,15 @@ impl Runner {
             let nodes = config.workspaces.get(&workspace).map(|by| &by.nodes);
             let here = nodes.is_some_and(|nodes| nodes.is_empty() || nodes.contains(&self.node));
             let ours = run.node_id.is_some();
+            let deferred = run.check_after.is_some() && run.started_at.is_none();
+            let begins = !ours || deferred && run.evidence["cancel"] != true;
             let lock = run.batch_id.unwrap_or(run.id);
-            if stopped || !(ours || here) || halted(&run) || !called.insert(lock) {
+            if stopped
+                || !(ours || here)
+                || halted(&run)
+                || begins && self.rests(config, &workspace, &run).await?
+                || !called.insert(lock)
+            {
                 continue;
             }
             let taken = match ours && run.check_after.is_none() {
@@ -103,6 +110,18 @@ impl Runner {
             "SELECT MIN(check_after) FROM stage_runs WHERE node_id = $1 AND state <> 'settled'",
         );
         Ok((next.bind(&self.node).fetch_one(&self.pool).await?, calls))
+    }
+
+    async fn rests(&self, config: &Config, workspace: &str, run: &Run) -> Result<bool> {
+        if !config.projects.paused_build_nodes.contains(&self.node) {
+            return Ok(false);
+        }
+        if run.agent().is_some() {
+            let (definition, _) = runs::home(&self.pool, run).await?;
+            return Ok(Definition::parse(&definition).map_or(true, |by| run.builds(&by)));
+        }
+        let by = config.workspaces.get(workspace).zip(run.executor.tool());
+        Ok(!by.is_some_and(|(by, name)| by.pause_safe_tools.contains(name)))
     }
 
     async fn take(&self, config: &Config, run: &Run) -> Vec<Run> {
@@ -141,7 +160,8 @@ impl Runner {
         if opened.is_empty() {
             return Ok(());
         }
-        log.set_len(0)?;
+        let begun = log.metadata()?.len() > 0;
+        log.set_len(begun.into())?;
         let whole = opened.iter().any(|(_, run)| {
             run.agent().is_some() || run.state == State::Started && run.resource_held
         });
@@ -150,8 +170,17 @@ impl Runner {
             Err((Outcome::Cancelled, "중단했습니다.".to_owned()))
         } else {
             let input = self.input(&opened, resumed).await?;
-            match command(config, workspace, &opened[0].1, log.try_clone()?) {
+            let by = config.workspaces.get(workspace);
+            let unstarted = |(_, run): &&(Open, Run)| !begun && run.started_at.is_none();
+            let mut fresh = opened.iter().filter(unstarted);
+            let denied =
+                by.and_then(|by| fresh.find_map(|(open, run)| verify_landing(by, open, run).err()));
+            match denied.map_or_else(
+                || command(config, workspace, &opened[0].1, log.try_clone()?),
+                |why| Err(anyhow::anyhow!(why)),
+            ) {
                 Ok(command) => {
+                    (&log).write_all(b"\n")?;
                     let cancelled = self.cancelled.subscribe();
                     let stopped =
                         move || !whole && ids.iter().all(|id| cancelled.borrow().contains(id));
@@ -163,6 +192,13 @@ impl Runner {
         let said = std::fs::read(&path).unwrap_or_default();
         let said = String::from_utf8_lossy(&said);
         let said = safe_suffix(said.trim(), WHY_LIMIT);
+        let declined = |results: &Value| {
+            let mut runs = opened.iter();
+            runs.all(|(_, run)| results[run.id.to_string()]["started"] == false)
+        };
+        if answer.as_ref().is_ok_and(declined) {
+            log.set_len(0)?;
+        }
         let mut stored = Ok(());
         for (open, run) in &opened {
             let report = match &answer {
@@ -194,6 +230,9 @@ impl Runner {
             .fetch_one(&self.pool)
             .await?;
             entry["item"]["open_siblings"] = json!(siblings);
+            if let Some(metrics) = open.case.spec.input.get("landing_metrics") {
+                entry["item"]["landing_metrics"] = metrics.clone();
+            }
             entry["resume"] = json!(resumed);
             entries.push(entry);
         }
@@ -246,9 +285,112 @@ fn command(config: &Config, workspace: &str, run: &Run, log: File) -> Result<Com
         .env_clear()
         .env("PATH", "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin")
         .envs(std::env::var_os("HOME").map(|home| ("HOME", home)))
+        .envs(
+            crate::utils::home_path::env_first_login_identity()
+                .into_iter()
+                .flatten(),
+        )
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::from(log));
     configure_child_process_group(&mut command);
     Ok(command)
+}
+
+fn verify_landing(by: &WorkspaceConfig, open: &Open, run: &Run) -> Result<(), &'static str> {
+    let Some(rules) = &by.landing_rules else {
+        return Ok(());
+    };
+    if !run
+        .executor
+        .tool()
+        .is_some_and(|name| rules.tools.contains(name))
+    {
+        return Ok(());
+    }
+    let declared = open.case.spec.input.get("landing_metrics");
+    let Some(declared) = declared.filter(|declared| !declared.is_null()) else {
+        return Ok(());
+    };
+    let listed = declared.as_array().ok_or("landing_metrics_invalid")?;
+    let metrics: BTreeSet<_> = listed
+        .iter()
+        .map(|value| value.as_str().filter(|name| !name.trim().is_empty()))
+        .collect::<Option<_>>()
+        .ok_or("landing_metrics_invalid")?;
+    if metrics.len() != listed.len() {
+        return Err("landing_metrics_invalid");
+    }
+    if metrics.is_empty() {
+        return Ok(());
+    }
+    let (stage, output) = rules.input.split_once('.').ok_or("landing_input_invalid")?;
+    let refs: Vec<_> = run
+        .input
+        .refs
+        .iter()
+        .filter(|reference| reference.stage == stage && reference.output == output)
+        .collect();
+    if refs.is_empty() {
+        return Err("landing_measurement_target_missing");
+    }
+    let proof = open
+        .case
+        .runs
+        .iter()
+        .filter(|proof| {
+            proof.item_uid == run.item_uid
+                && proof.pipeline_revision_id == run.pipeline_revision_id
+                && proof.owner == Owner::Server
+                && matches!(&proof.executor, Executor::Tool(call) if call.tool == rules.verifier)
+                && refs
+                    .iter()
+                    .all(|reference| proof.input.refs.contains(*reference))
+        })
+        .max_by_key(|proof| (proof.reserved_at, proof.attempt, proof.id))
+        .ok_or("landing_measurement_missing")?;
+    if proof.kind != Kind::Work
+        || proof.state != State::Settled
+        || proof.outcome != Some(Outcome::Passed)
+        || proof.input.candidates.len() != 1
+        || proof.revoked_at.is_some()
+        || runs::registered(by, proof).is_none()
+        || !open
+            .case
+            .definition
+            .stage(&proof.stage_id)
+            .is_some_and(|stage| stage.judges().is_some())
+    {
+        return Err("landing_verifier_not_passed");
+    }
+    let report = proof
+        .verdict
+        .as_ref()
+        .ok_or("landing_measurement_missing")?;
+    if report.passing != proof.input.candidates {
+        return Err("landing_verifier_not_passed");
+    }
+    validate_measurements(&report.report["measures"], &metrics)
+}
+
+fn validate_measurements(measures: &Value, metrics: &BTreeSet<&str>) -> Result<(), &'static str> {
+    if measures["production_scale"] != true
+        || !measures["workload_size"]
+            .as_u64()
+            .is_some_and(|size| size > 0)
+    {
+        return Err("landing_production_scale_missing");
+    }
+    let pairs = measures["before_after"]
+        .as_object()
+        .ok_or("landing_numbers_missing")?;
+    for name in metrics {
+        let pair = pairs.get(*name).ok_or("landing_numbers_missing")?;
+        for field in ["before", "after"] {
+            if !pair[field].as_f64().is_some_and(f64::is_finite) {
+                return Err("landing_numbers_missing");
+            }
+        }
+    }
+    Ok(())
 }

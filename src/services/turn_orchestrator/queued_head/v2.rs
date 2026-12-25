@@ -7,7 +7,6 @@ use std::path::PathBuf;
 
 pub mod actor;
 mod attempt;
-pub(crate) mod claude_handoff;
 pub(crate) mod clear;
 #[cfg(unix)]
 mod cold_source;
@@ -105,7 +104,6 @@ fn is_front(a: &Front, b: &Front) -> bool {
     a.0 == b.0 && same(&a.1, &b.1)
 }
 
-use crate::domain::human_input::native_source::Execution;
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
 
 impl ChannelMailboxHandle {
@@ -366,15 +364,6 @@ impl Owner {
         attempt: AttemptIdentity,
         mut payload: PreparedPayload,
     ) -> Result<AttemptRef, BeforeEffect> {
-        if let Some(journal) = &next.unfinished_handoff {
-            if !matches!(attempt.target.execution(), Some(Execution::Hosted(_)))
-                || attempt.target.owner != journal.logical
-                || !journal.ended
-            {
-                return Err(BeforeEffect::HandoffNotReady);
-            }
-            next.unfinished_handoff = None;
-        }
         let mut original = next.items.first().ok_or("empty queue")?.clone();
         original.entry = Default::default();
         for follower in &mut payload.followers {
@@ -593,7 +582,7 @@ impl Owner {
         let merges =
             |item: &&PendingQueueItem| head.merges_with(&soft((*item).clone(), now, instant));
         let candidates = items.take(people).take_while(merges).take_while(|item| {
-            self.retry_member(self.snapshot.items.first().expect("front"), item)
+            Self::retry_member(self.snapshot.items.first().expect("front"), item)
         });
         match self.front_hold() {
             Some(hold) => hold.matching_followers(candidates).cloned().collect(),
@@ -851,7 +840,6 @@ mod unit_tests;
 #[derive(Debug, PartialEq, Eq)]
 pub enum BeforeEffect {
     EffortContinuationBarrier,
-    HandoffNotReady,
     FrontChanged,
     WriterBusy,
     Other(String),
@@ -875,7 +863,6 @@ impl From<BeforeEffect> for String {
             BeforeEffect::EffortContinuationBarrier => {
                 "NotSent(\"effort_continuation_barrier\")".into()
             }
-            BeforeEffect::HandoffNotReady => "NotSent(\"handoff_not_ready\")".into(),
             BeforeEffect::FrontChanged => "NotSent(\"front_not_granted\")".into(),
             BeforeEffect::WriterBusy => "physical writer busy".into(),
             BeforeEffect::Other(detail) => detail,

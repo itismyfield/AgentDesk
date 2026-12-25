@@ -1383,6 +1383,7 @@ adk-engine services::turn_orchestrator::active_turn_kind_tests::safety_valve_cle
 adk-engine services::turn_orchestrator::injected_inputs::tests::a_sent_handback_without_an_answer_is_unknown_and_never_resent | removed | #9307 a1: 붙여넣기 예약의 handback 요청을 삭제했다.
 adk-engine services::turn_orchestrator::queued_head::s2a_tests::s2a_not_sent_releases_only_the_reservation_and_never_requeues | removed | #9307 a1: 살아 있는 V1 head 예약과 NotSent 정산을 삭제했다. 디스크의 Reserved 해제는 s2a 재시작 시험이 확인한다.
 adk-engine services::turn_orchestrator::queued_head::tests::prefix::nothing_behind_an_untypable_or_unreadable_input_overtakes_it | removed | #9307 a1: 붙여넣을 앞쪽 입력을 고르던 prefix 판정을 삭제했다.
+adk-engine services::turn_orchestrator::queued_head::v2::claude_handoff::tests::close_failures_within_the_budget_keep_one_original_and_no_retained | removed | #9307: 만드는 곳이 없는 Claude 인계 장부와 그 닫기 재시도 예산을 삭제했다.
 adk-engine services::turn_orchestrator::queued_head::v2::start_failure::tests::first_failure_retries_second_retains_and_pin_cas_wakes_once | removed | #7651: first_failure_retries_and_second_retains(으)로 이름을 바꿔 남은 계약을 확인한다.
 adk-runtime config::reload_classes::tests::retired_cluster_leader_preference_keeps_existing_yaml_parseable | removed | #9307: Renamed to retired_cluster_keys_keep_existing_yaml_parseable, which also covers execution_slots and capacity_aware.
 adk-runtime config::runtime_hook_registry_config_tests::execution_identity_mode_defaults_legacy_and_round_trips | removed | #8705 T3: The runtime.execution_identity_mode setting only selected the deleted tmux watcher registry fences.

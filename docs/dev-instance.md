@@ -364,7 +364,7 @@ custody lock도 시험 DB에서만 사용한다. migration, 복사, psql, 측정
 행 수 확인이 끝난 뒤에만 `STATE_COPY`를 출력할 수 있다. 큐의 사용자·메시지 번호는 가명화하고
 admission 문맥에서는 판정에 필요한 두 origin 경로만 남긴다. SnapshotV2의 `source_bindings`는
 필수 pin과 선택적 selected·file의 유무를 유지하고 Ticket의 식별자에도 같은 가명화를 적용한다.
-경로와 파일 식별자는 무력화하고 추가 필드와 `unfinished_handoff`의 불투명 pin은 버린다.
+경로와 파일 식별자는 무력화하고 추가 필드는 버린다.
 필수 구조를 투영할 수 없거나 opaque admission bind가 있으면 게시 전 `UNEVALUABLE`이다.
 
 SIGINT·SIGTERM은 자식 생성과 원래 핸들 회수, 종료 처리 중에는 취소 요청으로 기록한다.

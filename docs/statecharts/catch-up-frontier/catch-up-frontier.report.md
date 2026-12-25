@@ -1,6 +1,8 @@
 # Catch-up cursor over a V2 queue channel
 <!-- doc-path-refs: removed src/services/tui_input/human_frame/history/v2/retention.rs -->
 
+<!-- doc-path-refs: removed turn_orchestrator/queued_head/v2/claude_handoff.rs -->
+
 Code SHA `1f61b76313ebc6219a0c4cb6117e25582aa57a1d` is the before snapshot. Code SHA `e2381c0c157411c8cf12e32d3e783fa33b607fd7` implements the fixed `v2_held_sources` partition.
 
 ## Model and rules

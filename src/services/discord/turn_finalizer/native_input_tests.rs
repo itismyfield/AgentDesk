@@ -576,7 +576,7 @@ mod completion;
 mod terminal;
 
 #[path = "native_receipt_tests.rs"]
-mod native_receipt_tests;
+pub(in crate::services::discord) mod native_receipt_tests;
 
 #[path = "native_memo_port_tests.rs"]
 mod memo_port;
@@ -1259,7 +1259,17 @@ mod native_redesign_red {
             .v2_ensure_channel(&persistence, ChannelId::new(channel))
             .await
             .unwrap();
-        let original = item.clone();
+        let original = if enqueue {
+            item.clone()
+        } else {
+            let queued = mailbox
+                .v2_request(|slot| Ok(slot.as_ref().unwrap().snapshot.items[0].clone()))
+                .await
+                .unwrap();
+            assert_eq!(queued.message_id, message);
+            assert_eq!(queued.text, text);
+            queued
+        };
         let frame = text.to_owned();
         let key = mailbox
             .v2_request(move |slot| {

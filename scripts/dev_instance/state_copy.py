@@ -543,7 +543,7 @@ def _queue(value, path=()):
         return _queue_context(value)
     field = path[-1] if path else None
     if (field in ("attribution", "resolved_source", "preparation_hold", "metadata")
-            or path in (("admission_binds", "at", "source"), ("unfinished_handoff", "pin"))):
+            or path == ("admission_binds", "at", "source")):
         return None
     if isinstance(value, list):
         return [_queue(item, path) for item in value]

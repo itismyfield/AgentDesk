@@ -414,6 +414,11 @@ impl Stage {
         }
     }
 
+    pub fn commits(&self) -> bool {
+        let mut kinds = self.maker().into_iter().flat_map(|by| by.outputs.values());
+        kinds.any(|kind| *kind == OutputKind::Commit)
+    }
+
     pub(super) fn takes_best(&self) -> bool {
         let maker = self.maker();
         maker.is_some_and(|maker| matches!(maker.on_limit, OnLimit::Best))

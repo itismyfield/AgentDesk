@@ -1,5 +1,7 @@
 # 준비 대기 중 transcript가 한 번 움직인 뒤 멈춘 입력의 정산 (#8217)
 
+<!-- doc-path-refs: removed v2/claude_handoff.rs -->
+
 설계 기준: `origin/main` fdd44b59c7. 코드 좌표는 이 커밋 기준이다. 같은 판정 파일을 바꾸는 #8214 리뷰 head 462046ed0b를 함께 읽었고, 그 위에서 성립하는지는 §7.4에 적었다.
 구현 뒤: `Watched`와 예산 끝 판정(이 문서의 `readiness/mod.rs:353-421`)은 `src/services/claude_tui/readiness/watched.rs`로 옮겨졌다. 그 범위와 그 뒤 줄의 좌표는 옮기기 전 기준이며, 구현 좌표는 상태 차트 보고서에 있다.
 범위: Claude tmux(claude-tui)와 Herdr 두 경로의 준비 대기 종료 판정. 설계 레그에서는 코드를 바꾸지 않았다.
