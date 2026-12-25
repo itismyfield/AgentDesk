@@ -34,13 +34,16 @@ pub(super) async fn end_exited(
         .try_snapshot()
         .await
         .map_err(|_| "native mailbox unavailable")?;
+    let turn_nonce = match current.cancel_token {
+        Some(_) => current.active_turn_nonce,
+        None => row.turn_nonce(pool).await.map_err(|e| e.to_string())?,
+    };
     let Some((id, ticket)) = active.into_iter().find(|(_, ticket)| {
         ticket.key.execution_nonce() == Some(nonce)
-            && ticket.owning_episode.as_ref().is_some_and(|episode| {
-                current.active_turn_nonce.as_deref() == Some(episode.turn_nonce.as_str())
-                    && current.active_user_message_id.map(|id| id.get())
-                        == Some(episode.user_message_id)
-            })
+            && ticket
+                .owning_episode
+                .as_ref()
+                .is_some_and(|episode| turn_nonce.as_ref() == Some(&episode.turn_nonce))
     }) else {
         return Ok(None);
     };
