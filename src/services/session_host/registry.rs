@@ -126,22 +126,23 @@ pub fn use_core_binary_for_test(socket: PathBuf, binary: PathBuf) {
     fakes.push((socket, binary));
 }
 
-#[cfg(all(unix, any(test, feature = "test-support")))]
-fn core_binary(_: &str, _: &OnceLock<PathBuf>, socket: &Path) -> Option<PathBuf> {
-    let fakes = BINARIES_FOR_TEST.lock().unwrap_or_else(|e| e.into_inner());
-    let fake = fakes.iter().find(|(at, _)| at == socket);
-    fake.map(|(_, binary)| binary.clone())
-}
-
-#[cfg(all(unix, not(any(test, feature = "test-support"))))]
-fn core_binary(name: &str, known: &OnceLock<PathBuf>, _: &Path) -> Option<PathBuf> {
-    if known.get().is_none()
-        && let Some(found) =
-            crate::services::platform::binary_resolver::resolve_binary_with_login_shell(name)
+#[cfg(unix)]
+fn core_binary(_name: &str, _known: &OnceLock<PathBuf>, _socket: &Path) -> Option<PathBuf> {
+    #[cfg(any(test, feature = "test-support"))]
+    return (BINARIES_FOR_TEST.lock().unwrap_or_else(|e| e.into_inner()))
+        .iter()
+        .find(|(socket, _)| socket == _socket)
+        .map(|(_, fake)| fake.clone());
+    #[cfg(not(any(test, feature = "test-support")))]
     {
-        let _ = known.set(found.into());
+        if _known.get().is_none()
+            && let Some(found) =
+                crate::services::platform::binary_resolver::resolve_binary_with_login_shell(_name)
+        {
+            let _ = _known.set(found.into());
+        }
+        _known.get().cloned()
     }
-    known.get().cloned()
 }
 
 pub fn live_process(

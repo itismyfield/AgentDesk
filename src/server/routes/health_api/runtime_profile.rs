@@ -14,10 +14,8 @@ pub(super) async fn attach_session_cores(json: &mut serde_json::Value) {
     const CONNECT_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
     for core in crate::config::session_hosts::local_cores() {
         let connect = tokio::net::UnixStream::connect(&core.socket_path);
-        let state = match tokio::time::timeout(CONNECT_WAIT, connect).await {
-            Ok(Ok(_)) => "reachable",
-            _ => "unreachable",
-        };
+        let connected = matches!(tokio::time::timeout(CONNECT_WAIT, connect).await, Ok(Ok(_)));
+        let state = ["unreachable", "reachable"][usize::from(connected)];
         json["session_cores"][format!("{}/{}", core.host.label(), core.key)] = state.into();
     }
 }

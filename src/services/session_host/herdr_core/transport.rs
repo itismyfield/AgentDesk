@@ -1,7 +1,7 @@
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -48,34 +48,23 @@ fn refused(error: &Value) -> CallFailure {
 impl CoreSocket {
     fn connect(&self, deadline: Instant) -> std::io::Result<UnixStream> {
         let first = UnixStream::connect(&self.at);
-        let asleep = first.as_ref().is_err_and(|error| {
-            matches!(
-                error.kind(),
-                ErrorKind::NotFound | ErrorKind::ConnectionRefused
-            )
-        });
-        if asleep && self.wake(deadline).is_some() {
-            return UnixStream::connect(&self.at);
-        }
-        first
+        match first.as_ref().map_err(std::io::Error::kind) {
+            Err(ErrorKind::NotFound | ErrorKind::ConnectionRefused) => self.wake(deadline),
+            _ => return first,
+        };
+        UnixStream::connect(&self.at)
     }
 
-    fn wake(&self, deadline: Instant) -> Option<()> {
-        let hc = (self.hc)(&self.at)?;
+    fn wake(&self, deadline: Instant) -> Option<Output> {
+        let mut command = Command::new((self.hc)(&self.at)?);
         let home = PathBuf::from(std::env::var_os("HOME")?);
-        let mut command = Command::new(hc);
         command.arg("ls").env_clear().envs(server_env(&home));
-        command.env("HC_SOCKET", &self.at);
-        command.stdin(Stdio::null());
+        command.env("HC_SOCKET", &self.at).stdin(Stdio::null());
         command.stdout(Stdio::null()).stderr(Stdio::null());
         apply_runtime_path(&mut command);
         configure_child_process_group(&mut command);
         let left = deadline.saturating_duration_since(Instant::now());
-        let ran = command
-            .spawn()
-            .and_then(|child| output_within(child, left.min(WAKE_WAIT), "hc ls"));
-        tracing::info!(socket = %self.at.display(), ?ran, "hc ls ran for a core that took no connection");
-        ran.ok().map(drop)
+        output_within(command.spawn().ok()?, left.min(WAKE_WAIT), "hc ls").ok()
     }
 
     pub(super) fn call(
