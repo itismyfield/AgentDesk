@@ -13,7 +13,9 @@ use adk_discord::services::discord::{
     shared_data::SharedData,
     shared_state::PortFuture,
     turn_finalizer::{
+        TurnKey,
         active_supply::{cancel_captured, canonical_host, recover_ended},
+        cleanup::schedule_input_reaction,
         native_effects::NativeEffectPorts,
     },
 };
@@ -189,8 +191,52 @@ pub(super) async fn commit_verified_clear_host(
     apply_memory(shared, channel, discarded, superseded).await?;
 
     let mut state = owner.lock().await;
-    progress(&state, request)?;
-    ack(&mut state, ClearAck::MemoryApplied).await
+    let clear = progress(&state, request)?;
+    let fence = clear.fence();
+    let joined = state.settlement().attempts().filter_map(|(id, attempt)| {
+        let attr = attempt.attribution.as_ref()?;
+        let target = &attr.key.attempt.target;
+        let ended = match clear.host_result() {
+            Some(ClearHostResult::Ended(episode)) => &episode.target == target,
+            Some(ClearHostResult::ExactEnd(host)) => {
+                host.execution.holds_target(&serde_json::json!(target))
+                    || fence
+                        .episode
+                        .as_ref()
+                        .is_some_and(|ep| &ep.target == target)
+            }
+            _ => false,
+        };
+        (ended
+            && !superseded
+            && (attempt.phase.unresolved() && attempt.phase.may_have_sent()
+                || clear.cancelled() && fence.episode.as_ref().is_some_and(|ep| &ep.attempt == id)))
+        .then_some(attr)
+    });
+    let queued = fence.queue.iter().flat_map(|queue| queue.sources(true));
+    let joined = joined
+        .flat_map(|attr| attr.members())
+        .flat_map(|member| &member.sources);
+    let mut seen = std::collections::BTreeSet::new();
+    for source in queued.chain(joined) {
+        if !fence
+            .episode
+            .as_ref()
+            .is_some_and(|ep| ep.episode.user_message_id == source.message_id)
+        {
+            seen.insert((source.message_id, source.queued_generation));
+        }
+    }
+    ack(&mut state, ClearAck::MemoryApplied).await?;
+    drop(state);
+    for (message, generation) in seen {
+        schedule_input_reaction(
+            shared,
+            TurnKey::new(channel, message, generation),
+            "native_clear_cancelled",
+        );
+    }
+    Ok(())
 }
 
 fn exact_audit_target(fence: &ClearFence) -> Result<Option<(i64, Option<&str>)>, String> {

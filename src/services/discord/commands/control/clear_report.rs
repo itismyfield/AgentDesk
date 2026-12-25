@@ -146,16 +146,16 @@ impl ClearReport {
             Some(ExecutionCleanup::Superseded) => {
                 lines.push("현재 세션은 이미 바뀌어 초기화하지 않았어요.".into());
             }
-            Some(ExecutionCleanup::Held(_)) => lines.push(
-                "이전 Herdr 실행을 정리하지 못했어요. 잠시 후 /clear를 다시 실행해 주세요.".into(),
-            ),
+            Some(ExecutionCleanup::Held(_)) => lines
+                .push("이전 실행을 정리하지 못했어요. 잠시 후 /clear를 다시 실행해 주세요.".into()),
             Some(ExecutionCleanup::Pending(_)) => lines.push(
-                "이전 Herdr 실행은 끝났지만 정리가 남아 있어요. 잠시 후 /clear를 다시 실행해 주세요.".into(),
+                "이전 실행은 끝났지만 정리가 남아 있어요. 잠시 후 /clear를 다시 실행해 주세요."
+                    .into(),
             ),
             Some(ExecutionCleanup::Retired)
                 if !self.failed.is_empty() || self.discarded.is_none() =>
             {
-                lines.push("이전 Herdr 실행을 정리했어요.".into());
+                lines.push("이전 실행을 정리했어요.".into());
             }
             None if self.discarded.is_none() => {
                 lines.push("세션 정리를 아직 확인하지 못했어요.".into());

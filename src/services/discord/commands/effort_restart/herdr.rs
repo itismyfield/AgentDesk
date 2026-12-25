@@ -96,7 +96,7 @@ async fn live(
     let target = match select(shared, provider, channel).await {
         Selected::Vacant => return Ok(None),
         Selected::Refused(_) | Selected::Unread => {
-            return Err("현재 Herdr 세션을 안전하게 확인할 수 없습니다".into());
+            return Err("현재 세션을 안전하게 확인할 수 없습니다".into());
         }
         Selected::Target(target) => target,
     };
