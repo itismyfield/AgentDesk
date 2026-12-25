@@ -16,8 +16,14 @@ struct CachedProbe {
     origin: Option<String>,
     report: Value,
 }
-static CACHE: LazyLock<RwLock<BTreeMap<String, CachedProbe>>> =
-    LazyLock::new(|| RwLock::new(BTreeMap::new()));
+type ProbeReports = BTreeMap<String, CachedProbe>;
+static CACHE: LazyLock<RwLock<ProbeReports>> = LazyLock::new(|| RwLock::new(BTreeMap::new()));
+
+fn configured(node: &crate::config::ClusterNodeConfig) -> bool {
+    node.trusted_forward_origin
+        .as_deref()
+        .is_some_and(|origin| !origin.trim().is_empty())
+}
 
 pub fn diagnostics(
     config: &crate::config::ClusterConfig,
@@ -26,11 +32,7 @@ pub fn diagnostics(
 ) -> Value {
     let id = node["instance_id"].as_str().unwrap_or_default();
     let advertised = node["api_base_url"].as_str();
-    let configured = config
-        .nodes
-        .get(id)
-        .and_then(|n| n.trusted_forward_origin.as_deref())
-        .is_some_and(|origin| !origin.trim().is_empty());
+    let configured = config.nodes.get(id).is_some_and(configured);
     let report = CACHE.read().ok().and_then(|cache| {
         cache
             .get(id)
@@ -93,37 +95,53 @@ pub(crate) fn spawn(config: crate::config::Config, pool: sqlx::PgPool, local: St
             cluster_instance_id: Some(local.clone()),
         };
         loop {
-            if let Ok(nodes) = crate::services::cluster::node_registry::list_worker_nodes(
-                &pool,
-                context.config.cluster.lease_ttl_secs.max(1),
-            )
-            .await
-            {
-                let results: Vec<_> =
-                    stream::iter(nodes.into_iter().filter(|n| n["instance_id"] != local))
-                        .map(|node| {
-                            let context = &context;
-                            async move {
-                                let report = probe(context, &node).await;
-                                (
-                                    node["instance_id"].as_str().unwrap_or_default().to_owned(),
-                                    CachedProbe {
-                                        origin: node["api_base_url"].as_str().map(str::to_owned),
-                                        report,
-                                    },
-                                )
-                            }
-                        })
-                        .buffer_unordered(MAX_CONCURRENT_PROBES)
-                        .collect()
-                        .await;
-                if let Ok(mut cache) = CACHE.write() {
-                    *cache = results.into_iter().collect();
+            match probe_round(&context, &pool, &local).await {
+                Ok(None) => return,
+                Ok(Some(results)) => {
+                    if let Ok(mut cache) = CACHE.write() {
+                        *cache = results;
+                    }
                 }
+                Err(_) => {}
             }
             tokio::time::sleep(PROBE_INTERVAL).await;
         }
     });
+}
+
+async fn probe_round(
+    context: &ForwardCallerContext,
+    pool: &sqlx::PgPool,
+    local: &str,
+) -> Result<Option<ProbeReports>, String> {
+    let cluster = &context.config.cluster;
+    if !cluster
+        .nodes
+        .iter()
+        .any(|(id, node)| id != local && configured(node))
+    {
+        return Ok(None);
+    }
+    let nodes = crate::services::cluster::node_registry::list_worker_nodes(
+        pool,
+        cluster.lease_ttl_secs.max(1),
+    )
+    .await?;
+    let results = stream::iter(nodes.into_iter().filter(|n| n["instance_id"] != local))
+        .map(|node| async move {
+            let report = probe(context, &node).await;
+            (
+                node["instance_id"].as_str().unwrap_or_default().to_owned(),
+                CachedProbe {
+                    origin: node["api_base_url"].as_str().map(str::to_owned),
+                    report,
+                },
+            )
+        })
+        .buffer_unordered(MAX_CONCURRENT_PROBES)
+        .collect()
+        .await;
+    Ok(Some(results))
 }
 
 async fn probe(context: &ForwardCallerContext, node: &Value) -> Value {
