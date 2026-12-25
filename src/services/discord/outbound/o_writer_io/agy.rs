@@ -1071,7 +1071,7 @@ mod tests {
                     &clean,
                     format!("partial\n{}", marker(940_000_000_008_203)),
                 ),
-                (retired, done, &clean, "plain".to_string()),
+                (retired, done, &workspace, "plain".to_string()),
             ] {
                 let lease = TurnLease {
                     key: TurnKey {
