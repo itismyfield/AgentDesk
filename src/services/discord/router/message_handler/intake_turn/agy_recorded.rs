@@ -1612,7 +1612,17 @@ mod tests {
             if restart && bot.is_some() {
                 own(&shared).await;
                 let at = (channel, original);
-                Box::pin(reenter_owned(&shared, root.path(), &gate, at, logical)).await;
+                let same = (&shared, &shared);
+                Box::pin(reenter_owned(same, root.path(), &gate, at, logical)).await;
+                if let Some(message) = &steered_bot {
+                    let restarted = fixture(process_generation());
+                    let ready = &restarted.restart.reconcile_done;
+                    ready.store(true, Ordering::Release);
+                    let at = (channel, message.id);
+                    let next = (&shared, &restarted);
+                    Box::pin(reenter_owned(next, root.path(), &gate, at, logical)).await;
+                    shared = restarted;
+                }
                 assert_eq!(*sink.0.lock().unwrap(), delivered);
             } else if restart {
                 let (outcome, notices) = Box::pin(reenter(
@@ -2826,19 +2836,23 @@ mod tests {
     }
 
     async fn reenter_owned(
-        shared: &Arc<SharedData>,
+        (accepting, shared): (&Arc<SharedData>, &Arc<SharedData>),
         root: &std::path::Path,
         gate: &Arc<OwnershipGate>,
         (channel, message): (ChannelId, MessageId),
         logical: u64,
     ) {
         use crate::services::discord::queue_io::input_owner::{
-            admission::Admission, ingress::original,
+            admission::Admission,
+            ingress::{self, original},
         };
-        let input = waiting_input(shared, message, "same input".into());
-        let kept = original(&ProviderKind::Antigravity, channel, None, &input).unwrap();
-        let admitted = kept.admit(&shared.mailbox(channel)).await;
+        let provider = ProviderKind::Antigravity;
+        let input = waiting_input(accepting, message, "same input".into());
+        let kept = original(&provider, channel, None, &input).unwrap();
+        let admitted = kept.admit(&accepting.mailbox(channel)).await;
         assert!(matches!(admitted, Admission::Accepted(_)), "{admitted:?}");
+        let adopted = ingress::ADOPTS.scope(true, ingress::adopt(shared, &provider, channel));
+        assert_eq!(adopted.await, Ok(true));
         attempt_owned(shared, channel, message, async |state, cancel| {
             let again = (channel, message);
             prepare_again(shared, (root, gate), again, logical, (state, cancel)).await
