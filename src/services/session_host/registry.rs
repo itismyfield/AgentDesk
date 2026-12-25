@@ -1,4 +1,6 @@
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use sqlx::PgPool;
@@ -20,7 +22,7 @@ use super::{
     SocketHerdrReader,
 };
 use super::{HerdrGateRefusal, PaneProvider, PaneReading, TerminationFence};
-use crate::config::session_hosts::boot::{local_cores, local_node};
+use crate::config::session_hosts::boot::{ChannelEndpoint, local_cores, local_node};
 use crate::db::dispatched_sessions::hosted_execution::{
     ExpectedExecution, HostedExecution, HostedLocation, HostedObservation, HostedRecord,
     ProcessStamp,
@@ -42,7 +44,7 @@ struct Registered {
     takes_turns: fn(&ProviderKind) -> bool,
     input_waits_for_still_screen: bool,
     #[cfg(unix)]
-    list: Option<&'static [&'static str]>,
+    list: Option<fn(&mut Command, Option<&Path>)>,
 }
 
 const HOSTS: [Registered; 3] = [
@@ -60,7 +62,7 @@ const HOSTS: [Registered; 3] = [
         takes_turns: |_| true,
         input_waits_for_still_screen: true,
         #[cfg(unix)]
-        list: Some(&["ls"]),
+        list: Some(list_hc),
     },
     Registered {
         kind: HostKind::Rex,
@@ -68,7 +70,7 @@ const HOSTS: [Registered; 3] = [
         takes_turns: |_| true,
         input_waits_for_still_screen: false,
         #[cfg(unix)]
-        list: Some(&["--autostart=false", "ls"]),
+        list: Some(list_rex),
     },
 ];
 
@@ -87,12 +89,14 @@ pub enum CoreEngineUsability {
     Unanswered(String),
 }
 
-pub fn core_engine_usability() -> Vec<(HostKind, CoreEngineUsability)> {
+pub fn core_engine_usability(_cores: &[ChannelEndpoint]) -> Vec<(HostKind, CoreEngineUsability)> {
     #[cfg(unix)]
     return HOSTS
         .iter()
         .filter_map(|host| {
-            let args = host.list?;
+            let list = host.list?;
+            let core = _cores.iter().find(|core| core.host == host.kind);
+            let socket = core.map(|core| core.socket_path.as_path());
             #[cfg(any(test, feature = "test-support"))]
             let at = crate::config::runtime_root()
                 .unwrap_or_default()
@@ -102,7 +106,11 @@ pub fn core_engine_usability() -> Vec<(HostKind, CoreEngineUsability)> {
             let binary = core_binary(host.kind.label(), &at);
             Some((
                 host.kind,
-                probe_engine(binary, args, Duration::from_secs(5)),
+                probe_engine(
+                    binary,
+                    |command| list(command, socket),
+                    Duration::from_secs(5),
+                ),
             ))
         })
         .collect();
@@ -111,13 +119,33 @@ pub fn core_engine_usability() -> Vec<(HostKind, CoreEngineUsability)> {
 }
 
 #[cfg(unix)]
-fn probe_engine(binary: Option<PathBuf>, args: &[&str], timeout: Duration) -> CoreEngineUsability {
+fn list_hc(command: &mut Command, socket: Option<&Path>) {
+    command.arg("ls");
+    if let Some(socket) = socket {
+        command.env("HC_SOCKET", socket);
+    }
+}
+
+#[cfg(unix)]
+fn list_rex(command: &mut Command, socket: Option<&Path>) {
+    if let Some(socket) = socket {
+        command.args(["-S", &format!("unix://{}", socket.display())]);
+    }
+    command.args(["--autostart=false", "ls"]);
+}
+
+#[cfg(unix)]
+fn probe_engine(
+    binary: Option<PathBuf>,
+    list: impl FnOnce(&mut Command),
+    timeout: Duration,
+) -> CoreEngineUsability {
     use crate::services::process::{
         GroupStop, capture_group_output, configure_child_process_group,
     };
     use crate::utils::redact::redact_known_secrets;
     use CoreEngineUsability::*;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     let Some(binary) = binary else { return Absent };
     let Some(home) = crate::utils::home_path::env_first_home_dir() else {
@@ -125,14 +153,12 @@ fn probe_engine(binary: Option<PathBuf>, args: &[&str], timeout: Duration) -> Co
     };
     let mut command = Command::new(binary);
     command
-        .args(args)
         .env_clear()
         .envs(super::autostart::spawn::server_env(&home))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let paths =
-        "XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_DATA_HOME HC_SOCKET REX_RUNTIME_DIR REX_SERVER";
+    let paths = "XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME HC_SOCKET REX_RUNTIME_DIR REX_SERVER";
     for key in paths.split_whitespace() {
         if let Some(value) = std::env::var_os(key)
             && (Path::new(&value).is_absolute() || value.to_string_lossy().starts_with("unix:///"))
@@ -141,6 +167,7 @@ fn probe_engine(binary: Option<PathBuf>, args: &[&str], timeout: Duration) -> Co
         }
     }
     command.envs(std::env::var_os("HC_SESSION").map(|value| ("HC_SESSION", value)));
+    list(&mut command);
     crate::services::platform::binary_resolver::apply_runtime_path(&mut command);
     configure_child_process_group(&mut command);
     let output = command

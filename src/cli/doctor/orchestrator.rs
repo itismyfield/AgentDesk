@@ -529,18 +529,18 @@ fn highest_reason_fix_safety(reasons: &[health::ClassifiedReason]) -> FixSafety 
 mod herdr_policy;
 use herdr_policy::build_core_checks;
 
-fn core_engine_checks(_cfg: &config::Config) -> Vec<Check> {
+fn core_engine_checks(cfg: &config::Config) -> Vec<Check> {
     use crate::services::session_host::registry::{CoreEngineUsability, core_engine_usability};
-    core_engine_usability()
+    let cores = config::session_hosts::BootSessionHosts::from_config(cfg)
+        .map(|hosts| hosts.local_cores())
+        .unwrap_or_default();
+    core_engine_usability(&cores)
         .into_iter()
         .map(|(kind, status)| {
             let engine = kind.label();
             let check = CheckTemplate::new(engine, CheckGroup::ProviderRuntime, engine);
             match status {
-                CoreEngineUsability::Absent => check.warn(
-                    "not installed",
-                    "Install only if you want to use this engine.",
-                ),
+                CoreEngineUsability::Absent => check.ok("not installed"),
                 CoreEngineUsability::Usable => check.ok("usable"),
                 CoreEngineUsability::Unanswered(error) => check.warn(
                     format!("installed but not responding: {error}"),

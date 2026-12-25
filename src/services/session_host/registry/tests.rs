@@ -132,11 +132,15 @@ fn engine_usability_checks_the_list_command_and_bounds_failure_output() {
     let probe = |body: &str, timeout| {
         std::fs::write(&script, format!("#!/bin/sh\n{body}\n")).unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
-        probe_engine(Some(script.clone()), &["ls"], timeout)
+        probe_engine(
+            Some(script.clone()),
+            |command| list_hc(command, None),
+            timeout,
+        )
     };
     let wait = Duration::from_secs(2);
     assert_eq!(
-        probe_engine(None, &["ls"], wait),
+        probe_engine(None, |command| list_hc(command, None), wait),
         CoreEngineUsability::Absent
     );
     assert_eq!(probe("test \"$*\" = ls", wait), CoreEngineUsability::Usable);
