@@ -16,7 +16,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
 use crate::domain::human_input::native_source::{Execution, Ticket};
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::native_owners::ChannelOwner;
-use crate::services::session_host::herdr_endpoints;
+use crate::services::session_host::hosted_run;
 use crate::services::tui_o::writer::{
     actor::native_input::{
         EvidencePort, NativePort, NoticeOwner, ReceiptReply, Snapshot, Terminal,
@@ -1035,9 +1035,9 @@ impl Port {
             let gone = record.external().is_none()
                 && match record.state {
                     HostedState::Pending => false,
-                    HostedState::Bound => herdr_endpoints()
-                        .target(record)
-                        .is_some_and(|target| target.provider_absent() == Ok(true)),
+                    HostedState::Bound => {
+                        hosted_run::of(record).is_some_and(|execution| execution.ended())
+                    }
                     HostedState::Retired => true,
                 };
             let exited = |ticket: &Ticket| {
