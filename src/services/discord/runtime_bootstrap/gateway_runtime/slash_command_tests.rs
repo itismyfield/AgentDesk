@@ -1058,6 +1058,139 @@ fn claude_ultra_follows_the_capability_the_launch_cli_reports() {
     });
 }
 
+#[cfg(unix)]
+fn record_agy_model_options(before: Value, last: Value, variants: &[&str]) {
+    use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
+    use crate::db::dispatched_sessions::hosted_execution::test_support;
+    use crate::services::agy_acp::relay::launch::RelayLaunch;
+    use crate::services::agy_acp::relay::{Action, Direction, Record, steering_tests};
+    let root = crate::config::runtime_root().unwrap();
+    let mut owner = test_support::owner("41");
+    owner.provider = "antigravity".into();
+    let plan = crate::services::agy_acp::plan::RecordedStdio {
+        logical_channel: 41,
+        endpoint: crate::services::herdr_launch::HerdrLaunchEndpoint {
+            execution_node: owner.owner_node.clone(),
+            config_key: "test".into(),
+            socket_addr: "/tmp/herdr-test.sock".into(),
+            herdr_session: "test".into(),
+        },
+        owner,
+        identity: SessionIdentityKind::DiscordChannel,
+        execution_nonce: uuid::Uuid::new_v4(),
+        witness: crate::services::session_host::ServerWitness::for_test(1),
+    };
+    let provider = crate::services::agy_acp::lifecycle_tests::fake_launch(&root, "pending");
+    let entry = std::path::Path::new("/bin/false");
+    let launch =
+        RelayLaunch::prepare(&root.join("ar"), plan, &provider, "test".into(), entry).unwrap();
+    let session = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+    let variants: Vec<_> = variants.iter().map(|id| json!({"modelId": id})).collect();
+    let options = |models: Value| json!([{"id": "model", "type": "select", "currentValue": "gemini-4-neon", "options": models}]);
+    let exchanges = [
+        (
+            "initialize",
+            json!({"protocolVersion": 1, "agentCapabilities": {}}),
+        ),
+        (
+            "session/new",
+            json!({"sessionId": session, "configOptions": options(before), "models": {"availableModels": variants}}),
+        ),
+        (
+            "session/set_config_option",
+            json!({"configOptions": options(last)}),
+        ),
+    ];
+    steering_tests::fixture_log_observed(launch.dir(), launch.header(), |append| {
+        for (index, (method, result)) in exchanges.into_iter().enumerate() {
+            let id = index as u64 + 1;
+            let body = json!({"kind": "recorded_setup", "id": id, "method": method});
+            let cause = append(Record::Intent { epoch: 1, body }, None).start;
+            let raw = |frame: Value| format!("{frame}\n").into_bytes();
+            let action = Action {
+                key: format!("setup:{id}"),
+                cause,
+                members: Vec::new(),
+                direction: Direction::Request,
+                rpc_id: Some(id.into()),
+                raw: raw(
+                    json!({"jsonrpc": "2.0", "id": id, "method": method, "params": {"sessionId": session}}),
+                ),
+            };
+            append(Record::Accepted { epoch: 1, action }, None);
+            let reply = raw(json!({"jsonrpc": "2.0", "id": id, "result": result}));
+            append(
+                Record::Inbound {
+                    terminal_at: None,
+                    raw: reply,
+                },
+                None,
+            );
+        }
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn agy_model_and_effort_choices_follow_the_last_recorded_options() {
+    effort_fixture(async {
+        let rig = Rig::new_for_channel("example-ag").await;
+        let data = data(ProviderKind::Antigravity);
+        data.shared.settings.write().await.owner_user_id = Some(42);
+        assert_eq!(rig.effort_choices(&data, "").await, Vec::<String>::new());
+        rig.forget();
+        let models = [
+            "gemini-4-neon",
+            "gemini-pro-orchestrator",
+            "claude-opus-5-5",
+        ];
+        let options = models.map(|model| json!({"value": model, "name": format!("Name {model}")}));
+        record_agy_model_options(
+            json!(options[..2]),
+            json!(options),
+            &[
+                "gemini-4-neon-high",
+                "gemini-4-neon-xhigh",
+                "gemini-4-neon-low",
+                "gemini-pro-orchestrator",
+                "claude-opus-5-5-low",
+                "claude-opus-5-5-high",
+            ],
+        );
+
+        let picker = rig.invoke(&data, "model", None).await;
+        let card = &picker["replies"][0]["data"];
+        let options = card["components"][0]["components"][0]["options"].as_array();
+        let values = options.unwrap().iter().map(|option| &option["value"]);
+        assert_eq!(values.collect::<Vec<_>>(), models);
+
+        let neon = vec!["low", "high", "xhigh"];
+        assert_eq!(rig.effort_choices(&data, "").await, neon, "opening model");
+        for (model, offered) in [
+            ("claude-opus-5-5", vec!["low", "high"]),
+            ("gemini-pro-orchestrator", vec![]),
+            ("gemini-4-neon", neon),
+        ] {
+            effort_model(&data, model);
+            assert_eq!(rig.effort_choices(&data, "").await, offered, "{model}");
+        }
+        let said = rig.effort(&data, "xhigh").await;
+        assert!(said.contains("다음 턴부터 적용"), "{said}");
+        let read = crate::services::discord::commands::channel_model_and_effort;
+        let channel = ChannelId::new(discord_mock::CHANNEL_ID);
+        let provider = ProviderKind::Antigravity;
+        let (_, launched) = read(&data.shared, &provider, channel).await;
+        assert_eq!(launched.as_deref(), Some("xhigh"));
+        effort_model(&data, "claude-opus-5-5");
+        let before = effort_state(&data).await;
+        let said = rig.effort(&data, "xhigh").await;
+        assert!(said.starts_with("effort를 바꾸지 않았습니다"), "{said}");
+        assert_eq!(effort_state(&data).await, before);
+        let (_, launched) = read(&data.shared, &provider, channel).await;
+        assert_eq!(launched, None);
+    });
+}
+
 #[test]
 fn slow_thread_guidance_keeps_provider_name_within_the_shared_deadline() {
     isolated(async {

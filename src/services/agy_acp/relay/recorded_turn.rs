@@ -36,6 +36,7 @@ pub struct RecordedRequest<'a> {
     pub prompt: &'a str,
     pub system: Option<&'a str>,
     pub model: Option<&'a str>,
+    pub effort: Option<&'a str>,
     pub resume: Option<&'a str>,
     pub cancel: Option<&'a CancelToken>,
     pub budget: Duration,
@@ -357,11 +358,23 @@ async fn drive(
             models.selection(&id, request.model)?
         };
         if let Some(params) = selection {
+            let model = params["value"].clone();
             let selected = driver.call("session/set_config_option", params).await?;
             if !models.update(&selected)
-                || !(dialect.streams() || request.model.is_some_and(|model| models.applied(model)))
+                || !(dialect.streams() || model.as_str().is_some_and(|model| models.applied(model)))
             {
                 return Err("agy did not confirm the recorded model".into());
+            }
+        }
+        let effort = |models: &ModelOptions| {
+            models
+                .effort_selection(&id, request.model, request.effort)
+                .filter(|_| !dialect.streams())
+        };
+        if let Some(params) = effort(&models) {
+            let selected = driver.call("session/set_config_option", params).await?;
+            if !models.update(&selected) || effort(&models).is_some() {
+                return Err("agy did not confirm the recorded effort".into());
             }
         }
         if cancel_requested(request.cancel) {
@@ -890,12 +903,16 @@ impl super::Spec {
         idle::inspect_activity(&self.dir, &self.header, idle::unadmitted).unwrap_or(false)
     }
 
-    pub(crate) fn conversation(&self) -> Option<(String, String)> {
+    fn setup(&self) -> Option<ResidentSetup> {
         let mut scan = Scan::new();
         let mut prefix = Prefix::open(&self.dir, &self.header).ok()?;
         let end = prefix.durable_end().ok()?;
         scan.read(&mut prefix, end, Some("")).ok()?;
-        Some((scan.setup.session?, self.cwd.to_str()?.to_owned()))
+        Some(scan.setup)
+    }
+
+    pub(crate) fn conversation(&self) -> Option<(String, String)> {
+        Some((self.setup()?.session?, self.cwd.to_str()?.to_owned()))
     }
 
     pub(crate) fn report_ended(&self, expected: Option<&str>) {
@@ -907,6 +924,26 @@ impl super::Spec {
         }
         scan.report(&self.dir, &self.header, expected, "relay_ended");
     }
+}
+
+pub fn last_model_options(runtime_root: &Path) -> Option<ModelOptions> {
+    let relays = std::fs::read_dir(runtime_root.join("ar")).ok()?;
+    let mut specs: Vec<_> = relays
+        .flatten()
+        .filter_map(|relay| {
+            let path = relay.path().join(super::SPEC);
+            Some((std::fs::metadata(&path).ok()?.modified().ok()?, path))
+        })
+        .collect();
+    specs.sort_unstable();
+    specs.into_iter().rev().find_map(|(_, path)| {
+        let file = super::open_private(&path).ok()?;
+        let spec: super::Spec = serde_json::from_reader(file).ok()?;
+        spec.setup()
+            .filter(|setup| setup.dialect == Dialect::Agy)
+            .map(|setup| setup.models)
+            .filter(|models| !models.listed().is_empty())
+    })
 }
 
 impl RelayLaunch {
@@ -2471,6 +2508,7 @@ done
                     prompt: "original",
                     system: Some("launch policy"),
                     model: None,
+                    effort: None,
                     resume: None,
                     cancel: Some(&first_token),
                     budget: WAIT_CAP,
@@ -2631,6 +2669,69 @@ for line in sys.stdin:
             result.unwrap();
             assert_eq!(seen.terminal.as_deref(), Some("delivered"));
         }, WAIT_CAP).await;
+    }
+
+    #[tokio::test]
+    async fn agy_turns_run_on_the_requested_or_opening_model_and_effort() {
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let agent = r#"
+import json, sys
+LEVELS = dict(neon=["low", "high", "xhigh"], carbon=["low", "high"], orchestrator=[])
+model, level = "neon", "high"
+def select(id, value, values):
+    return dict(id=id, type="select", currentValue=value, options=[dict(value=v) for v in values])
+for line in sys.stdin:
+    frame = json.loads(line)
+    method, params = frame["method"], frame["params"]
+    if method == "initialize":
+        result = dict(protocolVersion=1, agentCapabilities={})
+    elif method == "session/prompt":
+        text = dict(sessionUpdate="agent_message_chunk", content=dict(type="text", text=f"{model}/{level}"))
+        print(json.dumps(dict(jsonrpc="2.0", method="session/update", params=dict(sessionId=params["sessionId"], update=text))))
+        result = dict(stopReason="end_turn")
+    else:
+        if params.get("configId") == "model":
+            model, _, suffix = params["value"].partition("-")
+            level = suffix or (level if level in LEVELS[model] else "high")
+        elif method == "session/set_config_option":
+            level = LEVELS[model][LEVELS[model].index(params["value"])]
+        options = [select("model", model, LEVELS)]
+        if LEVELS[model]:
+            options.append(select("thought_level", level, LEVELS[model]))
+        result = dict(sessionId="7c9e6679-7425-40de-944b-e07fc1f90ae7", configOptions=options)
+    print(json.dumps(dict(jsonrpc="2.0", id=frame["id"], result=result)))
+"#;
+        let mut relay =
+            TestRelay::scripted(root.path(), r#"exec python3 -u -c "$1""#, [agent.into()]);
+        let gate = OwnershipGate::default();
+        let authority = (&gate, gate.acquired());
+        let mut bound: Option<String> = None;
+        for (id, model, effort, ran) in [
+            (19, Some("carbon-low"), None, "carbon/low"),
+            (20, None, None, "neon/high"),
+            (21, None, Some("xhigh"), "neon/xhigh"),
+            (22, Some("carbon-low"), Some("high"), "carbon/high"),
+            (23, Some("orchestrator"), Some("low"), "orchestrator/high"),
+        ] {
+            let request = RecordedRequest {
+                key: TurnKey {
+                    id: NonZeroU64::new(id).unwrap(),
+                    nonce: Uuid::new_v4(),
+                    ..relay.key
+                },
+                model,
+                effort,
+                resume: bound.as_deref(),
+                ..relay.request(None)
+            };
+            let mut seen = Observation::default();
+            prompt_recorded(&relay.launch, request, authority, &mut seen)
+                .await
+                .unwrap();
+            assert_eq!(seen.terminal.as_deref(), Some(ran));
+            bound = seen.bound;
+            relay.launch.command.clear();
+        }
     }
 
     mod streams;
