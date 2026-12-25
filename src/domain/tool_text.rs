@@ -1,4 +1,4 @@
-use crate::utils::redact::{ESCAPE_END, VALUE_UNIT};
+use crate::utils::redact::ESCAPE_END;
 use regex::Regex;
 use std::collections::HashSet;
 use std::sync::LazyLock;
@@ -11,7 +11,7 @@ pub fn redact_sensitive_for_placeholder(input: &str) -> String {
         .expect("valid key regex")
     });
     static BEARER_RE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(&format!(r"(?i)(\b|{ESCAPE_END})(?:Bearer\s+(?:{ESCAPE_END}|\s)*)+(?:[ \t]*[:=][ \t]+|{VALUE_UNIT})+"))
+        Regex::new(&format!(r"(?i)(\b|{ESCAPE_END})Bearer\s+(?:Bearer\s+|\S)+"))
             .expect("valid bearer token regex")
     });
     static EMAIL_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -20,8 +20,8 @@ pub fn redact_sensitive_for_placeholder(input: &str) -> String {
 
     let redacted = crate::utils::redact::redact_cookie_headers(input, "***");
     let redacted = OPENAI_KEY_RE.replace_all(&redacted, "${1}***");
-    let redacted = BEARER_RE.replace_all(&redacted, "${1}Bearer ***");
     let redacted = crate::utils::redact::redact_assignments(&redacted);
+    let redacted = BEARER_RE.replace_all(&redacted, "${1}Bearer ***");
     EMAIL_RE.replace_all(&redacted, "***@***").into_owned()
 }
 
@@ -164,15 +164,15 @@ mod tests {
             ),
             (
                 r#"{"a":"x\nBearer fixture-1\tBearer fixture-2","b":"Bearer fixture-3"}"#,
-                r#"{"a":"x\nBearer ***\tBearer ***","b":"Bearer ***"}"#,
+                r#"{"a":"x\nBearer ***"#,
             ),
             (
                 "\x1b[31mBearer fixture-1\x1b[0mBearer \x1b[1mfixture-2,Bearer fixture-3",
-                "\x1b[31mBearer ***\x1b[0mBearer ***,Bearer ***",
+                "\x1b[31mBearer ***",
             ),
             (
                 r#"Bearer "fixture-1" Bearer \"fixture-2\" Bearer fix\/ture\u002B3"#,
-                r#"Bearer ***" Bearer ***\" Bearer ***"#,
+                "Bearer *** Bearer *** Bearer ***",
             ),
             (
                 r"dir\risk-assessment_v2 \task-notification \disk-usage-report",

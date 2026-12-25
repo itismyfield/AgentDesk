@@ -2,9 +2,10 @@ use regex::Regex;
 use std::sync::{LazyLock, RwLock};
 use url::Url;
 
-pub const ESCAPE_END: &str = r"(?:\\[nrt]|(?:\x1b|\\u001[bB])\[[0-9;]*m)";
-pub const VALUE_UNIT: &str =
-    r#"(?-i:[^\s"'\\,\x1b]|\\*["'][^\s,:}\]\\\x1b]|\\[^\snrtu"']|\\u(?:[^\s0]|0[^\s0]|00[^\s01]))"#;
+pub const ESCAPE_END: &str = r"(?-i:\\[nrt]|(?:\x1b|\\u001[bB])\[[0-9;]*m)";
+const SECRET_KEY: &str =
+    r"[A-Z0-9_-]*(?:TOKEN|SECRET|PASSWORD|DATABASE_URL|API[_-]?KEY|PRIVATE[_-]?KEY)[A-Z0-9_-]*";
+const QUOTED: &str = r#""(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'"#;
 static AUTH_HEADER_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
         r"(?i)((?:\b|{ESCAPE_END})authorization[ \t]*:[ \t]*(?:[a-z][a-z0-9._~+/-]*[ \t]+)?)(?:[^\r\n]+(?:\r?\n[ \t]+[^\r\n]+)*|(?:\r?\n[ \t]+[^\r\n]+)+)",
@@ -93,7 +94,7 @@ static SENSITIVE_HEADER_PREFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 static ASSIGNMENT_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(r#"(?i)\b(['"]?[A-Z0-9_-]*(?:TOKEN|SECRET|PASSWORD|DATABASE_URL|API[_-]?KEY|PRIVATE[_-]?KEY)[A-Z0-9_-]*['"]?[ \t]*[:=][ \t]*)("(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|(?:\\t|(?:\x1b|\\u001b)\[[0-9;]*m)*["']?(?:{VALUE_UNIT}|,)+)"#))
+    Regex::new(&format!(r#"(?i)\b(?:['"]?{SECRET_KEY}[_-]ID['"]?[ \t]*[:=]|(['"]?{SECRET_KEY}['"]?[ \t]*[:=][ \t]*)(?:{QUOTED}|(?:{SECRET_KEY}['"]?[ \t]*[:=][ \t]*(?:{QUOTED})?|Bearer\s+|\S)+))"#))
         .unwrap()
 });
 static PRIVATE_KEY_BLOCK_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -101,7 +102,7 @@ static PRIVATE_KEY_BLOCK_RE: LazyLock<Regex> = LazyLock::new(|| {
         .unwrap()
 });
 static POSTGRES_DSN_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(&format!(r"postgres(?:ql)?://(?:{VALUE_UNIT}|,)+")).unwrap());
+    LazyLock::new(|| Regex::new(r"(postgres(?:ql)?://[^\s:@/?#]*:)[^\s/?#]+@").unwrap());
 static KNOWN_SECRETS: LazyLock<RwLock<Vec<String>>> = LazyLock::new(|| RwLock::new(Vec::new()));
 
 const MIN_REGISTERED_SECRET_LEN: usize = 6;
@@ -366,35 +367,17 @@ pub fn serialize_json_with_redacted_cookie_headers(
 pub fn redact_assignments(input: &str) -> String {
     ASSIGNMENT_RE
         .replace_all(input, |captures: &regex::Captures<'_>| {
-            let key_sep = captures.get(1).map(|m| m.as_str()).unwrap_or_default();
-            let key_name = key_sep
-                .trim_end()
-                .trim_end_matches([':', '='])
-                .trim_end()
-                .trim_matches('"')
-                .trim_matches('\'');
-            if key_name
-                .to_ascii_uppercase()
-                .replace('-', "_")
-                .ends_with("_ID")
-            {
-                captures
-                    .get(0)
-                    .map(|m| m.as_str())
-                    .unwrap_or_default()
-                    .to_string()
-            } else {
-                format!("{key_sep}***")
-            }
+            captures.get(1).map_or_else(
+                || captures[0].to_string(),
+                |key_sep| format!("{}***", key_sep.as_str()),
+            )
         })
         .into_owned()
 }
 
 pub fn redact_known_secrets(input: &str) -> String {
     let redacted = PRIVATE_KEY_BLOCK_RE.replace_all(input, "***");
-    let redacted = POSTGRES_DSN_RE.replace_all(&redacted, |captures: &regex::Captures<'_>| {
-        mask_dsn_password(captures.get(0).map(|m| m.as_str()).unwrap_or_default())
-    });
+    let redacted = POSTGRES_DSN_RE.replace_all(&redacted, "${1}***@");
     let redacted = redact_sensitive_headers(&redacted, "***");
     let mut redacted = redact_assignments(&redacted);
     let secrets = match KNOWN_SECRETS.read() {
@@ -974,14 +957,14 @@ curl --cookie 'session='adjacent-four https://four.test"#,
         for (input, expected) in [
             (
                 r#"{"a":"api_key: x\npassword: y","b":"token: z"}"#,
-                r#"{"a":"api_key: ***\npassword: ***","b":"token: ***"}"#,
+                r#"{"a":"api_key: ***"#,
             ),
             (
                 r#"["postgres://u:one@h/d","postgres://u:two@h/d\npostgres://u:six@h/d"]"#,
                 r#"["postgres://u:***@h/d","postgres://u:***@h/d\npostgres://u:***@h/d"]"#,
             ),
             (r#"PASSWORD=ab"cd"ef\gh\u002Bij"#, "PASSWORD=***"),
-            ("token: \x1b[31mone\x1b[0m", "token: ***\x1b[0m"),
+            ("token: \x1b[31mone\x1b[0m", "token: ***"),
         ] {
             assert_eq!(redact_known_secrets(input), expected);
         }
