@@ -228,7 +228,10 @@ pub(in crate::services::discord) async fn update_channel_model_override(
         .model_overrides
         .get(&channel_id)
         .map(|v| v.clone());
-    if same_model_override(current.as_deref(), next_override.as_deref()) {
+    let key = channel_id.get().to_string();
+    let has_own_effort = settings.channel_effort_levels.contains_key(&key);
+    let regraded = replaces_own_effort(provider, next_override.as_deref(), has_own_effort);
+    if !regraded && same_model_override(current.as_deref(), next_override.as_deref()) {
         return Ok(None);
     }
     let model = super::effort::model_for_write(
@@ -239,13 +242,9 @@ pub(in crate::services::discord) async fn update_channel_model_override(
         next_override.as_deref(),
     );
     let next = (model.as_deref(), cwd.as_deref());
-    let effort_reset = super::effort::check_saved_model(
-        &settings,
-        channel_id,
-        provider,
-        next,
-        next_override.is_none(),
-    )?;
+    let resetting = next_override.is_none();
+    let effort_reset = regraded
+        || super::effort::check_saved_model(&settings, channel_id, provider, next, resetting)?;
     let reset = endpoint.is_none()
         && session_reset_required_for_model_change(
             provider,
@@ -253,7 +252,6 @@ pub(in crate::services::discord) async fn update_channel_model_override(
             next_override.as_deref(),
         );
     let mut candidate = settings.clone();
-    let key = channel_id.get().to_string();
     if effort_reset {
         candidate.channel_effort_levels.remove(&key);
     }
