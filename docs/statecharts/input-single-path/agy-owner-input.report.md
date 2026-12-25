@@ -58,3 +58,5 @@ A channel moves when its V2 file already exists, or when V1 has no waiting item,
 ## Ownership branches of #8328
 
 `legacy_divergence.rs` and `cross_runtime_owners.rs` are gone. `routine_owner.rs` stays: a thread whose routine turn runs under another registered runtime has its receipt only under that runtime's key, and without this read the thread is judged Idle while the routine still runs. Tests: `a2_second_registered_runtime_self_receipt_blocks_idle_pg`, `restarted_routine_thread_with_unread_routine_owner_stays_unknown_pg`, `registered_receipt_raw_proof_keeps_exact_keys_empty_queries_and_invalid_rows_pg`.
+
+<!-- doc-path-refs: removed cross_runtime_owners.rs legacy_divergence.rs -->
