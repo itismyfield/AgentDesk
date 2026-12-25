@@ -225,6 +225,14 @@ pub async fn begin_publication(
     Ok(inserted.rows_affected() == 1)
 }
 
+pub async fn withdraw_publication(pool: &PgPool, request_id: Uuid) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM decision_publications WHERE request_id = $1 AND state = 'posting'")
+        .bind(request_id)
+        .execute(pool)
+        .await
+        .map(drop)
+}
+
 pub enum PublicationOutcome<'a> {
     Disabled {
         thread_id: u64,

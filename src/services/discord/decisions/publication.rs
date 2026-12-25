@@ -113,6 +113,10 @@ pub(super) async fn publish(
     let outcome = match posted {
         Ok(thread) => receipt(thread.id),
         Err((status, error)) => match status {
+            Some(429) => {
+                requests::withdraw_publication(pool, id).await?;
+                return Err(error.into());
+            }
             Some(403) => PublicationOutcome::Rejected("decision_post_forbidden"),
             Some(400 | 401 | 404 | 413 | 422) => {
                 PublicationOutcome::Rejected("decision_post_rejected")

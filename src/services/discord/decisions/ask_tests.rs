@@ -244,6 +244,7 @@ mod forum {
         last_edit_target: Option<(u64, u64)>,
         posts: usize,
         lose_post: bool,
+        limit_post: bool,
         refuse_moderation: bool,
         dms: Vec<Value>,
         dm_recipients: Vec<String>,
@@ -307,6 +308,9 @@ mod forum {
         let payload = &form[form.find('{').unwrap()..=form.rfind('}').unwrap()];
         let body: Value = serde_json::from_str(payload).unwrap();
         let mut forum = mock.lock().unwrap();
+        if forum.limit_post {
+            return refused(StatusCode::TOO_MANY_REQUESTS);
+        }
         forum.wire = wire;
         forum.initial = body["message"].clone();
         forum.posts += 1;
@@ -964,6 +968,23 @@ mod forum {
             assert_eq!(parts[4]["accessory"]["disabled"], true);
             assert!(forum.archived && forum.locked);
         }
+        rig.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn decision_rate_limited_image_post_is_sent_once_by_a_later_sweep_pg() {
+        let rig = Rig::new().await;
+        let id = rig.ask_with(json!({"images":[{"file":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}]})).await;
+        rig.mock.lock().unwrap().limit_post = true;
+        rig.sweep().await;
+        assert_eq!(rig.mock.lock().unwrap().posts, 0);
+        rig.mock.lock().unwrap().limit_post = false;
+        rig.sweep().await;
+        rig.sweep().await;
+        assert_eq!(rig.mock.lock().unwrap().posts, 1);
+        let shown = rig.read(id).await;
+        assert_eq!(shown.publication.publication, PublicationState::Disabled);
+        assert_eq!(shown.publication.forum_thread_id.as_deref(), Some("800"));
         rig.close().await;
     }
 
