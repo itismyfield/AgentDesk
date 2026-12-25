@@ -880,7 +880,7 @@ impl<'a> LiveReplay<'a> {
                 .is_none_or(|receipt| receipt.bot == *bot)
         }) else {
             if !required {
-                return self.discard_translation(index);
+                return self.finish_edits(index);
             }
             if card.receipt.is_none() && pending.attempt != Attempt::Prepared {
                 return held(false, "attempt_bot_unverified");
@@ -906,9 +906,9 @@ impl<'a> LiveReplay<'a> {
                 .await;
             match edited {
                 Ok(Some(message)) => message,
-                Err(Error::Unconfirmed(_)) if !required => return self.discard_translation(index),
+                Err(Error::Unconfirmed(_)) if !required => return self.finish_edits(index),
                 Ok(None) if self.cards()[index].pending.is_none() => {
-                    return self.discard_translation(index);
+                    return Ok(Progress::Complete);
                 }
                 Ok(None) => {
                     return Ok(Progress::Held(
@@ -1026,10 +1026,11 @@ impl<'a> LiveReplay<'a> {
         })
     }
 
-    fn discard_translation(&mut self, index: usize) -> Result<Progress, Error> {
+    fn finish_edits(&mut self, index: usize) -> Result<Progress, Error> {
         self.commit(|state| {
             let card = activity_card(state, index);
             card.pending = None;
+            card.desired = None;
             card.translated_payload = Some(card.payload.clone());
         })?;
         Ok(Progress::Complete)
@@ -1056,13 +1057,12 @@ impl<'a> LiveReplay<'a> {
             return Ok(Some(message));
         }
         let prior = self.cards()[index].pending.clone();
-        if current != Some(hash_echo(&previous.payload)) {
-            return Ok(None);
-        }
-        if prior
-            .as_ref()
-            .is_some_and(|write| write.attempt != Attempt::Prepared)
+        if current != Some(hash_echo(&previous.payload))
+            || prior
+                .as_ref()
+                .is_some_and(|write| write.attempt != Attempt::Prepared)
         {
+            self.finish_edits(index)?;
             return Ok(None);
         }
         let request = guarded(
@@ -1206,6 +1206,7 @@ pub(super) fn visible_cards(
         known.tool_ends.get(&first).is_some_and(|end| next <= *end)
             || (tools
                 && known.hidden_through.is_none_or(|end| first > end)
+                && known.seen.get(&(first, 0)) != Some(&None)
                 && !known.seen.contains_key(&(next, 0)))
     };
     let cards = output.render_with_speech(finished, &known.posted, join, |ordinal, end, text| {

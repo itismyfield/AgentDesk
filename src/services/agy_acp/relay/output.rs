@@ -17,7 +17,7 @@ use serde_json::{Map, Value, json};
 
 use super::{Entry, Record};
 use crate::domain::tool_summary::{
-    class, plain_tool_summary, shell_comment_split, text as safe_text, tool_key,
+    class, description_text, plain_tool_summary, shell_comment_split, text as safe_text, tool_key,
 };
 use crate::services::agy_acp::{
     dialect::Dialect,
@@ -182,13 +182,14 @@ impl Tool {
         if let Some(end) = raw["EndLine"].as_u64() {
             self.input.insert("EndLine".into(), end.into());
         }
-        let edit = |v: &Value| json!({"old_string":v["Target"],"new_string":v["Replacement"]});
+        let lines = |v: &Value| v.as_str().map(|text| "\n".repeat(text.lines().count()));
+        let edit = |v: &Value| json!({"old_string":lines(&v["Target"]),"new_string":lines(&v["Replacement"])});
         if let Some(edits) = raw["Edits"].as_array().filter(|a| !a.is_empty()) {
             self.input
                 .insert("edits".into(), edits.iter().map(edit).collect());
         }
         for (source, key) in [("Target", "old_string"), ("Replacement", "new_string")] {
-            if let Some(text) = raw[source].as_str() {
+            if let Some(text) = lines(&raw[source]) {
                 self.input.insert(key.into(), text.into());
             }
         }
@@ -291,6 +292,9 @@ impl Tool {
                     .as_deref()
                     .and_then(shell_comment_split)
                     .is_none()
+                && summary
+                    .as_str()
+                    .is_some_and(|text| description_text(text, true).is_some())
             {
                 fields.insert("description".into(), summary);
             }
