@@ -36,6 +36,8 @@ use crate::services::session_host::thread_host::order;
 use crate::services::turn_orchestrator::restart_operation::Operation;
 
 const FAILED: &str = "기존 세션의 종료를 확인하지 못했습니다.\n인사말 turn은 시작하지 못했습니다.";
+const KEPT: &str =
+    "터미널 엔진을 바꾸지 않았습니다. 기존 세션의 종료를 끝내지 못해 지금 세션이 이어집니다.";
 const UNMOVED: &str =
     "터미널 엔진을 바꾸지 않았습니다. 이어 갈 대화를 확인하지 못해 현재 세션을 그대로 둡니다.";
 const UNSAVED: &str =
@@ -95,6 +97,10 @@ where
     let target = match settled {
         Ok(target) => target,
         Err(response) => {
+            let response = match switch {
+                Some(_) => format!("터미널 엔진을 바꾸지 않았습니다.\n{response}"),
+                None => response,
+            };
             restart_gate::remember(&operation, response.clone());
             report(&provider, channel, (command, requester, ""), "refused");
             drop(gate);
@@ -110,6 +116,7 @@ where
     let (answer, answered) = tokio::sync::oneshot::channel::<()>();
     let (result, finished) = tokio::sync::oneshot::channel();
     let outcome = switch.as_ref().map(|switch| switch.outcome.clone());
+    let failed_text = if switch.is_some() { KEPT } else { FAILED };
     tokio::spawn(async move {
         let request = Request {
             shared,
@@ -123,7 +130,7 @@ where
         let (response, failed) = std::panic::AssertUnwindSafe(restart(request))
             .catch_unwind()
             .await
-            .unwrap_or_else(|_| (FAILED.into(), None));
+            .unwrap_or_else(|_| (failed_text.into(), None));
         // The detached worker remembers the result before delivery can resume.
         restart_gate::remember(&operation, response.clone());
         let ended = if failed.is_some() {
@@ -147,7 +154,7 @@ where
         }
         drop(gate);
     });
-    let said = say(finished.await.unwrap_or_else(|_| FAILED.into())).await;
+    let said = say(finished.await.unwrap_or_else(|_| failed_text.into())).await;
     drop(answer);
     said
 }
@@ -300,18 +307,18 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
     } = request;
     let epoch = Arc::new(epoch);
     let mailbox = shared.mailbox(channel);
+    let switching = switch.is_some();
     // The turn captured now decides whether the row's dispatch is this restart's to detach.
     let expected = match target.as_deref().filter(|target| target.live()) {
         Some(target) => {
             let expect = herdr_terminate::restart_recovery::expected_for_restart;
             match expect(&shared, &target.record, target.dispatch.clone()).await {
                 Ok(expected) => Some(expected),
-                Err(result) => return (failure(result), None),
+                Err(result) => return (refused(switching, failure(result)), None),
             }
         }
         None => None,
     };
-    let switching = switch.is_some();
     let mut seed = match switching {
         true => Err("a terminal switch needs no greeting".into()),
         false => Seed::of(&mailbox, &operation).await,
@@ -430,7 +437,7 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
             };
             (format!("{}\n{greeting}", applied.response()), None)
         }
-        Err(response) => (response, seed.filter(|_| own)),
+        Err(response) => (refused(switching, response), seed.filter(|_| own)),
     }
 }
 
@@ -1246,6 +1253,10 @@ async fn clear_selector(held: &RetiredExclusion, pool: &PgPool, id: i64) -> Appl
         Ok(true) => Applied::Cleared,
         Ok(false) | Err(_) => Applied::Failed,
     }
+}
+
+fn refused(switching: bool, response: String) -> String {
+    if switching { KEPT.into() } else { response }
 }
 
 fn failure(result: TerminationResult) -> String {

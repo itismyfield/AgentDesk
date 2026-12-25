@@ -2,7 +2,7 @@ use super::native_effects::{NativeEffectPorts, capture_evidence, drain_reactions
 use super::terminal_handler::native_supply::{
     check_origin, check_target,
     native_completion::persist_ticketless,
-    native_terminal::{exact_tail, unanswered},
+    native_terminal::{answered, exact_tail, unanswered},
     source_binding::{bind_channel_pending, channel_attempt as attempt},
     source_evidence,
 };
@@ -242,12 +242,12 @@ pub async fn settle_restart<R: Future<Output = Result<(), String>>>(
             continue;
         };
         let hash = attr.frame_class_hash.clone();
+        let originals: Vec<_> = attr.originals().collect();
         let ticket = store.native_ticket(&id).ok_or("missing restart input")?;
+        let source = ticket.source.clone();
         if pending
             || matches!(
-                store
-                    .effect_io(move || unanswered(ticket.source, &hash))
-                    .await,
+                store.effect_io(move || unanswered(source, &hash)).await,
                 Ok(Some(true))
             )
         {
@@ -255,15 +255,29 @@ pub async fn settle_restart<R: Future<Output = Result<(), String>>>(
             returned.map_err(store_error)?;
             (shared.router_ports.owner_wake)(shared, channel);
         } else {
-            for message in attr.originals() {
-                reply(message).await?;
+            if settle_answered(&mut store, &id, ticket).await.is_none() {
+                for message in originals {
+                    reply(message).await?;
+                }
+                super::native_control::cancel_attempt(&mut store, &id).await?;
             }
-            super::native_control::cancel_attempt(&mut store, &id).await?;
             drop(store);
             settle_ended(shared, &owner, &id, false).await?;
         }
     }
     Ok(())
+}
+
+async fn settle_answered(store: &mut ChannelStore, id: &AttemptId, ticket: Ticket) -> Option<()> {
+    let registrations = store.native_evidence_registrations();
+    let read = store.effect_io(move || answered(&ticket, &registrations));
+    let ended = read.await.ok()??;
+    let advanced = store.advance_source(id, &ended.ticket, ended.range.1);
+    advanced.await.ok()?;
+    let input = store.settlement().attempt(id)?;
+    let (command, capture) = capture_evidence(input, id, &ended, None, None, false).ok()?;
+    let settled = store.publish_effect(id.clone(), command, capture);
+    settled.await.ok()
 }
 
 pub async fn recover_ended(
