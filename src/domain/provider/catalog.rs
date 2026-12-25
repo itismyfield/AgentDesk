@@ -6,6 +6,38 @@ use super::{
     StreamJsonDialectId,
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SessionFile {
+    Projects,
+    Rollouts,
+    Conversations,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TuiSetting {
+    LiveTui,
+    RelaunchTui,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingMethod {
+    Hosted(TuiSetting),
+    AcpOption,
+}
+
+pub type Feature<T> = Result<T, &'static str>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SessionFeatures {
+    pub transcript: Feature<SessionFile>,
+    pub effort: Feature<SettingMethod>,
+    pub compact: Feature<ProviderCompactionAdapter>,
+    pub resume: Feature<SessionFile>,
+    pub fast: Feature<TuiSetting>,
+    pub usage: Feature<SessionFile>,
+    pub thinking: Feature<&'static str>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProviderDescriptor {
     pub id: &'static str,
@@ -16,7 +48,7 @@ pub struct ProviderDescriptor {
     pub default_channel_provider: bool,
     pub capabilities: ProviderCapabilities,
     pub execution_adapter: ProviderExecutionAdapter,
-    pub compaction_adapter: ProviderCompactionAdapter,
+    pub session_features: SessionFeatures,
     pub readiness_adapter: ProviderReadinessAdapter,
     pub default_behavior: ProviderDefaultBehavior,
     pub default_context_window: u64,
@@ -82,6 +114,11 @@ impl ProviderDescriptor {
     }
 }
 
+use SessionFile::{Conversations, Projects, Rollouts};
+use SettingMethod::{AcpOption, Hosted};
+use TuiSetting::{LiveTui, RelaunchTui};
+
+const VISIBLE_THINKING: Feature<&str> = Ok("완성된 공개 생각 줄");
 const PROVIDER_CATALOG: &[ProviderDescriptor] = &[
     ProviderDescriptor {
         id: "claude",
@@ -92,7 +129,15 @@ const PROVIDER_CATALOG: &[ProviderDescriptor] = &[
         default_channel_provider: true,
         capabilities: ProviderExecutionAdapter::Claude.supported_capabilities(),
         execution_adapter: ProviderExecutionAdapter::Claude,
-        compaction_adapter: ProviderCompactionAdapter::ClaudeEnvironment,
+        session_features: SessionFeatures {
+            transcript: Ok(Projects),
+            effort: Ok(Hosted(LiveTui)),
+            compact: Ok(ProviderCompactionAdapter::ClaudeEnvironment),
+            resume: Ok(Projects),
+            fast: Ok(LiveTui),
+            usage: Ok(Projects),
+            thinking: VISIBLE_THINKING,
+        },
         readiness_adapter: ProviderReadinessAdapter::Claude,
         default_behavior: ProviderDefaultBehavior {
             resume_without_reset: true,
@@ -114,7 +159,15 @@ const PROVIDER_CATALOG: &[ProviderDescriptor] = &[
         default_channel_provider: false,
         capabilities: ProviderExecutionAdapter::Codex.supported_capabilities(),
         execution_adapter: ProviderExecutionAdapter::Codex,
-        compaction_adapter: ProviderCompactionAdapter::CodexCli,
+        session_features: SessionFeatures {
+            transcript: Ok(Rollouts),
+            effort: Ok(Hosted(RelaunchTui)),
+            compact: Ok(ProviderCompactionAdapter::CodexCli),
+            resume: Ok(Rollouts),
+            fast: Ok(RelaunchTui),
+            usage: Ok(Rollouts),
+            thinking: VISIBLE_THINKING,
+        },
         readiness_adapter: ProviderReadinessAdapter::Codex,
         default_behavior: ProviderDefaultBehavior {
             resume_without_reset: true,
@@ -137,7 +190,15 @@ const PROVIDER_CATALOG: &[ProviderDescriptor] = &[
         capabilities: ProviderExecutionAdapter::StreamJsonCli(StreamJsonDialectId::Agy)
             .supported_capabilities(),
         execution_adapter: ProviderExecutionAdapter::StreamJsonCli(StreamJsonDialectId::Agy),
-        compaction_adapter: ProviderCompactionAdapter::AgyRecorded,
+        session_features: SessionFeatures {
+            transcript: Ok(Conversations),
+            effort: Ok(AcpOption),
+            compact: Ok(ProviderCompactionAdapter::AgyRecorded),
+            resume: Ok(Conversations),
+            fast: Err("Antigravity ACP에는 빠른 모드 설정이 없습니다."),
+            usage: Ok(Conversations),
+            thinking: VISIBLE_THINKING,
+        },
         readiness_adapter: ProviderReadinessAdapter::GenericBanner(StreamJsonDialectId::Agy),
         default_behavior: ProviderDefaultBehavior {
             resume_without_reset: true,
