@@ -115,7 +115,6 @@ pub mod services {
     pub mod memory;
     #[allow(dead_code)]
     pub mod message_outbox;
-    pub mod monitoring_store;
     pub mod observability;
     pub mod org_catalog;
     pub mod platform;

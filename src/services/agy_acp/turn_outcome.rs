@@ -45,6 +45,8 @@ static INVALID_THINKING_SIGNATURE: LazyLock<Regex> = LazyLock::new(|| {
         r"\bmessages\.\d+\.content\.\d+(?:\.thinking\.signature: Field required|: Invalid `signature` in `thinking` block)",
     )
 });
+static SAFETY_BLOCKED: LazyLock<Regex> =
+    LazyLock::new(|| re(r"response attempt was blocked by content safety filters"));
 static RESET_TIMESTAMP: LazyLock<Regex> =
     LazyLock::new(|| re(r#"\bquotaResetTimeStamp"?\s*:\s*"?([^\s\]",}]+)"#));
 static RESET_DELAY: LazyLock<Regex> = LazyLock::new(|| {
@@ -75,6 +77,7 @@ pub enum FailureClass {
     UsageLimit,
     ProviderError,
     PermissionError,
+    SafetyBlock,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,6 +126,7 @@ impl TurnFailure {
         match self.class {
             FailureClass::UsageLimit => FailureCause::Limit,
             FailureClass::PermissionError => FailureCause::Authentication,
+            FailureClass::SafetyBlock => FailureCause::Safety,
             _ if self.disposition == Disposition::Broken => FailureCause::Conversation,
             _ if code == UNAUTHENTICATED || code.starts_with("401") => FailureCause::Authentication,
             _ if self.retryable || code == "NOT_FOUND" || code.starts_with("404") => {
@@ -379,6 +383,12 @@ pub fn turn_failure(
     }
     if let Some(failure) = media_failure(&text, step.is_some_and(|s| s.reached_model)) {
         return Some(failure);
+    }
+    if SAFETY_BLOCKED.is_match(&text) {
+        return Some(TurnFailure::new(
+            FailureClass::SafetyBlock,
+            "Antigravity's content safety filters blocked this response.",
+        ));
     }
     let Some((http, message, status)) = api else {
         return Some(TurnFailure::new(

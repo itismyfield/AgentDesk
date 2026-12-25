@@ -43,7 +43,6 @@ pub(crate) use adk_engine::services::discord::inject_disposition;
 pub(crate) use adk_engine::services::discord::internal_api;
 mod model_catalog;
 mod model_picker_interaction;
-pub(crate) mod monitoring_status;
 pub(crate) use adk_runtime::services::discord::org_schema;
 #[cfg(test)]
 pub(crate) mod org_writer;
