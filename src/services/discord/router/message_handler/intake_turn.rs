@@ -561,6 +561,11 @@ pub(super) async fn handle_text_message(
             None
         };
 
+        #[cfg(all(test, unix))]
+        if super::super::intake_dispatch::boot_probe::dispatched(channel_id.get(), user_msg_id.get(), owner.is_some()) {
+            return pre_admission_control::handled_locally(owner).await;
+        }
+
         placeholder_handoff::refresh_bound_busy_notice(
             http,
             shared,
