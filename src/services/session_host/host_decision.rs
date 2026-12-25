@@ -88,19 +88,6 @@ fn provider_of_key(session_key: &str) -> Option<ProviderKind> {
     parsed(&identity.tmux_name).map(|(provider, _)| provider)
 }
 
-pub async fn input_runs_herdr(
-    pool: Option<&PgPool>,
-    token_hash: &str,
-    provider: &ProviderKind,
-    channel: u64,
-) -> bool {
-    let source = Source::Token(Some(token_hash));
-    matches!(
-        decide(pool, source, Some(provider), channel,).await,
-        ThreadLaunch::Herdr { .. }
-    )
-}
-
 /// How a thread's row is found: by its canonical identity under a token, or by a key in hand.
 #[derive(Clone, Copy)]
 enum Source<'a> {

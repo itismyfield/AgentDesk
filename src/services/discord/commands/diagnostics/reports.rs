@@ -11,7 +11,7 @@ use super::super::super::formatting::truncate_str;
 use super::super::super::runtime_store;
 use super::super::super::{
     Intervention, SharedData, channel_runs_turn, mailbox_queue_snapshots, mailbox_snapshot,
-    running_turn_channels,
+    settled_turn_channels,
 };
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::queued_head::compat::{self, SnapshotRead};
@@ -72,7 +72,10 @@ pub(in crate::services::discord) async fn build_health_report(
         .get(&channel_id)
         .cloned()
         .unwrap_or_default();
-    let running = running_turn_channels(shared, &mailbox_snapshots).await;
+    let running = settled_turn_channels(shared)
+        .await
+        .with_mailboxes(&mailbox_snapshots)
+        .channels;
     let active_request_count = running.len();
     let queued_channel_count = mailbox_snapshots
         .values()

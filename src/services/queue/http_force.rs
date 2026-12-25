@@ -5,13 +5,13 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use super::cancel_effects::herdr::{HERDR_TERMINATE, HerdrForceEffects, herdr_force_effects};
-use crate::db::dispatched_sessions::hosted_execution::http_force::herdr_execution;
+use crate::db::dispatched_sessions::hosted_execution::{
+    HostedRecord, HostedState, http_force::herdr_execution,
+};
 use crate::domain::session_identity::tmux_name_from_session_key;
 use crate::error::{AppError as ServiceError, AppResult as ServiceResult};
 use crate::services::provider::ProviderKind;
-use crate::services::session_forwarding::{
-    CancelTurnSessionInfo, load_cancel_turn_hosted, load_cancel_turn_session,
-};
+use crate::services::session_forwarding::{CancelTurnSessionInfo, load_cancel_turn_hosted};
 use crate::services::session_host::operation_policy::terminate_enabled;
 use crate::services::turn_orchestrator::{Expected, HttpTerminate};
 
@@ -23,14 +23,19 @@ pub(super) struct Selected {
     hosted: Option<Value>,
 }
 
+impl Selected {
+    pub(super) fn runs_herdr(&self) -> bool {
+        matches!(
+            HostedRecord::decode(self.hosted.as_ref()),
+            HostedRecord::Known(record) if record.state != HostedState::Retired
+        )
+    }
+}
+
 pub(super) async fn select(
     pool: &PgPool,
     channel_id: &str,
-    force: bool,
 ) -> ServiceResult<(Option<CancelTurnSessionInfo>, Option<Selected>)> {
-    if !force || !terminate_enabled() {
-        return Ok((load_cancel_turn_session(pool, channel_id).await?, None));
-    }
     let Some((info, row)) = load_cancel_turn_hosted(pool, channel_id).await? else {
         return Ok((None, None));
     };
@@ -52,7 +57,7 @@ pub(super) async fn herdr_force<R: HttpTerminate>(
         info,
         identity,
         hosted,
-    } = selected?;
+    } = selected.filter(|_| terminate_enabled())?;
     let registry = health_registry?;
     #[cfg(any(test, feature = "test-support"))]
     crate::services::dispatched_sessions::herdr_probe_tests::run_before_selection_probe().await;

@@ -306,7 +306,7 @@ async fn restarted_stop(
     expected: Option<&crate::services::agents::turn::AgentHerdrStop>,
 ) -> Option<CommandStop> {
     use super::codex_stop_delivery::{RestartedStop, stop_restarted};
-    use crate::services::session_host::host_decision::input_runs_herdr;
+    use crate::services::session_host::host_decision::{HostDecision, host_decision};
 
     if *provider == ProviderKind::Antigravity {
         if expected.is_some() {
@@ -321,10 +321,17 @@ async fn restarted_stop(
         };
     }
     let pool = shared.pg_pool.as_ref();
-    if !matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
-        || !input_runs_herdr(pool, &shared.token_hash, provider, channel.get()).await
-    {
+    if !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
         return None;
+    }
+    let token_hash = Some(shared.token_hash.as_str());
+    match host_decision(pool, token_hash, Some(provider), channel.get()).await {
+        HostDecision::Unconfigured => return None,
+        HostDecision::Hold(reason) => {
+            tracing::warn!(channel_id = channel.get(), %reason, "restarted stop host held");
+            return Some(CommandStop::HostRefused);
+        }
+        HostDecision::Herdr { .. } => {}
     }
     if !crate::services::tui_o::turn_mode::transcript_turns(channel.get()) {
         return Some(CommandStop::NoActiveTurn);
@@ -333,7 +340,7 @@ async fn restarted_stop(
         match stop_restarted(shared, provider, channel, expected).await {
             RestartedStop::Refused => CommandStop::HostRefused,
             RestartedStop::Idle => CommandStop::NoActiveTurn,
-            RestartedStop::Observed(sent) => CommandStop::Observed(sent),
+            RestartedStop::Stop(stop) => CommandStop::Herdr(stop),
         },
     )
 }

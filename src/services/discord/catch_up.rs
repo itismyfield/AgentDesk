@@ -634,7 +634,7 @@ async fn boot_active_channels(
     provider: &ProviderKind,
 ) -> HashSet<ChannelId> {
     if matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
-        return settled_turn_channels(shared).await;
+        return settled_turn_channels(shared).await.channels;
     }
     HashSet::new()
 }
