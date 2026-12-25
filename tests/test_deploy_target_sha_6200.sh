@@ -38,7 +38,7 @@ extract_target_validation() {
     ' "$DEPLOY_SH"
 }
 
-for fn in _verify_deploy_target_sha _verify_deploy_target_ci_green _check_repo_source_identity \
+for fn in _remote_freshness_required _fetch_deploy_source_sha _verify_deploy_target_sha _verify_deploy_target_ci_green _check_repo_source_identity \
     _check_repo_remote_freshness _deploy_peer_env_prelude _prepare_peer_binary _deploy_to_one_peer; do
     body="$(extract_function "$fn")"
     if [ -z "$body" ]; then
@@ -287,6 +287,34 @@ export AGENTDESK_DEPLOY_ALLOW_NON_MAIN=1
 run_gate "default ALLOW_NON_MAIN: non-main branch passes" 0 "" _check_repo_source_identity
 unset AGENTDESK_DEPLOY_ALLOW_NON_MAIN
 git -C "$LEADER" checkout --quiet main
+
+TRACKING_REF=refs/remotes/origin/main
+git -C "$LEADER" update-ref "$TRACKING_REF" "$SHA_B"
+: >"$LEADER/.git/$TRACKING_REF.lock"
+leader_at "$SHA_C"
+for DEPLOY_TARGET_SHA in "" "$SHA_C"; do
+    run_gate "locked tracking ref, target '${DEPLOY_TARGET_SHA}': source identity" 0 "origin/main=${SHA_C:0:12}" \
+        _check_repo_source_identity
+    run_gate "locked tracking ref, target '${DEPLOY_TARGET_SHA}': remote freshness" 0 "" \
+        _check_repo_remote_freshness
+done
+DEPLOY_TARGET_SHA=""
+leader_at "$SHA_B"
+run_gate "locked tracking ref: stale HEAD fails source identity" 1 "does not match origin/main" \
+    _check_repo_source_identity
+run_gate "locked tracking ref: stale HEAD fails remote freshness" 1 "is behind origin/main by 1 commit(s)" \
+    _check_repo_remote_freshness
+export AGENTDESK_DEPLOY_SKIP_REMOTE_FRESHNESS=1
+run_gate "SKIP_REMOTE_FRESHNESS: source identity reads the tracking ref" 0 "origin/main=${SHA_B:0:12}" \
+    _check_repo_source_identity
+unset AGENTDESK_DEPLOY_SKIP_REMOTE_FRESHNESS
+rm -f "$LEADER/.git/$TRACKING_REF.lock"
+leader_at "$SHA_C"
+run_gate "unlocked tracking ref: source identity" 0 "" _check_repo_source_identity
+run_gate "unlocked tracking ref: remote freshness" 0 "" _check_repo_remote_freshness
+[ "$(git -C "$LEADER" rev-parse "$TRACKING_REF")" = "$SHA_B" ] \
+    || fail_test "deploy freshness checks must not move $TRACKING_REF"
+git -C "$LEADER" update-ref "$TRACKING_REF" "$SHA_C"
 
 # --- 4. the target reaches peers ---------------------------------------------
 DEPLOY_PEER_ENV_CHECK="$(AGENTDESK_DEPLOY_TARGET_SHA="$SHA_B" _deploy_peer_env_prelude)"
