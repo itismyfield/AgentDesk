@@ -1,8 +1,6 @@
 //! The fast setting a launch hands its Claude TUI, read from the files the launch writes.
 use super::*;
 
-// The channel's fast setting rides in the one settings file beside the hooks and status line: on,
-// off, or standard speed when unset; the resumed session keeps its id.
 #[test]
 fn claude_tui_launch_carries_fast_beside_hooks_and_resume() {
     let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
