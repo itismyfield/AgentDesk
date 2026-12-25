@@ -17,7 +17,7 @@ use uuid::Uuid;
 use super::{WHY_LIMIT, end, excused, lane, submit, work};
 use crate::config::Config;
 use crate::db::projects::runs::{self, Open};
-use crate::domain::pipeline::{Executor, Outcome, Run, State};
+use crate::domain::pipeline::{Executor, Failure, Outcome, Run, State};
 use crate::services::process::{GroupStop, capture_group_output, configure_child_process_group};
 use crate::utils::format::safe_suffix;
 
@@ -206,6 +206,69 @@ impl Runner {
         Ok(input)
     }
 
+    async fn ci_evidence(&self, open: &Open, run: &Run, report: &Value) -> Option<Value> {
+        if run.executor.tool().map(String::as_str) != Some("ci_status")
+            || report["status"] != "ok"
+            || report["measures"]["required_failed"].as_u64().unwrap_or(0) == 0
+        {
+            return None;
+        }
+        let mut checked = report.clone();
+        if checked["measures"]["ci_failure_evidence"]["complete"] != true {
+            return None;
+        }
+        let evidence = &mut checked["measures"]["ci_failure_evidence"];
+        let Some(repo) = open.item.repo.as_deref().filter(|repo| !repo.is_empty()) else {
+            *evidence = Value::Null;
+            return Some(checked);
+        };
+        let failures =
+            serde_json::from_value::<Vec<Failure>>(report["failures"].clone()).unwrap_or_default();
+        let tests: BTreeSet<_> = failures.into_iter().flat_map(|by| by.tests).collect();
+        let tests: Vec<_> = tests.into_iter().collect();
+        let mut observations: Vec<_> = evidence["observations"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|by| {
+                by["source"] == "main"
+                    && by["repo"]
+                        .as_str()
+                        .is_some_and(|name| name.eq_ignore_ascii_case(repo))
+            })
+            .cloned()
+            .collect();
+        let seen: Result<Vec<(String, Uuid, Uuid, DateTime<Utc>)>, _> = sqlx::query_as(
+            "SELECT DISTINCT ON (t.test) t.test, r.id, i.uid, r.settled_at
+             FROM stage_runs r JOIN project_items i ON i.uid = r.item_uid
+             CROSS JOIN LATERAL jsonb_array_elements(CASE jsonb_typeof(r.failures)
+                 WHEN 'array' THEN r.failures ELSE '[]'::jsonb END) f
+             CROSS JOIN LATERAL jsonb_array_elements_text(CASE jsonb_typeof(f->'tests')
+                 WHEN 'array' THEN f->'tests' ELSE '[]'::jsonb END) t(test)
+             WHERE LOWER(i.repo) = LOWER($1) AND i.uid <> $2 AND i.eval IS NULL
+               AND r.owner = 'server' AND r.outcome = 'failed' AND r.executor->>'tool' = 'ci_status'
+               AND r.executor->>'type' = 'tool' AND r.verdict->'report'->>'status' = 'ok'
+               AND r.verdict->'report'->'measures'->'ci_failure_evidence'->>'complete' = 'true'
+               AND jsonb_typeof(r.verdict->'report'->'measures'->'required_failed') = 'number'
+               AND r.verdict->'report'->'measures'->'required_failed' > '0'::jsonb
+               AND r.settled_at >= NOW() - INTERVAL '24 hours' AND r.settled_at <= NOW()
+               AND t.test = ANY($3) ORDER BY t.test, r.settled_at DESC",
+        )
+        .bind(repo)
+        .bind(run.item_uid)
+        .bind(&tests)
+        .fetch_all(&self.pool)
+        .await;
+        match seen {
+            Ok(rows) => observations.extend(rows.into_iter().map(|(test, id, item, at)| json!({
+                "test": test, "repo": repo, "source": "item", "run_id": id, "item_uid": item, "failed_at": at
+            }))),
+            Err(error) => tracing::warn!(run = %run.id, %error, "project CI failure history unavailable"),
+        }
+        *evidence = json!({"complete": true, "repo": repo, "observations": observations});
+        Some(checked)
+    }
+
     async fn settle(
         &self,
         config: &Config,
@@ -222,10 +285,13 @@ impl Runner {
                 return lane::settle(&self.pool, config, open, run, report).await;
             }
             Ok(None) => "도구가 이 실행의 결과를 내지 않았습니다.".to_owned(),
-            Ok(Some(report)) => match submit(&self.pool, config, run, report).await? {
-                None => return Ok(()),
-                Some(refused) => refused,
-            },
+            Ok(Some(report)) => {
+                let checked = self.ci_evidence(open, run, report).await;
+                match submit(&self.pool, config, run, checked.as_ref().unwrap_or(report)).await? {
+                    None => return Ok(()),
+                    Some(refused) => refused,
+                }
+            }
         };
         end(&self.pool, config, run, Outcome::Errored, &why).await
     }

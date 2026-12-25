@@ -69,7 +69,7 @@ stages:
     run: {tool: image_generate, with: {aspect: "16:9"}}
     outputs: {frame: file}
     limit: 3
-    on_limit: best
+    on_limit: [retry, stop]
     timeout_min: 20
   - id: frame_check
     name: 정지 그림 규격 검사
