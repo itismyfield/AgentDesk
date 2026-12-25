@@ -193,7 +193,6 @@ async fn joined_input_gets_the_merged_answer_in_every_absorption_order() {
     }
 }
 
-/// An open Codex turn answers the message that opened it, then the message steered into it.
 #[tokio::test]
 async fn codex_answers_reply_to_the_opener_and_the_steered_message() {
     let mut f = Fixture::new();
