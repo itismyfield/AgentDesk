@@ -428,6 +428,15 @@ fn restarted_codex_stop_rechecks_hook_and_execution_floor() {
 
 #[test]
 fn a_restarted_herdr_turn_takes_one_stop_key_and_keeps_its_session_pg() {
+    stop_restarted_turns(&["cancel", "agent", "stale", "idle"]);
+}
+
+#[test]
+fn a_restarted_herdr_turn_without_a_judged_holder_refuses_its_cancel_pg() {
+    stop_restarted_turns(&["held", "unserved"]);
+}
+
+fn stop_restarted_turns(surfaces: &[&str]) {
     use crate::server::routes::{cancel_route_test_app, cancel_route_test_post};
     use crate::services::discord::health::HealthRegistry;
     use crate::services::discord::run_herdr_agent_stop;
@@ -442,7 +451,7 @@ fn a_restarted_herdr_turn_takes_one_stop_key_and_keeps_its_session_pg() {
     use std::sync::Arc;
 
     const AUTH: &str = "restarted-stop";
-    for surface in ["cancel", "agent", "stale", "idle", "held", "unserved"] {
+    for &surface in surfaces {
         with_cases(|case, _fx, runtime| {
             if surface == "idle" {
                 if case.provider != ProviderKind::Codex {
