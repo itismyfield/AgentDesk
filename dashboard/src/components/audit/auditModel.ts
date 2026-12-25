@@ -34,9 +34,9 @@ export function auditAgents<T extends BoundAgent & { name?: string | null; name_
   return includeTests ? [...real, ...listed.filter(isAuditTestAgent)] : real;
 }
 
-export function matchesAgent(agent: Pick<Agent, "id" | "name" | "name_ko" | "alias">, query: string): boolean {
+export function matchesAgent(agent: Pick<Agent, "id" | "name" | "name_ko">, query: string): boolean {
   const needle = query.trim().toLowerCase();
-  return !needle || [agent.id, agent.name, agent.name_ko, agent.alias].some((value) => value?.toLowerCase().includes(needle));
+  return !needle || [agent.id, agent.name, agent.name_ko].some((value) => value?.toLowerCase().includes(needle));
 }
 
 export type AuditState = "loading" | "ready" | "unavailable" | "unbound" | "error";
