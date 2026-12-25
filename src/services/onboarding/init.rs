@@ -156,6 +156,9 @@ impl PrimaryBot<'_> {
                 connect_agy_channel(&mut config, id);
             }
         }
+        if !crate::config::session_hosts::configure_onboarding_core(&mut config, self.provider) {
+            eprintln!("Claude/Codex 턴을 받으려면 hc 또는 rex와 그 기본 소켓을 하나 정해 주세요.");
+        }
         let rendered = crate::config::render_config_for_path(&path, &config)
             .map_err(|e| format!("Failed to render config {}: {e:#}", path.display()))?;
         Artifact::Secret

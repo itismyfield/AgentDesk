@@ -64,6 +64,13 @@ impl SessionHostsConfig {
         ]
     }
 
+    pub(super) fn cores_mut(&mut self) -> [(HostKind, &mut CoreSection); 2] {
+        [
+            (HostKind::HerdrCore, &mut self.herdr_core),
+            (HostKind::Rex, &mut self.rex),
+        ]
+    }
+
     pub(super) fn core_endpoints(&self) -> impl Iterator<Item = ChannelEndpoint> {
         self.cores().into_iter().flat_map(|(host, section)| {
             let endpoints = section.endpoints.iter();

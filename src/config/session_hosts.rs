@@ -60,6 +60,60 @@ pub(crate) fn validate(config: &Config) -> Result<BTreeMap<u64, ChannelEndpoint>
     Ok(validate_effective(&normalized(config)?)?.herdr)
 }
 
+pub fn configure_onboarding_core(config: &mut Config, provider: &str) -> bool {
+    if !matches!(provider, "claude" | "codex") || tui_binding_ids(config).flatten().next().is_none()
+    {
+        return true;
+    }
+    let hosts = &mut config.session_hosts;
+    if hosts.herdr.default_endpoint.is_some()
+        || hosts
+            .cores()
+            .iter()
+            .any(|(_, core)| core.default_endpoint.is_some())
+    {
+        return true;
+    }
+    let Some((kind, socket_path)) = crate::services::session_host::registry::onboarding_core()
+    else {
+        return false;
+    };
+    let node = config
+        .cluster
+        .instance_id
+        .clone()
+        .or_else(|| std::env::var("AGENTDESK_INSTANCE_ID").ok())
+        .map(|id| id.trim().to_owned())
+        .filter(|id| !id.is_empty())
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let Some((_, core)) = hosts
+        .cores_mut()
+        .into_iter()
+        .find(|(host, _)| *host == kind)
+    else {
+        return false;
+    };
+    let key = core
+        .endpoints
+        .iter()
+        .find(|(_, endpoint)| endpoint.execution_node.trim() == node)
+        .map(|(key, _)| key.clone())
+        .unwrap_or_else(|| {
+            let key = uuid::Uuid::new_v4().to_string();
+            core.endpoints.insert(
+                key.clone(),
+                CoreConfig {
+                    execution_node: node.clone(),
+                    socket_path,
+                },
+            );
+            key
+        });
+    core.default_endpoint = Some(key);
+    config.cluster.instance_id = Some(node);
+    true
+}
+
 fn validate_effective(config: &Config) -> Result<HostAssignments> {
     let mut assignments = configured_assignments(&config.session_hosts)?;
     let adapter = crate::services::session_host::policy::peer::SUPPORTED;
