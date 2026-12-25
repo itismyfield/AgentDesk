@@ -39,6 +39,7 @@ fn new_routine(name: &str, agent_id: Option<&str>, thread: Option<&str>) -> NewR
         status: None,
         execution_strategy: "persistent".to_string(),
         post_prompt: None,
+        source_message_url: None,
         schedule: Some("0 3 * * *".to_string()),
         next_due_at: Some(Utc::now() - Duration::minutes(5)),
         checkpoint: None,

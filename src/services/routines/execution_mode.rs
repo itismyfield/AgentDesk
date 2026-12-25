@@ -10,7 +10,7 @@ pub use provider_choice::ProviderChoice;
 pub use runner::RunnerSpec;
 use runner::validate_runner;
 
-const DEFINITION_CONSTRAINTS: [&str; 7] = [
+const DEFINITION_CONSTRAINTS: [&str; 8] = [
     "routines_execution_mode_check",
     "routines_runner_shape_check",
     "routines_script_ref_runner_check",
@@ -18,6 +18,7 @@ const DEFINITION_CONSTRAINTS: [&str; 7] = [
     "routines_headless_failure_notice_limit_check",
     "routines_model_requires_provider_check",
     "routines_wake_lifecycle_check",
+    "routines_source_message_requester_check",
 ];
 
 enum_labels!(
@@ -249,6 +250,7 @@ pub struct ClaimDefinitionRow {
     pub agent_id: Option<String>,
     pub discord_thread_id: Option<String>,
     pub post_prompt: bool,
+    pub source_message_url: Option<String>,
     pub wake_on_check: bool,
     pub one_shot: bool,
     pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
@@ -257,7 +259,7 @@ pub struct ClaimDefinitionRow {
 impl ClaimDefinitionRow {
     pub fn run_spec(&self) -> Value {
         let projection = self.definition.projection();
-        json!({
+        let mut spec = json!({
             "version": RUN_SPEC_VERSION,
             "execution_mode": projection.execution_mode,
             "effective_execution_mode": projection.effective_execution_mode,
@@ -267,7 +269,11 @@ impl ClaimDefinitionRow {
             "post_prompt": self.post_prompt,
             "wake_on_check": self.wake_on_check,
             "expires_at": self.expires_at,
-        })
+        });
+        if let Some(url) = &self.source_message_url {
+            spec["source_message_url"] = json!(url);
+        }
+        spec
     }
 }
 
