@@ -18,11 +18,12 @@ NET = 5000
 SLASH_COMMENTS = (".rs", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".go", ".swift", ".kt", ".java", ".c", ".h", ".cpp")
 HASH_COMMENTS = (".py", ".sh", ".bash", ".zsh", ".yml", ".yaml", ".toml", ".rb")
 EXCLUDE = (
-    "tests/*", "*/tests/*", "*_tests.rs", "*_test.rs", "*/fixtures/*", "*/testdata/*",
+    "tests/*", "*/tests/*", "*/fixtures/*", "*/testdata/*",
     "*.snap", "docs/*", "*.md", "scripts/lib_test_inventory_manifest.txt", "scripts/pg_test_lane_manifest.txt",
     "scripts/sql_execution_surface_inventory.json",
     "*/generated/*",
 )
+RUST_TEST_PATH = re.compile(r"(^|/)(tests?(/|\.rs$)|tests_[^/]*\.rs$|(benches|examples)/)|_tests?\.rs$|(^|[/_])test_support[/_.]")
 # A test_*.py name alone is not a test; tool code without test definitions counts as prod.
 PY_TEST_NAMES = ("*/test_*.py", "test_*.py")
 # Rows are glob<TAB>generation command<TAB>verification command, read from the head commit.
@@ -42,7 +43,7 @@ def git(repo, *args):
 
 
 def excluded(path):
-    return any(fnmatch.fnmatch(path, pat) for pat in EXCLUDE)
+    return any(fnmatch.fnmatch(path, pat) for pat in EXCLUDE) or (path.endswith(".rs") and bool(RUST_TEST_PATH.search(path)))
 
 
 def file_lines(batch, rev, path):
