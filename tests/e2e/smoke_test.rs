@@ -2041,10 +2041,7 @@ mod fake_discord {
                     t.slash("clear", "fixture-agy-clear").await,
                     t.slash("clear", "fixture-agy-clear-again").await,
                 ];
-                assert_eq!(
-                    replies,
-                    ["세션을 초기화했어요.\n대기 메시지 0건을 비웠어요."; 2]
-                );
+                assert_eq!(replies, ["세션을 초기화했어요."; 2]);
                 t.assert_inputs(&["prompt9824"]);
             },
             WAIT_CAP,

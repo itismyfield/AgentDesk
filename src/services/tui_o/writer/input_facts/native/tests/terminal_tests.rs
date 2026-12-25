@@ -131,6 +131,7 @@ fn native_8148_terminal_raw_eof_closes_only_the_open_run_at_the_capture_cursor()
             registrations_fingerprint: stamp.clone(),
             terminal: held.then(|| raw.clone()),
             evidence: vec![evidence.clone()],
+            running: Vec::new(),
             receipts: Vec::new(),
         };
         terminal::within(&observed, &evidence)
