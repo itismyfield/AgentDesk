@@ -102,3 +102,54 @@ fn stale_successor_callback_does_not_revive_withdrawn_seed() {
     let recorded = &seed["context"]["execution"]["metadata"]["restart_seed"]["successor_nonce"];
     assert_eq!(recorded, "mine");
 }
+
+fn verified(id: u64) -> PendingQueueItem {
+    let mut item = person(id);
+    item.merge_consecutive = true;
+    item.source_message_queued_generations = serde_json::from_value(json!([
+        {"message_id":id,"queued_generation":5,"verified_human":true}
+    ]))
+    .unwrap();
+    item
+}
+
+fn arrive(owner: &mut Owner, item: &PendingQueueItem) -> Result<Admitted, AdmitError> {
+    let ticket = Ticket::new(&format!("discord-{}", item.message_id)).unwrap();
+    Custody::with_ticket(item, ticket).advance(owner)
+}
+
+#[test]
+fn late_admitted_human_message_runs_in_sent_order() {
+    let _root = TestRuntimeRootGuard::new();
+    let mut owner = owner(11_138);
+    for id in [30, 20, 40, 10] {
+        assert_eq!(arrive(&mut owner, &verified(id)), Ok(Admitted::Queued));
+    }
+    assert_eq!(order(&owner), [10, 20, 30, 40]);
+    assert_eq!(owner.front().unwrap().1.message_id, 10);
+    let restored = Owner::adopt(owner.path.clone(), "scope-11138".into()).unwrap();
+    assert_eq!(order(&restored), [10, 20, 30, 40]);
+}
+
+#[test]
+fn late_human_message_never_overtakes_a_started_unit_or_a_bot() {
+    let _root = TestRuntimeRootGuard::new();
+    let mut owner = owner(11_139);
+    for id in [30, 40] {
+        assert_eq!(arrive(&mut owner, &verified(id)), Ok(Admitted::Queued));
+    }
+    let front = owner.front().unwrap();
+    owner.grant_front(&front).unwrap();
+    assert_eq!(arrive(&mut owner, &verified(20)), Ok(Admitted::Queued));
+    assert_eq!(order(&owner), [30, 20, 40]);
+    assert!(owner.claim_turn(30, &front).is_some());
+    assert_eq!(owner.followers().len(), 2);
+    assert_eq!(arrive(&mut owner, &verified(10)), Ok(Admitted::Queued));
+    assert_eq!(order(&owner), [30, 20, 40, 10]);
+    let mut bot = person(50);
+    bot.author_is_bot = true;
+    assert_eq!(arrive(&mut owner, &bot), Ok(Admitted::Queued));
+    assert_eq!(arrive(&mut owner, &verified(45)), Ok(Admitted::Queued));
+    assert_eq!(arrive(&mut owner, &verified(10)), Ok(Admitted::Duplicate));
+    assert_eq!(order(&owner), [30, 20, 40, 10, 50, 45]);
+}
