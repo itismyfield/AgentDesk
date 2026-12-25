@@ -1087,8 +1087,11 @@ mod tests {
         let stored = json!({"success": true, "id": 31});
 
         let first = call("one", "remember", "Family meal is at 18:00.");
-        let before = [decide(&first), decide(&first)];
+        let parallel = call("parallel", "remember", "Family meal is at 18:00.");
+        let before = [decide(&first), decide(&first), decide(&parallel)];
         end(&first, "completed", stored.clone());
+        end(&parallel, "completed", stored.clone());
+        let replayed = [decide(&first), decide(&parallel)];
         end(&first, "completed", stored.clone());
         let duplicate = call("two", "remember", "Family meal is at 18:00.");
         let denied = [decide(&duplicate), decide(&duplicate)];
@@ -1099,17 +1102,32 @@ mod tests {
             assert_eq!(decision.as_object().unwrap().len(), 2, "{decision}");
         }
         let allowed = json!({});
-        assert_eq!(before, [allowed.clone(), allowed.clone()]);
-        assert_eq!(decide(&first), allowed);
+        assert!(before.iter().all(|decision| *decision == allowed));
 
         let failed = call("three", "remember", "Family meal is at 19:00.");
         assert_eq!(decide(&failed), allowed);
-        end(&failed, "failed", stored);
+        end(&failed, "failed", stored.clone());
         let retry = call("four", "remember", "Family meal is at 19:00.");
         assert_eq!(decide(&retry), allowed);
 
-        end(&call("five", "amend", "Correction"), "failed", json!({}));
-        assert_eq!(decide(&duplicate), allowed);
+        let amend = call("five", "amend", "Correction");
+        assert_eq!(decide(&amend), allowed);
+        end(&amend, "failed", json!({}));
+        assert_eq!(decide(&first), allowed);
+        end(&first, "completed", stored.clone());
+        let after_amend = decide(&duplicate);
+        end(&duplicate, "completed", stored);
+        assert_eq!(decide(&amend), allowed);
+        end(&amend, "failed", json!({}));
+        let after_amend_replay = decide(&call("six", "remember", "Family meal is at 18:00."));
+        assert_eq!(
+            (replayed, after_amend, after_amend_replay),
+            (
+                [allowed.clone(), allowed.clone()],
+                allowed,
+                denied[0].clone()
+            )
+        );
         assert_eq!(relayed.get(), 0);
     }
 

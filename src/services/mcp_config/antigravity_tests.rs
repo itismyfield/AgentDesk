@@ -205,13 +205,22 @@ fn antigravity_keeps_configured_bearer_over_claude_headers_helper() {
                 .to_string(),
         );
         let hooks_path = home.join(".gemini/config/hooks.json");
-        let user_hooks = json!({"user":{"Stop":[{"command":"true"}]}});
+        let user_hooks = json!({
+            "user": {"Stop": [{"command": "true"}]},
+            "agentdesk-memento": {
+                "Stop": [{"command": "true"}],
+                "PreToolUse": [{"matcher": "run_command", "hooks": [{"command": "true"}]}],
+            },
+        });
         write(&hooks_path, &user_hooks.to_string());
         sync(&runtime).unwrap();
         let hooks = read(&hooks_path);
+        sync(&runtime).unwrap();
+        assert_eq!(read(&hooks_path), hooks);
         #[cfg(unix)]
         {
-            let gate = &hooks["agentdesk-memento"]["PreToolUse"][0];
+            let gates = hooks["agentdesk-memento"]["PreToolUse"].as_array().unwrap();
+            let gate = gates.last().unwrap();
             assert_eq!(gate["matcher"], "call_mcp_tool");
             let command = gate["hooks"][0]["command"].as_str().unwrap();
             assert!(
@@ -235,6 +244,11 @@ fn antigravity_keeps_configured_bearer_over_claude_headers_helper() {
         assert_eq!(entry["serverUrl"], server.url);
         assert!(entry.get("command").is_none() && entry.get("args").is_none());
         runtime.mcp_servers.clear();
+        #[cfg(unix)]
+        {
+            let _fault = crate::domain::atomic_write::rename_fault::Armed::new(&hooks_path);
+            assert!(sync(&runtime).is_err());
+        }
         sync(&runtime).unwrap();
         assert_eq!(read(&hooks_path), user_hooks);
     });
