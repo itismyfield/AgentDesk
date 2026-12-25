@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/services/tui_input/human_frame/history/v2_tests.rs -->
 <!-- doc-path-refs: removed policies/review-automation.cap.yaml scripts/check_policy_db_capabilities.py -->
 # #8276 커밋된 생성물 전수표와 처분 설계
 

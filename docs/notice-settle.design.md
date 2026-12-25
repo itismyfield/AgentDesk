@@ -1,4 +1,5 @@
 # Input notice evidence 정착 설계
+<!-- doc-path-refs: removed src/services/tui_input/human_frame/history/notice_owner.rs src/services/tui_input/human_frame/history/notice_owner/census.rs src/services/tui_input/human_frame/history/notice_owner/generation.rs src/services/tui_o/writer/actor/notice_resume_tests.rs -->
 
 기준: `79bebdd4eaa29b289bf88412825baa7d70a6ac77` (2026-11-13 12:00 KST main).
 정본 입력: `/home/example/adk/lane-runs/i8112/issue-and-comments.md` 전체.
@@ -39,7 +40,7 @@ relevant 99, sha256 약 300, pane_liveness 314+207, legacy-body-census-writer 73
 
 | 역할/진입점 | file:line | 읽거나 만드는 값·범위 / 경계 |
 |---|---|---|
-| Discord idle/turn 입력 프레임 | `src/services/discord/router/response_format.rs:161`; `src/services/tui_input/human_frame.rs:97`, `:109` | 일반 `[User: name (ID: digits)]`; idle과 plain inject가 같은 가시 bytes 사용 |
+| Discord idle/turn 입력 프레임 | `src/services/discord/router/response_format.rs:161`; `src/services/tui_input/human_frame.rs:97` | 일반 `[User: name (ID: digits)]`; idle과 plain inject가 같은 가시 bytes 사용 |
 | created execution의 첫 prompt 제출 | [T3 이전 fresh lifecycle](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude_tui/hosting/fresh_lifecycle.rs#L175); `src/services/discord/queue_io/input_owner/cold.rs:31`, `:51`, `:116` | prepare_history → owner permit consume → with_attempt 안에서 physical submit; native JSONL user row는 provider가 기록 |
 | owner 등록/재시작 동기화 | [기준 SHA의 `prepare_history`](https://github.com/itismyfield/AgentDesk/blob/79bebdd4eaa29b289bf88412825baa7d70a6ac77/src/services/turn_orchestrator/queued_head/v2/sources.rs#L158), [`sync_history`](https://github.com/itismyfield/AgentDesk/blob/79bebdd4eaa29b289bf88412825baa7d70a6ac77/src/services/turn_orchestrator/queued_head/v2/sources.rs#L214) | #9054 이후 폐지: 등록·재시작 동기화는 채널별 정산 저장소(`native_settlement`)가 맡고 공용 원장에는 쓰지 않는다 |
 | busy 주입 등록·영수증 collector | 현재 진입점: `src/services/claude_tui/busy_inject.rs`의 `inject_locked`·`await_receipt`; [기준 SHA의 기존 busy 등록·`collect_receipt`](https://github.com/itismyfield/AgentDesk/blob/79bebdd4eaa29b289bf88412825baa7d70a6ac77/src/services/claude_tui/busy_inject.rs#L596-L646); [기준 SHA의 `Registry::receipt`](https://github.com/itismyfield/AgentDesk/blob/79bebdd4eaa29b289bf88412825baa7d70a6ac77/src/services/tui_input/human_frame/history/v2.rs#L566) | enqueue 영수증과 native user/command UUID 영수증은 구별됨 |

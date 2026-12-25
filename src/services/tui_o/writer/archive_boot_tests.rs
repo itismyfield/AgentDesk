@@ -1022,10 +1022,7 @@ mod retired_native {
                 }
             }
             let cursor = writer.store().cursor(&source).unwrap();
-            let fingerprint =
-                crate::services::tui_o::shadow::capture::Fingerprint::path(&source).unwrap();
             assert!(!cursor.retired);
-            assert!(sources.notice_projection(cursor, &fingerprint).is_some());
             assert_eq!(h.port.posts(), ["one new tail"]);
         }
     }

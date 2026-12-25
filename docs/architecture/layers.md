@@ -398,7 +398,8 @@ C8은 C7에서 보류한 23개와 같은 history 가족에 새로 생긴 3개를
 history의 notice_owner는 파일·metadata·registry 실행을
 소유하므로 adapter다. history 저장 본체와 실행 자식도 adapter이며, 주어진 snapshot을
 비교하는 collision과 raw 문자열을 decode·변환하는 migration은 foundation으로 둔다.
-이 두 leaf의 파일·lock 실행은 부모 registry가 소유한다.
+이 두 leaf의 파일·lock 실행은 부모 registry가 소유한다. #9054에서 공용 입력 기록과 함께
+notice_owner·collision·migration을 지웠고, history에는 틀 해시와 원본 대조, 입력 시도 범위만 남았다.
 
 routine/예약 owner_input과 routine custody는 admission 상태별 실행 유지·관찰·재시도·
 종결을 조립하는 application이다. queued_head V2의 우선순위·권한·원본 보존·시작 실패

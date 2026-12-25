@@ -125,15 +125,12 @@ pub(in crate::services::discord) fn cold_attempt(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn input_9054_without_its_channel_owner_sends_no_key_and_ignores_the_shared_ledger() {
+async fn input_9054_without_its_channel_owner_sends_no_key() {
     use crate::services::discord::queue_io::input_owner::recovery::recover_owner;
     use std::sync::atomic::{AtomicBool, Ordering};
     let guard = crate::config::TestRuntimeRootGuard::new();
     let root = guard.path().canonicalize().unwrap();
-    let ledger = root.join("runtime/injected_frames.json");
-    std::fs::create_dir_all(ledger.parent().unwrap()).unwrap();
-    let broken = "{\"version\":3,\"live\":[";
-    std::fs::write(&ledger, broken).unwrap();
+    std::fs::create_dir_all(root.join("runtime")).unwrap();
     for (provider, channel) in [("claude", 90_540_901_u64), ("codex", 90_540_902)] {
         let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
         let mailbox = shared.mailbox(ChannelId::new(channel));
@@ -187,7 +184,7 @@ async fn input_9054_without_its_channel_owner_sends_no_key_and_ignores_the_share
         assert_eq!(
             recovered,
             Ok(0),
-            "{provider}: recovery read the shared ledger"
+            "{provider}: recovery owned an unowned input"
         );
         let kept = mailbox
             .v2_request(|slot| slot.as_ref().ok_or("no owner")?.json())
@@ -195,11 +192,6 @@ async fn input_9054_without_its_channel_owner_sends_no_key_and_ignores_the_share
             .unwrap();
         assert!(kept["head_injection"].is_null(), "{provider}: {kept}");
         assert_eq!(kept["items"][0]["message_id"], id, "{provider}: {kept}");
-        assert_eq!(
-            std::fs::read_to_string(&ledger).unwrap(),
-            broken,
-            "{provider}"
-        );
     }
 }
 
