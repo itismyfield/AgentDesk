@@ -105,7 +105,7 @@ describe("Step2ProviderVerification", () => {
     await act(async () => root.unmount());
   });
 
-  it("localizes the CLI list in English and supports a configured gemini CLI", async () => {
+  it("localizes the CLI list in English and supports a configured agy CLI", async () => {
     const container = document.createElement("div");
     document.body.appendChild(container);
     const root = createRoot(container);
@@ -117,11 +117,11 @@ describe("Step2ProviderVerification", () => {
           btnPrimary={ONBOARDING_WIZARD_STYLES.btnPrimary}
           btnSecondary={ONBOARDING_WIZARD_STYLES.btnSecondary}
           checkingProviders={false}
-          providerBots={[{ provider: "gemini", token: "tok-g", botInfo: null }]}
+          providerBots={[{ provider: "antigravity", token: "tok-g", botInfo: null }]}
           goToStep={() => undefined}
           isKo={false}
           onCheckProviders={async () => undefined}
-          providerStatuses={{ gemini: { installed: true, logged_in: true, version: "2.1.0" } }}
+          providerStatuses={{ antigravity: { installed: true, logged_in: true, version: "1.6.4" } }}
           providersReady={true}
           stepBox={ONBOARDING_WIZARD_STYLES.stepBox}
           stepHeadingRef={createRef<HTMLHeadingElement>()}
@@ -132,7 +132,7 @@ describe("Step2ProviderVerification", () => {
 
     expect(container.textContent).toContain("AI Provider Verification");
     const list = container.querySelector('[aria-label="CLI provider readiness"]')!;
-    expect(list.textContent).toBe("Gemini CLI2.1.0Ready");
+    expect(list.textContent).toBe("Antigravity CLI1.6.4Ready");
 
     await act(async () => root.unmount());
   });

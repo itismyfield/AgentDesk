@@ -97,7 +97,7 @@ impl SessionTranscriptEvent {
 
 pub struct FinalMessage<'a> {
     pub text: &'a str,
-    pub result_event_index: usize,
+    pub result_event_index: Option<usize>,
     pub assistant_event_index: Option<usize>,
 }
 
@@ -127,7 +127,22 @@ pub fn headless_final_message<'a>(
         .iter()
         .enumerate()
         .filter(|(_, event)| is(event, "result"));
-    let (index, result) = results.next().ok_or(ResultMissing)?;
+    let Some((index, result)) = results.next() else {
+        if provider != "claude" {
+            return Err(ResultMissing);
+        }
+        let (index, text) = last_successful_reply(events)
+            .filter(|(_, text)| !text.trim().is_empty())
+            .ok_or(ResultMissing)?;
+        if is_no_reply_only(text) {
+            return Err(NoReply);
+        }
+        return Ok(FinalMessage {
+            text,
+            result_event_index: None,
+            assistant_event_index: Some(index),
+        });
+    };
     if results.next().is_some()
         || events[index + 1..].iter().any(|event| {
             is(event, "error")
@@ -162,24 +177,14 @@ pub fn headless_final_message<'a>(
     if provider != "codex" {
         return Ok(FinalMessage {
             text,
-            result_event_index: index,
+            result_event_index: Some(index),
             assistant_event_index: None,
         });
     }
 
     let before_result = &events[..index];
-    let (assistant_index, assistant) = before_result
-        .iter()
-        .enumerate()
-        .rfind(|(_, event)| {
-            ["assistant", "user", "tool_use", "tool_result", "error"]
-                .iter()
-                .any(|kind| is(event, kind))
-        })
-        .ok_or(ResultUnverified)?;
-    let answer = successful_assistant_text(assistant)
-        .ok_or(ResultUnverified)?
-        .trim();
+    let (assistant_index, answer) = last_successful_reply(before_result).ok_or(ResultUnverified)?;
+    let answer = answer.trim();
     if answer.is_empty() {
         return Err(ResultMissing);
     }
@@ -203,9 +208,19 @@ pub fn headless_final_message<'a>(
     }
     Ok(FinalMessage {
         text: answer,
-        result_event_index: index,
+        result_event_index: Some(index),
         assistant_event_index: Some(assistant_index),
     })
+}
+
+fn last_successful_reply(events: &[Value]) -> Option<(usize, &str)> {
+    let (index, last) = events.iter().enumerate().rfind(|(_, event)| {
+        matches!(
+            event.get("kind").and_then(Value::as_str),
+            Some("assistant" | "user" | "tool_use" | "tool_result" | "error")
+        )
+    })?;
+    successful_assistant_text(last).map(|text| (index, text))
 }
 
 fn successful_assistant_text(event: &Value) -> Option<&str> {
