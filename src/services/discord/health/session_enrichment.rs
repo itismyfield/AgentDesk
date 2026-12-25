@@ -11,18 +11,6 @@ use crate::services::session_host::{
 };
 pub(super) const WATCHER_STATE_DESYNC_STALE_MS: i64 = 30_000;
 
-/// #5071 relay-tail S1 (I-4): one channel's relay coordinate, read once.
-pub(super) fn observe_coord_frontier(
-    shared: &SharedData,
-    channel: ChannelId,
-) -> CoordFrontierObservation {
-    CoordFrontierObservation::observe(shared.tmux_relay_coords.get(&channel).map(|coord| {
-        coord
-            .confirmed_end_offset
-            .load(std::sync::atomic::Ordering::Acquire)
-    }))
-}
-
 #[derive(Debug)]
 pub(super) struct SessionEnrichment {
     pub attached: bool,

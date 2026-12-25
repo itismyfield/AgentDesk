@@ -170,19 +170,10 @@ pub async fn schedule_pending_queue_drain_after_cancel(
     }
 }
 
-/// Merge the disk queue inside the actor and restore its role override after an actual response.
 pub(super) async fn hydrate_pending_queue_from_disk(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
 ) -> Result<HydratePendingQueueResult, MailboxRefusal> {
-    let result =
-        discord::mailbox_hydrate_pending_queue_from_disk(shared, provider, channel_id).await?;
-    if let Some(alt_channel_id) = result.restored_override {
-        shared
-            .dispatch
-            .role_overrides
-            .insert(channel_id, alt_channel_id);
-    }
-    Ok(result)
+    discord::mailbox_hydrate_pending_queue_from_disk(shared, provider, channel_id).await
 }

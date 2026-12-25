@@ -133,14 +133,13 @@ fn health_handler_actor_and_db_share_one_deadline() {
     );
     let slow_runtime = parked_runtime();
     parked_turn(&slow_runtime, &claude, slow);
-    let (db, addr, _barrier) = main.block_on(async {
+    let stalled_runtime = parked_runtime();
+    parked_turn(&stalled_runtime, &claude, thread);
+    let (db, addr) = main.block_on(async {
         nameless_turn(&claude, normal).await;
-        nameless_turn(&claude, thread).await;
-        claude.dispatch.thread_parents.insert(normal, thread);
-        let barrier = claude.mailboxes.install_health_barrier_for_test(thread);
         let db = Db::start(RTT, 8).await;
         let addr = serve(&db.pool, registry.clone()).await;
-        (db, addr, barrier)
+        (db, addr)
     });
     let _slow = Driver::answer_from(slow_runtime, Duration::from_millis(800));
     main.block_on(async {
@@ -151,16 +150,13 @@ fn health_handler_actor_and_db_share_one_deadline() {
         assert_eq!(entry["has_cancel_token"], true);
         let failures = read_failures(&body);
         assert!(
-            failures.contains(&(
-                "claude".to_string(),
-                normal.get(),
-                "thread_proof".to_string()
-            )),
+            failures.contains(&("claude".to_string(), thread.get(), "snapshot".to_string())),
             "{failures:?}"
         );
         assert_eq!(failures.len(), 1, "{failures:?}");
         // The actor reads ran to the deadline, so the bulk session read had nothing left.
-        for channel in [slow, thread, normal] {
+        assert!(mailbox(&body, "claude", thread).is_none());
+        for channel in [slow, normal] {
             let row = mailbox(&body, "claude", channel).unwrap();
             let message = row["session_lookup_error"]["message"]
                 .as_str()

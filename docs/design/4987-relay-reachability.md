@@ -363,7 +363,7 @@ HEAD            dd46cc807
 |---|---|---|---|
 | `RelayHealthSnapshot` (23필드) | `health::unpaired_active_token::build_relay_health_snapshot` | `/api/health/detail`, 분류기, 복구 플래너 | 구조 스냅샷 |
 | `relay_stall_state` | `relay_health::RelayStallClassifier::classify`, 호출부 `health::snapshot::{watcher_state_snapshot_for_shared, build_health_snapshot_with_options}` | `relay_recovery::decision::plan_relay_recovery`, `health::stall_liveness` 판단 로그, `health::relay_auto_heal::apply_orphan_pending_token_cleanup` | 구조 이상 8분류 |
-| `desynced` | `health/session_enrichment.rs` (`SessionEnrichment::desynced`), 호출 `snapshot.rs:584`, `:758` | 분류기 `relay_health.rs:160-166`, 워치독 coverage | **capture offset과 confirmed-end offset의 격차** |
+| `desynced` | `health/session_enrichment.rs` (`SessionEnrichment::desynced`), 호출 `health::snapshot::watcher_state_snapshot_for_shared`, `health::snapshot::health_observation::channel_entries` | 분류기 `relay_health.rs:160-166`, 워치독 coverage | **capture offset과 confirmed-end offset의 격차** |
 | `capture_lagged` | `session_enrichment.rs:129-136` | `desynced` | 위와 동일. **`inflight_state_present` 필수 조건** |
 | `last_capture_offset` | `session_enrichment.rs:103-113` → `capture_coordinate_for_path()` `session_enrichment.rs` | `desynced`, `unread_bytes` | **인플라이트 행의 `output_path`를 `fs::metadata`한 파일 크기** |
 | `last_relay_offset` | `session_enrichment.rs:86-102` — `tmux_relay_coords[ch].confirmed_end_offset` | `desynced`, 스냅샷 | I4 confirmed-end 워터마크 (인메모리 atomic) |

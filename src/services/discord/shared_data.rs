@@ -38,10 +38,6 @@ pub struct SharedData {
     /// `shared.restart.<original field name>`.
     pub restart: RestartLifecycle,
     pub turn_finalizer: Arc<turn_finalizer::TurnFinalizer>,
-    /// #3479 Item 3 — dispatch intake/routing state: the intake dedup cache, the
-    /// parent→dispatch-thread map, and the per-thread role/model override map.
-    /// Field declarations and docs live on `shared_state::DispatchRoutingState`;
-    /// call sites access the members via `shared.dispatch.<original field name>`.
     pub dispatch: DispatchRoutingState,
     /// Set to true after Discord gateway ready event fires.
     pub bot_connected: std::sync::atomic::AtomicBool,
@@ -141,15 +137,11 @@ impl SharedData {
     pub fn queue_persistence_context(
         &self,
         provider: &crate::domain::provider::ProviderKind,
-        channel_id: ChannelId,
     ) -> crate::services::turn_orchestrator::QueuePersistenceContext {
         crate::services::turn_orchestrator::QueuePersistenceContext::new(
             provider,
             &self.token_hash,
-            self.dispatch
-                .role_overrides
-                .get(&channel_id)
-                .map(|id| id.value().get()),
+            None,
         )
     }
 
@@ -345,8 +337,6 @@ pub fn make_shared_data_for_tests_with_ports(
         turn_finalizer: turn_finalizer::TurnFinalizer::spawn(),
         dispatch: DispatchRoutingState {
             intake_dedup: dashmap::DashMap::new(),
-            thread_parents: dashmap::DashMap::new(),
-            role_overrides: dashmap::DashMap::new(),
         },
         bot_connected: std::sync::atomic::AtomicBool::new(false),
         overrides: SessionOverrideState {

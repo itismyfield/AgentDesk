@@ -90,7 +90,6 @@ pub struct PendingQueueSourceTextSegment {
 pub struct PendingDispatchMarker {
     pub channel_id: ChannelId,
     pub intervention: Intervention,
-    pub restored_override: Option<ChannelId>,
 }
 
 fn pending_queue_root() -> Option<PathBuf> {
@@ -828,23 +827,18 @@ fn pending_queue_items_to_interventions(
 }
 
 /// Only reads files in this bot's token-namespaced subdirectory.
-/// Returns `(queues, dispatch_role_overrides)` so the caller can restore both.
 pub fn load_pending_queues(
     provider: &ProviderKind,
     token_hash: &str,
-) -> (
-    HashMap<ChannelId, Vec<Intervention>>,
-    HashMap<ChannelId, ChannelId>,
-) {
+) -> HashMap<ChannelId, Vec<Intervention>> {
     let loaded = load_pending_queues_checked(provider, token_hash);
     queued_recovery::report_recovery(provider, token_hash, &loaded);
-    (loaded.queues, loaded.overrides)
+    loaded.queues
 }
 
 #[derive(Default)]
 pub struct PendingQueueRecovery {
     pub(crate) queues: HashMap<ChannelId, Vec<Intervention>>,
-    pub(crate) overrides: HashMap<ChannelId, ChannelId>,
     pub(crate) quarantined: Vec<(ChannelId, queued_recovery::QuarantineReason)>,
     /// V2 files whose retained inputs no owner owes and that hold nothing else; logged, not restored.
     pub(crate) v2_idle: Vec<ChannelId>,
@@ -866,12 +860,11 @@ pub fn load_pending_dispatch_markers(
         .filter_map(|entry| {
             let path = entry.ok()?.path();
             let channel_id = ChannelId::new(pending_dispatch_marker_channel_id(&path)?);
-            let (intervention, restored_override) =
+            let (intervention, _) =
                 load_channel_pending_dispatch_marker(provider, token_hash, channel_id)?;
             Some(PendingDispatchMarker {
                 channel_id,
                 intervention,
-                restored_override,
             })
         })
         .collect()
