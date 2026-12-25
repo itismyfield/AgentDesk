@@ -1,54 +1,22 @@
 use crate::services::provider_auth::ProviderAuthSpec;
 
-use super::{ProviderCapabilities, ProviderDefaultBehavior, ProviderKind};
+use super::ProviderKind;
 pub use crate::domain::provider::{
-    ProviderCatalogEntry, ProviderCompactionAdapter, ProviderExecutionAdapter,
-    ProviderReadinessAdapter, StreamJsonDialectId, public_provider_catalog,
+    ProviderCatalogEntry, ProviderExecutionAdapter, ProviderReadinessAdapter, StreamJsonDialectId,
+    public_provider_catalog,
 };
 use crate::domain::provider::{ProviderDescriptor, provider_catalog};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProviderRegistryEntry {
-    pub id: &'static str,
-    pub aliases: &'static [&'static str],
-    pub display_name: &'static str,
-    pub cli_init_label: &'static str,
-    pub channel_suffix: Option<&'static str>,
-    pub default_channel_provider: bool,
-    pub capabilities: ProviderCapabilities,
-    pub execution_adapter: ProviderExecutionAdapter,
-    pub compaction_adapter: ProviderCompactionAdapter,
-    pub readiness_adapter: ProviderReadinessAdapter,
-    pub default_behavior: ProviderDefaultBehavior,
-    pub default_context_window: u64,
-    pub context_window_known: bool,
-    pub supports_restricted_tool_policy: bool,
-    pub supports_tui_hosting: bool,
-    pub system_prompt_transport: &'static str,
+    descriptor: &'static ProviderDescriptor,
     pub auth: ProviderAuthSpec,
 }
 
-impl ProviderRegistryEntry {
-    const fn from_descriptor(value: ProviderDescriptor, auth: ProviderAuthSpec) -> Self {
-        Self {
-            id: value.id,
-            aliases: value.aliases,
-            display_name: value.display_name,
-            cli_init_label: value.cli_init_label,
-            channel_suffix: value.channel_suffix,
-            default_channel_provider: value.default_channel_provider,
-            capabilities: value.capabilities,
-            execution_adapter: value.execution_adapter,
-            compaction_adapter: value.compaction_adapter,
-            readiness_adapter: value.readiness_adapter,
-            default_behavior: value.default_behavior,
-            default_context_window: value.default_context_window,
-            context_window_known: value.context_window_known,
-            supports_restricted_tool_policy: value.supports_restricted_tool_policy,
-            supports_tui_hosting: value.supports_tui_hosting,
-            system_prompt_transport: value.system_prompt_transport,
-            auth,
-        }
+impl std::ops::Deref for ProviderRegistryEntry {
+    type Target = ProviderDescriptor;
+    fn deref(&self) -> &ProviderDescriptor {
+        self.descriptor
     }
 }
 
@@ -59,30 +27,30 @@ const CODEX_AUTH_PATHS: &[&str] = &["~/.codex/auth.json"];
 const CODEX_AUTH_ENV: &[&str] = &["OPENAI_API_KEY"];
 const CODEX_AUTH_CHECK: &[&str] = &["codex", "auth", "status"];
 const PROVIDER_REGISTRY: &[ProviderRegistryEntry] = &[
-    ProviderRegistryEntry::from_descriptor(
-        provider_catalog()[0],
-        ProviderAuthSpec {
+    ProviderRegistryEntry {
+        descriptor: &provider_catalog()[0],
+        auth: ProviderAuthSpec {
             credential_paths: CLAUDE_AUTH_PATHS,
             env_keys: CLAUDE_AUTH_ENV,
             auth_check_argv: Some(CLAUDE_AUTH_CHECK),
         },
-    ),
-    ProviderRegistryEntry::from_descriptor(
-        provider_catalog()[1],
-        ProviderAuthSpec {
+    },
+    ProviderRegistryEntry {
+        descriptor: &provider_catalog()[1],
+        auth: ProviderAuthSpec {
             credential_paths: CODEX_AUTH_PATHS,
             env_keys: CODEX_AUTH_ENV,
             auth_check_argv: Some(CODEX_AUTH_CHECK),
         },
-    ),
-    ProviderRegistryEntry::from_descriptor(
-        provider_catalog()[2],
-        ProviderAuthSpec {
+    },
+    ProviderRegistryEntry {
+        descriptor: &provider_catalog()[2],
+        auth: ProviderAuthSpec {
             credential_paths: &[],
             env_keys: &[],
             auth_check_argv: None,
         },
-    ),
+    },
 ];
 
 pub fn provider_registry() -> &'static [ProviderRegistryEntry] {
@@ -109,20 +77,5 @@ pub(super) fn resolve_kind_runtime_path(kind: &ProviderKind) -> Option<String> {
         ProviderKind::Codex => crate::services::codex::resolve_codex_path(),
         ProviderKind::Antigravity => crate::services::platform::resolve_agy_binary().resolved_path,
         ProviderKind::Unsupported(_) => None,
-    }
-}
-
-impl ProviderRegistryEntry {
-    pub fn matches_id_or_alias(&self, normalized: &str) -> bool {
-        self.id == normalized || self.aliases.iter().any(|alias| *alias == normalized)
-    }
-
-    pub fn kind(&self) -> Option<ProviderKind> {
-        Some(match self.id {
-            "claude" => ProviderKind::Claude,
-            "codex" => ProviderKind::Codex,
-            "antigravity" => ProviderKind::Antigravity,
-            _ => return None,
-        })
     }
 }

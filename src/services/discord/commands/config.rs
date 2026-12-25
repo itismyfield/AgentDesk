@@ -99,10 +99,6 @@ pub(in crate::services::discord) async fn effective_provider_for_channel(
         .unwrap_or_else(|| provider.clone())
 }
 
-pub(in crate::services::discord) fn native_fast_mode_supported(provider: &ProviderKind) -> bool {
-    matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
-}
-
 pub(in crate::services::discord) fn session_toggle_reset_line(reset_pending: bool) -> &'static str {
     if reset_pending {
         "다음 사용자 턴 시작 전 세션 리셋이 필요합니다(맥락 소실). 리셋 후 새 세션에 반영됩니다."
