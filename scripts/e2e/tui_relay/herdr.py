@@ -674,7 +674,7 @@ def _run(driver, scenario, args, client, run_id, result):
                 driver.run_assertion(spec, window=window, record=result, enabled_features=enabled, run_id=run_id,
                                      provider=driver.cell_provider(args.cell), observation_context=observation_context)
                 if window.deleted_ids and not {"autonomous_background_turn", "deliver_result"} & spec.keys():
-                    driver.run_assertion(spec, window=window.without_deleted(), record=copy.deepcopy(result),
+                    driver.run_assertion(spec, window=driver.without_deleted(window), record=copy.deepcopy(result),
                                          enabled_features=enabled, run_id=run_id,
                                          provider=driver.cell_provider(args.cell), observation_context=observation_context)
             except assertions.AssertionError:

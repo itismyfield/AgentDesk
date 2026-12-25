@@ -923,6 +923,12 @@ def _message_debug_summary(message: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def without_deleted(window: assertions.Window) -> assertions.Window:
+    return replace(window,
+        messages=[m for m in window.messages if str(m.get("id")) not in window.deleted_ids],
+        raw_messages=[m for m in window.raw_messages if str(m.get("id")) not in window.deleted_ids])
+
+
 def ingest_snapshot(
     client: Any, channel_id: str, window: assertions.Window, *, after_id: str,
     ingest: Callable[[list[dict[str, Any]]], None],
@@ -949,7 +955,7 @@ def _update_record_window_snapshot(
     record: dict[str, Any],
     window: assertions.Window,
 ) -> None:
-    window = window.without_deleted()
+    window = without_deleted(window)
     record["relay_count"] = len(window.messages)
     record["raw_count"] = len(window.raw_messages)
     record["message_updates"] = len(window.message_updates)
@@ -2794,7 +2800,7 @@ def run_one_cell(
         revalidation = {"assertions": [], "passed": False}
         trace_key = "revalidated_after_idle" if post_idle else "revalidated_after_recheck"
         record.setdefault(trace_key, []).append(revalidation)
-        final_view = window.without_deleted() if post_idle else window
+        final_view = without_deleted(window) if post_idle else window
         for previous in record["assertions"]:
             spec = previous["spec"]
             if post_idle and any(key in spec for key in (
