@@ -171,6 +171,12 @@ impl ThreadTurnRuntime {
     }
 
     pub(crate) async fn wait_start_ready(&self) -> Result<(), &'static str> {
+        crate::services::tui_o::cutover::claimed_child_input(self.channel.get()).map_err(
+            |error| {
+                tracing::warn!(channel_id = self.channel.get(), %error, "thread start input held");
+                "thread_output_unready"
+            },
+        )?;
         let ready = self.check_ready().await;
         #[cfg(unix)]
         if ready == Err("thread_output_unready") {

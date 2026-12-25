@@ -920,6 +920,16 @@ async fn a_herdr_claude_root_restarted_after_ended_legacy_sessions_posts_only_ne
 }
 
 #[cfg(unix)]
+fn clear_session_temp_files(tmux: &str) {
+    use crate::services::tmux_common as tc;
+    let fence = tc::runtime_hint_fence::RuntimeHintFence::acquire(tmux).unwrap();
+    session_host::with_tmux_source_authority(tmux, |authority| {
+        tc::cleanup_session_temp_files_under_source_authority(authority, tmux, &fence)
+    })
+    .unwrap();
+}
+
+#[cfg(unix)]
 async fn restarted_after_a_legacy_clear(ch: u64, legacy: Vec<u8>) {
     use crate::services::tmux_common::spawn_markers::{
         read_generation_file_mtime_ns, stamp_spawn_markers,
@@ -938,7 +948,7 @@ async fn restarted_after_a_legacy_clear(ch: u64, legacy: Vec<u8>) {
             );
             stamp_spawn_markers(&tmux, None).unwrap();
             assert_ne!(read_generation_file_mtime_ns(&tmux), 0);
-            crate::services::tmux_common::cleanup_session_temp_files(&tmux);
+            clear_session_temp_files(&tmux);
             assert_eq!(read_generation_file_mtime_ns(&tmux), 0);
             Some(source_id_for(SESSION, &old).unwrap())
         },
@@ -984,7 +994,7 @@ async fn a_cleared_legacy_pending_with_written_output_holds_a_herdr_claude_roots
                 payload_transcript_path: Some(written.display().to_string()),
             };
             binds.bind(root, "cleared-launch", pending);
-            crate::services::tmux_common::cleanup_session_temp_files(&tmux);
+            clear_session_temp_files(&tmux);
             None
         },
         |_, _| (),

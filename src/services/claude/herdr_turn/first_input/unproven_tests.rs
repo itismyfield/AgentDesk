@@ -226,7 +226,7 @@ fn owner_outcome(cases: &[(Case, u64)]) {
                 // The readiness budget runs out on the leaf's own thread.
                 let budget = Some(Duration::from_millis(450));
                 composer::READY_WAIT_FOR_TESTS.with(|wait| wait.set(budget));
-                let result = guarded_outcome::capture_preparation(|| {
+                let result = guarded_outcome::capture_preparation_value(|| {
                     let (sender, receiver) = std::sync::mpsc::channel();
                     let result =
                         write_for_test(&session, None, attached, &frame, &sender, None).map(drop);
