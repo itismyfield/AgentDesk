@@ -62,8 +62,8 @@ impl Adapter {
             request.nonce,
             request.text,
         );
-        let who = ("claude", request.session, request.nonce, request.author);
-        if history::register(who, request.transcript, offset, &frame).is_err() {
+        let who = ("claude", request.session, request.nonce);
+        if history::v2::validate_prepared_frame(who, request.transcript, offset, &frame).is_err() {
             return Err(BusyReport::not_sent(Veto::LoadFailed, None));
         }
         if owner_input::ready_payload().is_err() {
