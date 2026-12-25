@@ -3756,7 +3756,7 @@
         "type": "string"
       },
       "one_shot": {
-        "description": "End after one run. Set it for a one-time reminder with next_due_at and no schedule: stopping it then removes it, while a recurring routine is only paused. Requires agent_id and execution_mode channel or thread",
+        "description": "End after one run. Always true for prompt without schedule. Set it for a one-time reminder with next_due_at and no schedule: stopping it then removes it, while a recurring routine is only paused. Requires agent_id and execution_mode channel or thread",
         "location": "body",
         "required": false,
         "type": "boolean"
@@ -3768,7 +3768,7 @@
         "type": "boolean"
       },
       "prompt": {
-        "description": "Nonblank agent input (8 KiB UTF-8 maximum); requires agent_id and schedule or next_due_at. Do not supply script_ref, runner, check_input, wake_on_check, hook, or script mode. No shell command execution",
+        "description": "Nonblank agent input (8 KiB UTF-8 maximum); requires agent_id and schedule or next_due_at. Without schedule it always runs once. Do not supply script_ref, runner, check_input, wake_on_check, hook, or script mode. No shell command execution",
         "location": "body",
         "required": false,
         "type": "string"
@@ -3872,7 +3872,7 @@
         "type": "object"
       },
       "schedule": {
-        "description": "Set @every duration or 5-field cron, or pass null to clear it",
+        "description": "Set @every duration or 5-field cron, or pass null to clear it. A prompt routine without schedule runs once",
         "location": "body",
         "required": false,
         "type": "string|null"

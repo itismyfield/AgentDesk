@@ -8,10 +8,10 @@ use sha2::{Digest, Sha256};
 
 use super::{
     RoutineAction,
+    execution_mode::PROMPT,
     trigger::{CHECK_OUTPUT_LIMIT, CHECK_TIMEOUT, capture},
 };
 
-pub const PROMPT: &str = "builtin/prompt";
 const WEB: &str = "builtin/watch-web";
 const BUILD: &str = "builtin/watch-build";
 const MAIL: &str = "builtin/watch-mail";

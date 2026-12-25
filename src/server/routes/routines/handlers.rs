@@ -271,7 +271,7 @@ pub async fn attach_routine(
     State(state): State<AppState>,
     Json(mut body): Json<AttachRoutineBody>,
 ) -> AppResult<(StatusCode, HeaderMap, Json<Value>)> {
-    use crate::services::routines::builtin_check::PROMPT;
+    use crate::services::routines::execution_mode::PROMPT;
     let store = routine_store(&state)?;
     if body.post_prompt == Some(None) {
         return Err(unprocessable("post_prompt cannot be cleared".into()));
@@ -287,9 +287,8 @@ pub async fn attach_routine(
             || body.check_input.is_some()
             || body.wake_on_check.is_some()
             || body.hook.is_some()
-            || body.execution_mode.as_deref() == Some("script")
         {
-            return Err(unprocessable("prompt cannot be combined with script_ref, runner, check_input, wake_on_check, hook or execution_mode: script".into()));
+            return Err(unprocessable("prompt cannot be combined with script_ref, runner, check_input, wake_on_check or hook".into()));
         }
         if body
             .agent_id
@@ -300,6 +299,9 @@ pub async fn attach_routine(
             return Err(unprocessable(
                 "prompt requires agent_id and schedule or next_due_at".into(),
             ));
+        }
+        if body.schedule.is_none() {
+            body.one_shot = Some(true);
         }
         body.script_ref = Some(PROMPT.into());
         body.execution_mode.get_or_insert_with(|| "channel".into());

@@ -2,7 +2,7 @@
 use super::super::execution_mode::DEFAULT_HEADLESS_FAILURE_NOTICE_LIMIT;
 use super::super::{
     action::without_engine_state,
-    execution_mode::{RunnerSpec, map_definition_write_error},
+    execution_mode::{PROMPT, RunnerSpec, map_definition_write_error},
 };
 use super::{
     DateTime, ExecutionDefinition, NewRoutine, ProviderChoice, Result, RoutineLifecycle,
@@ -158,6 +158,7 @@ impl RoutineStore {
                 execution_strategy = CASE WHEN $18::text IS NOT NULL THEN 'fresh'
                                           ELSE COALESCE($3, execution_strategy) END,
                 schedule = CASE WHEN $4 THEN $5 ELSE schedule END,
+                one_shot = one_shot OR ($4 AND $5::text IS NULL AND script_ref IS NOT DISTINCT FROM $28),
                 next_due_at = CASE WHEN $6 THEN $7 ELSE next_due_at END,
                 checkpoint = CASE
                     WHEN NOT $8 THEN checkpoint
@@ -225,6 +226,7 @@ impl RoutineStore {
         .bind(patch.post_prompt)
         .bind(patch.source_message_url.is_some())
         .bind(patch.source_message_url.flatten())
+        .bind(PROMPT)
         .fetch_optional(&*self.pool)
         .await
         .map_err(|e| map_definition_write_error(format!("patch routine {routine_id}"), e))
