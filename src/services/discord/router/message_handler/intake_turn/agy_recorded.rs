@@ -804,6 +804,20 @@ mod tests {
         bot
     }
 
+    async fn resend_answered(shared: &Arc<SharedData>, channel: ChannelId, message: MessageId) {
+        use crate::services::discord::{
+            mailbox_enqueue_intervention, queue_io::input_owner::ingress::ADOPTS,
+        };
+        use crate::test_support::wait::{WAIT_CAP, await_within};
+        let input = waiting_input(shared, message, "same input".into());
+        let queued =
+            mailbox_enqueue_intervention(shared, &ProviderKind::Antigravity, channel, input);
+        assert!(ADOPTS.scope(true, queued).await.enqueued);
+        let settled = joined(shared, channel, message.get());
+        await_within(settled, WAIT_CAP).await;
+        assert_channel_free(shared, channel, &[]).await;
+    }
+
     async fn steer_person(
         shared: &Arc<SharedData>,
         request: &crate::services::discord::health::turn_deliver::HumanInputRequest,
@@ -1758,7 +1772,10 @@ mod tests {
                 "completed delivery still holds channel {channel}"
             );
             assert!(crate::services::agy_acp::recorded_steering::active(channel.get()).is_none());
-            if restart {
+            if restart && bot.is_some() {
+                Box::pin(resend_answered(&shared, channel, original)).await;
+                assert_eq!(*sink.0.lock().unwrap(), delivered);
+            } else if restart {
                 let (outcome, notices) = Box::pin(reenter(
                     &shared,
                     root.path(),

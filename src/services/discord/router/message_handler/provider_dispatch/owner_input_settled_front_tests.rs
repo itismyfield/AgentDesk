@@ -706,7 +706,7 @@ async fn acp_owner(message: u64) -> AcpOwner {
     acp_owner_with(message, None).await
 }
 
-async fn acp_owner_with(message: u64, context: Option<Value>) -> AcpOwner {
+async fn acp_owner_with(message: u64, kept: Option<Value>) -> AcpOwner {
     use crate::services::discord::queue_io::input_owner::admission::{
         Admission, AdmissionTicket, admit, admit_with_context,
     };
@@ -734,8 +734,8 @@ async fn acp_owner_with(message: u64, context: Option<Value>) -> AcpOwner {
     }))
     .unwrap();
     let ticket = AdmissionTicket::new();
-    let admitted = match context {
-        Some(context) => admit_with_context(&mailbox, &item, ticket, context).await,
+    let admitted = match kept {
+        Some(kept) => admit_with_context(&mailbox, &item, ticket, kept).await,
         None => admit(&mailbox, &item, ticket).await,
     };
     assert!(matches!(admitted, Admission::Accepted(_)));
