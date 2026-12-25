@@ -471,6 +471,7 @@ async fn rate_limit_ingest_serves_four_accounts_without_direct_login_pg() {
     fixture.drop().await;
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn tracker_adapter_moves_default_to_an_earlier_sampled_account_pg() {
     use std::os::unix::fs::PermissionsExt;
