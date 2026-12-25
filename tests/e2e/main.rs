@@ -321,7 +321,8 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 config["runtime"]["herdr_terminate_enabled"] = json!(true);
             }
             if name == "default-node" {
-                config["cluster"] = json!({"enabled":true,"instance_id":"single-node",
+                config["cluster"] = json!({"enabled":true,"role":"hub","instance_id":"single-node",
+                    "gateway_preferred_instance_id":"single-node",
                     "intake_routing":{"enabled":true,"mode":"enforce"}});
                 fs::create_dir_all(r.join("home/.claude")).unwrap();
                 fs::write(
