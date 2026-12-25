@@ -110,13 +110,12 @@ fn visible_thinking_realtime_idle_and_rewind_recovery_post_once() {
             "v5 replay must recover text without backfilling historical thinking"
         );
 
-        let mut buffer = tail.clone();
         let mut response = String::new();
         let mut state = crate::services::session_backend::StreamLineState::new();
         let mut tools =
             crate::services::discord::turn_finalizer::transcript_lines::WatcherToolState::new();
         crate::services::discord::turn_finalizer::transcript_lines::process_watcher_lines(
-            &mut buffer,
+            &tail,
             &mut state,
             &mut response,
             &mut tools,

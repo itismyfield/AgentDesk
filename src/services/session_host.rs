@@ -120,6 +120,8 @@ pub use herdr_gate::{
 };
 #[cfg_attr(not(test), allow(unused_imports))]
 pub use herdr_registry::registry as herdr_endpoints;
+#[cfg(unix)]
+pub use herdr_registry::unrecorded_launch_may_run;
 // Dormant: activation constructs it for a configured endpoint.
 #[cfg(unix)]
 #[cfg_attr(not(test), allow(unused_imports))]
