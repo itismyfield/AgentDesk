@@ -866,13 +866,22 @@ mod agent_telemetry {
                 "agy",
                 None,
                 AGY_CHANNEL,
-                json!([{"kind": "tool_use", "tool_name": "Bash"}]),
+                json!([{"kind": "tool_use", "tool_name": "Bash", "offset_ms": 500, "exec_ms": 22_168}]),
+            ),
+            (
+                "codex",
+                Some(AGENT),
+                "855500000000000002",
+                json!([
+                    {"kind": "task", "tool_name": "CommandExecution", "offset_ms": 100, "exec_ms": 250},
+                    {"kind": "task", "tool_name": "McpToolCall"},
+                ]),
             ),
             (
                 "unowned",
                 None,
                 "855500000000000009",
-                json!([{"kind": "tool_use", "tool_name": "Bash"}]),
+                json!([{"kind": "tool_use", "tool_name": "Bash", "offset_ms": 0, "exec_ms": 7_000}]),
             ),
         ] {
             sqlx::query(
@@ -966,10 +975,10 @@ mod agent_telemetry {
         let working = edge + minutes(90 + 30 + 10);
         let waiting = minutes(30 + 15) + (end - at(1_430)).num_milliseconds();
         let idle = minutes(420 - 130 - 30);
-        assert!(split.get("tool_calls_ms").is_none(), "{split}");
         for (key, expected) in [
             ("window_ms", 86_400_000),
             ("working_ms", working),
+            ("tool_calls_ms", 600_000 + 22_168 + 250),
             ("tool_calls_count", 3),
             ("waiting_human_ms", waiting),
             ("idle_ms", idle),
@@ -983,13 +992,14 @@ mod agent_telemetry {
         assert_eq!(split["window_ms"], accounted_ms);
         assert_eq!(
             split["coverage"],
-            json!({"turns_count": 5, "tool_timed_count": 1, "tool_untimed_count": 2,
+            json!({"turns_count": 5, "tool_timed_count": 2, "tool_untimed_count": 1,
                    "decisions_count": 3})
         );
         let (_, _, week) = fetch(AGENT, "time-split?window=7d", None).await;
         assert_eq!(week["window_ms"], 604_800_000);
         assert_eq!(week["working_ms"], minutes(120 + 130));
         let (_, _, blank) = fetch("i8555-blank", "time-split", None).await;
+        assert_eq!(blank["tool_calls_ms"], 0);
         assert_eq!(blank["tool_calls_count"], 0);
         assert_eq!(
             (&blank["idle_ms"], &blank["unknown_ms"]),
