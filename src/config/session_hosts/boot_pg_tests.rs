@@ -259,6 +259,31 @@ fn boot_entries_select_approved_hosts_pg() {
                 },
             );
         }
+        let restores_quota = entry != "cli" && scenario == "first";
+        let _tmp = restores_quota.then(|| _root.set_value("TMPDIR", root.to_str().unwrap()));
+        let account_quota = || {
+            use crate::services::turn_summary_line::quota::snapshot;
+            snapshot("claude", 41, None, Some("before-boot"), Some("boot-quota"), true).quota
+        };
+        if restores_quota {
+            let now = chrono::Utc::now().timestamp();
+            let data = serde_json::json!({"buckets": [
+                {"name": "5h", "used": 13, "limit": 100, "reset": now + 18_000}
+            ]});
+            sqlx::query("INSERT INTO rate_limit_cache (provider,profile_id,data,fetched_at) VALUES ('claude','boot-account',$1,$2)")
+                .bind(data.to_string())
+                .bind(now - 30)
+                .execute(&pool)
+                .await
+                .unwrap();
+            crate::services::tmux_common::write_claude_session_auth(
+                "boot-quota",
+                "before-boot",
+                "boot-account",
+            )
+            .unwrap();
+            assert!(account_quota().is_none());
+        }
         let passed_pool = (scenario != "no-pool").then_some(&pool);
         if entry == "cli" {
             crate::cli::herdr::install_observation_hosts(&candidate, &pool)
@@ -275,6 +300,12 @@ fn boot_entries_select_approved_hosts_pg() {
             crate::bootstrap::prepare_and_install_boot_snapshots(&candidate, passed_pool)
                 .await
                 .unwrap();
+        }
+        if restores_quota {
+            assert!(
+                account_quota().is_some(),
+                "{entry} boot must restore the stored account quota"
+            );
         }
         if matches!(scenario, "first" | "unchanged" | "unchanged-not-durable") {
             session_hosts::with_boot(|boot| {

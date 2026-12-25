@@ -1108,28 +1108,112 @@ mod subagent_card_regressions {
         ));
     }
 
+    async fn observe_at(
+        owner: Arc<crate::services::discord::SharedData>,
+        source: u64,
+        parent: &Path,
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> bool {
+        use crate::services::discord::subagent_card::observe_for_tests;
+        if let Some(task) = observe_for_tests(owner, ChannelId::new(source), parent, at) {
+            await_within(task, WAIT_CAP).await.unwrap();
+            true
+        } else {
+            false
+        }
+    }
+
+    #[tokio::test]
+    async fn subagent_card_owner_change_does_not_repost_launch() {
+        use crate::services::discord::status_panel_orphan_store::subagent_cards;
+        use crate::services::discord::subagent_card::forget_observation_for_tests;
+        use crate::services::discord::test_fixtures::rest_for_test;
+
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        for (channel, lost_access) in [(871_555, false), (871_556, true)] {
+            let old_bot = discord(channel, lost_access.then_some("PATCH")).await;
+            let new_bot = discord(channel, None).await;
+            let old_owner = crate::services::discord::make_shared_data_for_tests();
+            let old_token = old_owner.token_hash.clone();
+            let mut new_owner = crate::services::discord::make_shared_data_for_tests();
+            Arc::get_mut(&mut new_owner)
+                .unwrap()
+                .set_token_hash_for_test("second-owner");
+            let since = chrono::Utc::now() - chrono::Duration::seconds(2);
+            let at = (since + chrono::Duration::seconds(1)).to_rfc3339();
+            let mut parent = tempfile::NamedTempFile::new().unwrap();
+            append(
+                &mut parent,
+                "first",
+                &at,
+                json!({"status":"async_launched","agentId":"child"}),
+            );
+            let old_rest = rest_for_test(old_bot.http.clone());
+            assert!(observe_at(old_owner, channel, parent.path(), since).await);
+            assert_eq!(
+                card_writes(old_bot.successful_requests_for(channel)).len(),
+                1
+            );
+            drop(old_rest);
+
+            let _new_rest = rest_for_test(new_bot.http.clone());
+            assert!(observe_at(new_owner.clone(), channel, parent.path(), since).await);
+            let reposted = card_writes(new_bot.requests_for(channel));
+            assert!(reposted.is_empty(), "{reposted:?}");
+
+            append(
+                &mut parent,
+                "first",
+                &at,
+                json!({"agentId":"child","totalToolUseCount":3}),
+            );
+            append(
+                &mut parent,
+                "second",
+                &at,
+                json!({"status":"async_launched","agentId":"other"}),
+            );
+            assert!(observe_at(new_owner, channel, parent.path(), since).await);
+            let posted = card_writes(new_bot.requests_for(channel));
+            assert!(
+                matches!(&posted[..], [call] if call.starts_with("POST") && call.contains("진행 중")),
+                "{posted:?}"
+            );
+            let kept = card_writes(old_bot.successful_requests_for(channel));
+            if lost_access {
+                assert_eq!(kept.len(), 1, "{kept:?}");
+            } else {
+                assert!(
+                    matches!(&kept[1..], [call] if call.starts_with("PATCH")
+                        && call.contains("완료") && call.contains("도구 3회")),
+                    "{kept:?}"
+                );
+            }
+            assert!(subagent_cards(&old_token).is_empty());
+            assert!(subagent_cards("second-owner").contains(&(channel, 871_491)));
+            forget_observation_for_tests(
+                ChannelId::new(channel),
+                parent.path(),
+                serenity::MessageId::new(871_491),
+            );
+        }
+    }
+
     #[tokio::test]
     async fn subagent_card_restart_keeps_pre_since_card_and_applies_its_late_notice() {
+        restarted_card_takes_its_late_notice(false).await;
+    }
+
+    #[tokio::test]
+    async fn subagent_card_restart_preserves_notice_on_identical_replacement() {
+        restarted_card_takes_its_late_notice(true).await;
+    }
+
+    async fn restarted_card_takes_its_late_notice(replace_parent: bool) {
         use crate::services::discord::status_panel_orphan_store as store;
-        use crate::services::discord::subagent_card::{
-            forget_observation_for_tests, observe_for_tests,
-        };
+        use crate::services::discord::subagent_card::forget_observation_for_tests;
         use crate::services::discord::test_fixtures::rest_for_test;
         use adk_discord::services::discord::subagent_events::{Event, read_events};
-
-        async fn observe_at(
-            owner: Arc<crate::services::discord::SharedData>,
-            source: u64,
-            parent: &Path,
-            at: chrono::DateTime<chrono::Utc>,
-        ) -> bool {
-            if let Some(task) = observe_for_tests(owner, ChannelId::new(source), parent, at) {
-                await_within(task, WAIT_CAP).await.unwrap();
-                true
-            } else {
-                false
-            }
-        }
 
         const SOURCE: u64 = 871_552;
         const PARENT: u64 = 871_553;
@@ -1273,6 +1357,11 @@ mod subagent_card_regressions {
             json!({"kind":"task-notification"}),
             "<tool-use-id>first</tool-use-id><status>completed</status><usage><tool_uses>3</tool_uses><subagent_tokens>4321</subagent_tokens><duration_ms>4000</duration_ms></usage>",
         )).unwrap();
+        if replace_parent {
+            let copy = dir.path().join("parent-copy.jsonl");
+            std::fs::copy(parent.path(), &copy).unwrap();
+            std::fs::rename(&copy, parent.path()).unwrap();
+        }
         let fresh = read_events(parent.path(), None, since).unwrap();
         assert!(matches!(
             &fresh.events[..],
@@ -1831,13 +1920,13 @@ mod subagent_card_regressions {
                 serde_json::from_str(&calls[1][calls[1].find('{').unwrap()..]).unwrap();
             let parts = &body["components"][0]["components"];
             if boxed {
-                let text = "**Scout**\n-# 백그라운드 서브에이전트 · 완료 · <t:1:R>";
+                let text = "**Scout**\n-# 백그라운드 서브에이전트 · 완료 · 1초";
                 assert_eq!(parts[0]["content"], text);
                 assert_eq!(parts[1]["components"][0]["custom_id"], "kept");
                 assert_eq!(body["components"][0]["accent_color"], 0x2ECC71);
                 assert!(body.get("content").is_none());
             } else {
-                let content = format!("**백그라운드 서브에이전트 · {status}**");
+                let content = format!("**백그라운드 서브에이전트 · {status}** · 1초");
                 assert_eq!(body["content"], content);
                 assert!(body.get("components").is_none());
             }
