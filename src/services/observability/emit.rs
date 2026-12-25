@@ -11,8 +11,7 @@ use super::{
     QueuedQualityEvent, WorkerMessage, runtime,
 };
 
-#[allow(clippy::too_many_arguments)]
-pub fn emit_turn_finished_with_dispatch_kind(
+pub fn emit_turn_finished(
     provider: &str,
     channel_id: u64,
     session_key: Option<&str>,
@@ -20,10 +19,8 @@ pub fn emit_turn_finished_with_dispatch_kind(
     outcome: &str,
     duration_ms: i64,
     tmux_handoff: bool,
-    dispatch_kind: Option<&str>,
 ) {
     let normalized_outcome = normalize_string(outcome);
-    let dispatch_kind = dispatch_kind.and_then(normalize_string);
     let is_success = matches!(
         normalized_outcome.as_deref(),
         Some("completed") | Some("tmux_handoff")
@@ -48,7 +45,7 @@ pub fn emit_turn_finished_with_dispatch_kind(
         json!({
             "duration_ms": duration_ms.max(0),
             "tmux_handoff": tmux_handoff,
-            "dispatch_kind": dispatch_kind.as_deref(),
+            "dispatch_kind": null,
         }),
     );
 }

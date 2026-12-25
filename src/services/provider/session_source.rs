@@ -1,5 +1,3 @@
-//! The provider of a session from structured evidence; a display name is not decoded.
-
 use super::ProviderKind;
 use crate::domain::session_identity::naming::recorded_provider;
 
