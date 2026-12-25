@@ -1248,6 +1248,7 @@ struct PollCalls {
     terminals: Vec<Terminal>,
     offers: Vec<Result<bool, String>>,
     proofs: Vec<Evidence>,
+    receipts: Vec<Result<ReceiptReply, String>>,
 }
 
 struct PollProbe {
@@ -1324,7 +1325,11 @@ impl EvidencePort for PollProbe {
         current: Observation,
         origin: NoticeOrigin,
     ) -> PortReply<'_, Result<ReceiptReply, String>> {
-        self.port.receipt(observed, current, origin)
+        Box::pin(async move {
+            let result = self.port.receipt(observed, current, origin).await;
+            self.calls.lock().unwrap().receipts.push(result.clone());
+            result
+        })
     }
 
     fn abstain(
@@ -2396,18 +2401,18 @@ async fn native_9054_expired_withdrawals_complete_without_outbox_pg() {
 
 #[tokio::test]
 async fn an_ended_input_stops_its_receipt_retry_once_the_channel_moves_to_another_source_pg() {
-    use super::native_redesign_red::{r3_boot, r3_poll};
+    use super::native_redesign_red::{r3_boot, r3_poll, stop_shared};
     use crate::services::tui_o::writer::binding::{BindingRecord, BindingTarget};
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let root = runtime.path().canonicalize().unwrap();
     let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let shared = r3_boot(&root, &authority, &pool, 1);
+    let mut shared = r3_boot(&root, &authority, &pool, 1);
     let channel = 84_680_047;
     let frames = root.join("runtime/moved.json");
     let target = effect_target(&root);
-    let (f, id, _owner) = effect_fixture(&shared, &frames, channel, false, target).await;
+    let (f, id, owner) = effect_fixture(&shared, &frames, channel, false, target).await;
     let row = |id: &str, text: &str| {
         format!(
             "{}\n",
@@ -2452,6 +2457,32 @@ async fn an_ended_input_stops_its_receipt_retry_once_the_channel_moves_to_anothe
         r3_poll(&mut capture, &shared).await;
         r3_poll(&mut capture, &shared).await;
         assert_eq!(capture.sources.native_state().1, retrying, "binding {seq}");
+    }
+    let events = capture.bindings.events.lock().unwrap().clone();
+    drop((capture, owner));
+    for generation in [2, 3] {
+        stop_shared(shared).await;
+        shared = r3_boot(&root, &authority, &pool, generation);
+        let store = root.join(format!("moved-store-{generation}"));
+        let mut capture = SupplyCapture::new(&f, &store, true);
+        *capture.bindings.events.lock().unwrap() = events.clone();
+        capture.bindings.notice.send_replace(3);
+        let (port, calls) = recording_port(&f, &shared, &capture, None, false);
+        for _ in 0..2 {
+            capture
+                .sources
+                .capture(&mut capture.writer, &mut capture.deriver, &mut capture.owed)
+                .unwrap();
+            capture.sources.tend(&mut capture.writer).unwrap();
+            capture.sources.offer_native(&port).await;
+        }
+        assert!(!capture.sources.native_state().1, "boot {generation}");
+        let replies = calls.lock().unwrap().receipts.clone();
+        assert_eq!(
+            replies,
+            [],
+            "boot {generation} offers the ended receipt again"
+        );
     }
     pool.close().await;
     db.drop().await;
