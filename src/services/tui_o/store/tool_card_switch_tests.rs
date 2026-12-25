@@ -115,3 +115,36 @@ fn a_thread_follows_its_parents_switch_until_it_has_its_own() {
         assert!(shown());
     }
 }
+
+#[test]
+fn an_agy_thread_found_after_a_restart_follows_its_parents_switch() {
+    use crate::services::tui_o::channel_policy::BootChannels;
+
+    let _live = crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    );
+    let (parent, thread) = (10_926_021_u64, 10_926_022_u64);
+    let config: crate::config::Config = serde_json::from_value(serde_json::json!({
+        "server": {},
+        "agents": [{"id": "lane", "name": "Lane", "channels": {
+            "antigravity": {"id": parent.to_string(), "runtime": "tui"}
+        }}],
+        "tui_o": {"writer": {"channels": [parent], "all_tui": false}},
+    }))
+    .unwrap();
+    let boot = BootChannels::validate(&config).unwrap();
+    crate::config_live_reload::install(config);
+    let read = serde_json::from_value(serde_json::json!({
+        "id": thread.to_string(), "parent_id": parent.to_string(), "type": 11, "name": "fixture"
+    }))
+    .unwrap();
+    assert!(boot.record_agy_thread(&read));
+    for kind in [ToolCardSwitch::Tool, ToolCardSwitch::Thinking] {
+        let root = tempfile::tempdir().unwrap();
+        kind.set(root.path(), parent, false, 456).unwrap();
+        assert!(
+            !effective(true, &kind.status(root.path(), thread)),
+            "{kind:?}"
+        );
+    }
+}
