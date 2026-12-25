@@ -110,6 +110,11 @@ impl TurnViewReconciler {
             let applied = Self::applied_target(owner, state, identity, None);
             self.targets.insert(target, applied.clone());
             self.finalize_target_locked(target, &applied, CONSUMED, &lock);
+            if state.terminal()
+                && shared.provider == crate::services::provider::ProviderKind::Antigravity
+            {
+                self.injected.forget(target);
+            }
             TurnViewDelivery::Delivered
         };
         drop(lock);

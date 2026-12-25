@@ -2084,7 +2084,11 @@ async fn confirm_queued_injection(shared: &SharedData, target: TurnViewTarget, l
 
 async fn finish_observed_injection(shared: &Arc<SharedData>, target: TurnViewTarget, error: &str) {
     let reconciler = &shared.turn_view_reconciler;
-    reconciler.clear_busy_injected(shared.clone(), target.channel_id, false);
+    reconciler.clear_busy_injected(
+        shared.clone(),
+        target.channel_id,
+        Some(('✅', true, "busy_inject_idle")),
+    );
     tokio::time::timeout(time::Duration::from_secs(2), async {
         while !reconciler
             .ops()
@@ -2134,7 +2138,11 @@ async fn reg_7832_unobserved_busy_injection_keeps_plus_without_hourglass() {
     confirm_queued_injection(&shared, target, "unobserved-injection").await;
     let reconciler = &shared.turn_view_reconciler;
     assert_eq!(reconciler.pending_injected_count(target.channel_id), 0);
-    reconciler.clear_busy_injected(shared.clone(), target.channel_id, false);
+    reconciler.clear_busy_injected(
+        shared.clone(),
+        target.channel_id,
+        Some(('✅', true, "busy_inject_idle")),
+    );
     tokio::task::yield_now().await;
     assert_eq!(
         snapshot_reactions(reconciler, target),
