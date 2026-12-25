@@ -1082,6 +1082,43 @@ mod tests {
         db.drop().await;
     }
 
+    #[tokio::test]
+    async fn a_thread_follows_its_parents_usage_footer_until_it_has_its_own_pg() {
+        use crate::db::test_postgres_db::TestPostgresDb;
+        use crate::services::channel_roles::config_projection::remember_thread_parent;
+        use crate::services::discord::runtime_store::usage_footer;
+        use poise::serenity_prelude::ChannelId;
+
+        let _live = crate::config_live_reload::test_live_guard(
+            crate::config::test_env_lock::acquire_shared_test_env_lock(),
+        );
+        let install = |inherit: bool| {
+            let yaml = format!(
+                "server: {{}}\nagents:\n  - id: lane\n    name: Lane\n    provider: codex\n    channels:\n      codex: {{id: '10926011', thread_inherit: {inherit}}}\n"
+            );
+            crate::config_live_reload::install(serde_yaml::from_str(&yaml).unwrap());
+        };
+        let (parent, thread) = (10_926_011, 10_926_012);
+        remember_thread_parent(ChannelId::new(thread), ChannelId::new(parent));
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        install(true);
+        usage_footer::update(Some(&pool), parent, Some(false))
+            .await
+            .unwrap();
+        assert!(!usage_footer::enabled(Some(&pool), thread).await);
+        install(false);
+        assert!(usage_footer::enabled(Some(&pool), thread).await);
+        install(true);
+        assert_eq!(
+            usage_footer::update(Some(&pool), thread, None).await,
+            Ok(true)
+        );
+        assert!(usage_footer::enabled(Some(&pool), thread).await);
+        assert!(!usage_footer::enabled(Some(&pool), parent).await);
+        db.drop().await;
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn antigravity_cli_errors_preserve_cached_usage_pg() {
