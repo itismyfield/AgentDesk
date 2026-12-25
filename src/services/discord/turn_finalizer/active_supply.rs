@@ -173,7 +173,7 @@ pub async fn settle_restart(
     nonce: &str,
     reply: impl AsyncFn(u64) -> Result<(), String>,
 ) -> Result<(), String> {
-    use crate::services::tui_o::writer::input_facts::native::unanswered;
+    use crate::services::tui_o::writer::input_facts::unanswered;
     let Some(owners) = shared.restart.native_channel_owners.get() else {
         return Ok(());
     };
@@ -181,14 +181,12 @@ pub async fn settle_restart(
         return Ok(());
     };
     let mailbox = shared.mailbox(channel);
-    let inputs = mailbox
+    let inputs: Vec<_> = mailbox
         .v2_request(|slot| {
             let queue = slot.as_mut().ok_or("native queue unavailable")?;
             queue.recover()?;
             let held = queue.snapshot.retained_inputs.iter().rev();
-            Ok(held
-                .filter_map(|entry| entry.untold_native())
-                .collect::<Vec<_>>())
+            Ok(held.filter_map(|entry| entry.untold_native()).collect())
         })
         .await?;
     for key in inputs {

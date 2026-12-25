@@ -19,6 +19,59 @@ use crate::services::tui_o::store::restart_end::{self, Appended, RestartEnd};
 pub mod native;
 mod queued;
 
+#[cfg(unix)]
+pub fn unanswered(ticket: &native::Ticket, hash: &str) -> Option<bool> {
+    use crate::services::tui_o::shadow::{
+        MAX_READ_BYTES, SourceId,
+        UnitKind::{Body, Tool},
+    };
+    use RecordFact::*;
+    let source = ticket.source.as_ref()?;
+    let id = SourceId {
+        session_id: source.session_id.clone(),
+        path: source.transcript.clone(),
+        dev: source.file[0],
+        ino: source.file[1],
+    };
+    let mut capture = SourceCapture::open(id, source.offset).ok()?;
+    let end = capture.file_len().ok()?;
+    let provider = match source.provider.as_str() {
+        "codex" => ShadowProvider::Codex,
+        "claude" => ShadowProvider::Claude,
+        _ => return None,
+    };
+    let (mut found, mut output) = (false, false);
+    while capture.read_through() < end {
+        let before = capture.read_through();
+        let records = match capture.poll(MAX_READ_BYTES) {
+            CaptureOutcome::Batch(b) if capture.read_through() > before => b.records,
+            _ => return None,
+        };
+        for row in records {
+            let value: Value = serde_json::from_slice(&row.line).ok()?;
+            let input = match classify_queued_record(&value) {
+                Some(QueueRecord::Absorbed(body) | QueueRecord::Prompt(body)) => Some(body),
+                _ => native::receipt_input(&value),
+            };
+            found |=
+                input.is_some_and(|body| native::frame_hashes(&body).iter().any(|h| h == hash));
+            let model = |fact| {
+                matches!(
+                    fact,
+                    Assistant | Announced(..) | Blocked(_) | Unit(_, Body | Tool, _)
+                )
+            };
+            let reasoning = matches!(
+                value["payload"]["type"].as_str(),
+                Some("reasoning" | "agent_reasoning" | "agent_message")
+            );
+            output |= found && (reasoning || classify(provider, &value).into_iter().any(model));
+        }
+    }
+    capture.verify_eof(end, &capture.prefix_hash()).ok()?;
+    Some(!output)
+}
+
 fn dequeue_text(value: &Value) -> Option<String> {
     if identity::record_is_compact_summary(value) || identity::claude_turn_end(value) {
         return None;
