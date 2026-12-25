@@ -1,7 +1,4 @@
 ALTER TABLE project_items ADD COLUMN hold_condition JSONB;
-UPDATE project_items SET hold_condition = '{"kind":"human"}' WHERE hold_reason IS NOT NULL;
-ALTER TABLE project_items ADD CONSTRAINT project_items_hold_condition_pair
-    CHECK ((hold_reason IS NULL) = (hold_condition IS NULL));
 
 CREATE OR REPLACE FUNCTION adk_shape_project_item() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN

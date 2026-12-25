@@ -45,14 +45,14 @@ This finite safety model deliberately does not prove liveness when quota or host
 
 ## Planner admission (#7438)
 
-The separate `GateInit`/`GateNext` configuration uses the same module without altering the lane lifecycle. A blocked item can register a typed hold only when it has no open execution. Time, prerequisite release, accepted deployment-tool settlement, or a specific selected decision can supply release proof; an explicit human hold needs an authorized clear. Invalid or absent conditions are rejected. The reserve transition checks both the hold and a same-repository file claim before committing a new maker run. Review, decision and existing cancellation paths keep their own gates. An unknown scope is conservatively incompatible with a known scope; two unscoped items are not modeled as proven overlap.
+The separate `GateInit`/`GateNext` configuration uses the same module without altering the lane lifecycle. A blocked item can register a typed hold only when it has no open execution. Time, prerequisite release, accepted deployment-tool settlement, or a specific selected decision can supply release proof. An invalid condition is rejected. A hold without a condition is not stored: the item gets an open decision run instead, which keeps its next stage from starting until a person answers. A reason recorded before conditions existed has no condition and does not gate work. The reserve transition checks both the hold and a same-repository file claim before committing a new maker run. Review, decision and existing cancellation paths keep their own gates. An unknown scope is conservatively incompatible with a known scope; two unscoped items are not modeled as proven overlap.
 
 | Transition | Entry and evidence |
 |---|---|
-| GateHold | `src/db/projects/waiting.rs` `hold` (142), `validate` (40); authenticated item waiting route |
-| GateProof / GateRelease | `src/db/projects/waiting.rs` `release` (86); `runs::plan` (533), `runs::claim` (582) call `release_hold` (486) under the item lock |
+| GateHold | `src/db/projects/control.rs` `hold` (292), `src/db/projects/waiting.rs` `validate` (29); authenticated item waiting route |
+| GateProof / GateRelease | `src/db/projects/waiting.rs` `release` (75); `runs::plan` (535), `runs::claim` (584) call `release_hold` (488) under the item lock |
 | GateManualClear | Existing authorized waiting route writes null; ordinary stage moves do not erase a pending condition |
-| GateReserve | `src/db/projects/runs.rs` `files_available` (498) and `replan_with_files` (213); `src/domain/pipeline/plan.rs` `begin` (454); planner and coordinator reservation transactions share the repository lock |
+| GateReserve | `src/db/projects/runs.rs` `files_available` (500) and `replan_with_files` (215); `src/domain/pipeline/plan.rs` `begin` (442); planner and coordinator reservation transactions share the repository lock |
 | GateSettle | Existing stage-run settlement via `runs::change_open` / run result handler; only non-settled maker work retains a conflicting claim |
 
-Normal planner model: 1,074 generated / 241 distinct states, 0 queued, TLC exit 0. The no-exclusion mutation violates `GateOneWriter` (exit 12), and the no-hold mutation violates `GateNoWorkDuringHold` (exit 12). Targeted three configurations only, STEP_RC=0. This model covers admission, not provider process liveness, actual deployment, review or human communication.
+Normal planner model: 896 generated / 199 distinct states, 0 queued, TLC exit 0. The no-exclusion mutation violates `GateOneWriter` (exit 12), and the no-hold mutation violates `GateNoWorkDuringHold` (exit 12). Targeted three configurations only, STEP_RC=0. This model covers admission, not provider process liveness, actual deployment, review or human communication.

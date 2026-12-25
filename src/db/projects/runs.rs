@@ -203,7 +203,9 @@ impl Open {
 
     fn startable(&self) -> bool {
         use ItemStatus::{Cancelled, Draft, Waiting};
-        self.project.live() && !matches!(self.item.status, Cancelled | Draft | Waiting)
+        self.project.live()
+            && self.item.hold_condition.is_none()
+            && !matches!(self.item.status, Cancelled | Draft | Waiting)
     }
 
     pub(super) fn replan(&mut self, seat: Seat<'_>) -> Plan {
@@ -680,6 +682,24 @@ pub async fn ask(
     };
     let (id, _) = change(pool, workspaces, uid, false, actor, ask).await?;
     get(pool, id).await
+}
+
+pub async fn ask_person(
+    conn: &mut PgConnection,
+    workspaces: &Workspaces,
+    uid: Uuid,
+    question: String,
+    actor: &str,
+) -> Result<()> {
+    let mut open = open(conn, uid, true, workspaces).await?;
+    let ask = |open: &mut Open| {
+        if !open.startable() {
+            return Err(not_ready());
+        }
+        Ok(open.case.ask_next(question)?)
+    };
+    change_open(conn, &mut open, actor, ask).await?;
+    Ok(())
 }
 
 pub(super) async fn busy(conn: &mut PgConnection, project: &str) -> Result<Vec<Uuid>> {
