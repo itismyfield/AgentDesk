@@ -3675,7 +3675,7 @@
   },
   {
     "category": "routines",
-    "description": "Attach a QuickJS routine. A command runner returns 422. Agent actions start one turn in the primary channel or a new thread. With hook:true, the 201 response includes hook.path once and uses Cache-Control: no-store.",
+    "description": "Attach a QuickJS routine or schedule a prompt without a script. A command runner returns 422. Agent actions use the agent channel for the selected provider, or a new thread under it. With hook:true, a script routine returns hook.path once with Cache-Control: no-store. Prompt request examples: `{\"agent_id\":\"example-agent\",\"prompt\":\"Review my notes\",\"next_due_at\":\"2027-01-15T09:00:00+09:00\",\"one_shot\":true}`, `{\"agent_id\":\"example-agent\",\"prompt\":\"Remind me to stretch\",\"schedule\":\"@every 2h\",\"one_shot\":true}`, `{\"agent_id\":\"example-agent\",\"prompt\":\"Summarize my notes\",\"schedule\":\"30 9 * * 1-5\"}`, `{\"agent_id\":\"example-agent\",\"prompt\":\"Review my checklist\",\"schedule\":\"@every 10m\",\"provider\":\"antigravity\",\"execution_mode\":\"thread\"}`.",
     "example": {
       "request": {
         "body": {
@@ -3708,7 +3708,7 @@
     "method": "POST",
     "params": {
       "agent_id": {
-        "description": "Optional attached agent id",
+        "description": "Attached agent id; required with prompt or provider",
         "location": "body",
         "required": false,
         "type": "string"
@@ -3726,7 +3726,7 @@
         "type": "string"
       },
       "execution_mode": {
-        "description": "thread, channel, or script; an omitted mode uses a new thread for agent actions. headless returns 422",
+        "description": "thread, channel, or script; omitted uses channel for prompt and a new thread for scripted agent actions. headless returns 422; script cannot accompany prompt",
         "location": "body",
         "required": false,
         "type": "string"
@@ -3744,7 +3744,7 @@
         "type": "boolean"
       },
       "name": {
-        "description": "Human-readable routine name",
+        "description": "Human-readable routine name; defaults to a short first line of prompt when provided",
         "location": "body",
         "required": false,
         "type": "string"
@@ -3767,6 +3767,18 @@
         "required": false,
         "type": "boolean"
       },
+      "prompt": {
+        "description": "Nonblank agent input (8 KiB UTF-8 maximum); requires agent_id and schedule or next_due_at. Do not supply script_ref, runner, check_input, wake_on_check, hook, or script mode. No shell command execution",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "provider": {
+        "description": "Choose an attached agent's provider channel instead of its primary channel. A missing requested channel returns 422",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
       "requester_channel_id": {
         "description": "Channel of agent_id the request came from. The server records the person whose turn is running there as the requester; without such a turn the requester stays unknown",
         "location": "body",
@@ -3786,9 +3798,9 @@
         "type": "string"
       },
       "script_ref": {
-        "description": "Script path relative to a configured routine directory",
+        "description": "Script path relative to a configured routine directory; required unless prompt is provided",
         "location": "body",
-        "required": true,
+        "required": false,
         "type": "string"
       },
       "wake_on_check": {
