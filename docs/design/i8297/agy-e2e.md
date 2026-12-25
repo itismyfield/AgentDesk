@@ -2,6 +2,7 @@
 <!-- doc-path-refs: removed src/services/discord/mcp_credential_watcher.rs -->
 <!-- doc-path-refs: removed src/services/discord/dispatch_policy.rs -->
 <!-- doc-path-refs: removed src/services/discord/inflight/store.rs src/services/discord/turn_bridge/stream_loop/content_arms.rs -->
+<!-- doc-path-refs: removed scripts/e2e/agy_cell scripts/e2e/agy_cell/driver.py scripts/e2e/agy_cell/scenario.py scripts/e2e/agy_cell/E-65.yaml src/config/test_instance/agy_cell.rs -->
 # #8297 agy 헤드리스 E2E 셀과 테스트 채널
 
 > **[상태]** 대체됨(#8120). 별도 시험 서버와 `scripts/e2e/agy_cell`은 삭제됐다. 배포 뒤 확인과 매일 확인은 운영 `adk-agy-e2e` 채널에서 돈다. 현행 설명은 [릴리스 호스트 문서](../../e2e-continuous/release-host.md)에 있다. 아래는 당시 기록이다.
