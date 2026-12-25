@@ -89,23 +89,33 @@ pub enum CoreEngineUsability {
 
 pub fn core_engine_usability() -> Vec<(HostKind, CoreEngineUsability)> {
     #[cfg(unix)]
-    return HOSTS.iter().filter_map(|host| {
-        let args = host.list?;
-        #[cfg(any(test, feature = "test-support"))]
-        let at = crate::config::runtime_root().unwrap_or_default().join(host.kind.label());
-        #[cfg(not(any(test, feature = "test-support")))]
-        let at = PathBuf::new();
-        let binary = core_binary(host.kind.label(), &at);
-        Some((host.kind, probe_engine(binary, args, Duration::from_secs(5))))
-    }).collect();
+    return HOSTS
+        .iter()
+        .filter_map(|host| {
+            let args = host.list?;
+            #[cfg(any(test, feature = "test-support"))]
+            let at = crate::config::runtime_root()
+                .unwrap_or_default()
+                .join(host.kind.label());
+            #[cfg(not(any(test, feature = "test-support")))]
+            let at = PathBuf::new();
+            let binary = core_binary(host.kind.label(), &at);
+            Some((
+                host.kind,
+                probe_engine(binary, args, Duration::from_secs(5)),
+            ))
+        })
+        .collect();
     #[cfg(not(unix))]
     Vec::new()
 }
 
 #[cfg(unix)]
 fn probe_engine(binary: Option<PathBuf>, args: &[&str], timeout: Duration) -> CoreEngineUsability {
+    use crate::services::process::{
+        GroupStop, capture_group_output, configure_child_process_group,
+    };
     use CoreEngineUsability::*;
-    use crate::services::process::{GroupStop, capture_group_output, configure_child_process_group};
     use std::process::{Command, Stdio};
 
     let Some(binary) = binary else { return Absent };
@@ -113,9 +123,13 @@ fn probe_engine(binary: Option<PathBuf>, args: &[&str], timeout: Duration) -> Co
         return Unanswered("HOME unavailable".into());
     };
     let mut command = Command::new(binary);
-    command.args(args).env_clear()
+    command
+        .args(args)
+        .env_clear()
         .envs(super::autostart::spawn::server_env(&home))
-        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     for key in ["XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME"] {
         if let Some(value) = std::env::var_os(key) {
             command.env(key, value);
@@ -123,10 +137,16 @@ fn probe_engine(binary: Option<PathBuf>, args: &[&str], timeout: Duration) -> Co
     }
     crate::services::platform::binary_resolver::apply_runtime_path(&mut command);
     configure_child_process_group(&mut command);
-    let output = command.spawn().and_then(|child| capture_group_output(child, timeout, 16 * 1024, || false));
+    let output = command
+        .spawn()
+        .and_then(|child| capture_group_output(child, timeout, 16 * 1024, || false));
     let output = match output {
         Ok(output) => output,
-        Err(error) => return Unanswered(crate::utils::redact::redact_known_secrets(&error.to_string())),
+        Err(error) => {
+            return Unanswered(crate::utils::redact::redact_known_secrets(
+                &error.to_string(),
+            ));
+        }
     };
     if output.stop == GroupStop::Exited && output.status.success() {
         return Usable;

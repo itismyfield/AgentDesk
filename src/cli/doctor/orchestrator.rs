@@ -531,15 +531,30 @@ use herdr_policy::build_core_checks;
 
 fn core_engine_checks() -> Vec<Check> {
     use crate::services::session_host::registry::{CoreEngineUsability, core_engine_usability};
-    core_engine_usability().into_iter().map(|(kind, status)| {
-        let engine = kind.label();
-        let group = CheckGroup::ProviderRuntime;
-        match status {
-            CoreEngineUsability::Absent => Check::warn(engine, group, engine, "not installed", "Install only if you want to use this engine."),
-            CoreEngineUsability::Usable => Check::ok(engine, group, engine, "usable"),
-            CoreEngineUsability::Unanswered(error) => Check::warn(engine, group, engine, format!("installed but not responding: {error}"), "Check the existing engine and retry."),
-        }
-    }).collect()
+    core_engine_usability()
+        .into_iter()
+        .map(|(kind, status)| {
+            let engine = kind.label();
+            let group = CheckGroup::ProviderRuntime;
+            match status {
+                CoreEngineUsability::Absent => Check::warn(
+                    engine,
+                    group,
+                    engine,
+                    "not installed",
+                    "Install only if you want to use this engine.",
+                ),
+                CoreEngineUsability::Usable => Check::ok(engine, group, engine, "usable"),
+                CoreEngineUsability::Unanswered(error) => Check::warn(
+                    engine,
+                    group,
+                    engine,
+                    format!("installed but not responding: {error}"),
+                    "Check the existing engine and retry.",
+                ),
+            }
+        })
+        .collect()
 }
 
 fn build_all_checks(cfg: &config::Config, snapshot: &HealthSnapshot) -> Vec<Check> {
@@ -824,7 +839,6 @@ mod profile_filter_tests {
     use crate::cli::doctor::contract::{DoctorProfile, RunContext};
     use serde_json::json;
 
-
     #[cfg(unix)]
     #[test]
     fn doctor_engine_checks_use_the_registry_list_result() {
@@ -837,7 +851,10 @@ mod profile_filter_tests {
         assert!(initial.iter().all(|check| check.detail == "not installed"));
         for (name, body) in [
             ("hc", "test \"$*\" = ls"),
-            ("rex", "test \"$*\" = '--autostart=false ls' || exit 4; printf 'test server refused\\n' >&2; exit 3"),
+            (
+                "rex",
+                "test \"$*\" = '--autostart=false ls' || exit 4; printf 'test server refused\\n' >&2; exit 3",
+            ),
         ] {
             let path = root.path().join(name);
             std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
@@ -850,7 +867,10 @@ mod profile_filter_tests {
         assert_eq!(hc.status, super::CheckStatus::Pass);
         assert_eq!(hc.detail, "usable");
         assert_eq!(rex.status, super::CheckStatus::Warn);
-        assert_eq!(rex.detail, "installed but not responding: test server refused\n");
+        assert_eq!(
+            rex.detail,
+            "installed but not responding: test server refused\n"
+        );
         assert!(!rex.guidance.as_deref().unwrap().contains("install"));
     }
 
