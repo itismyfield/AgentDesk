@@ -261,8 +261,7 @@ fn parse_antigravity_usage(stdout: &[u8]) -> anyhow::Result<Buckets> {
             };
             let fraction = bucket["remaining_fraction"]
                 .as_f64()
-                .filter(|fraction| (0.0..=1.0).contains(fraction))
-                .context("invalid agy usage remaining fraction")?;
+                .filter(|fraction| (0.0..=1.0).contains(fraction));
             let reset = match &bucket["reset_time"] {
                 serde_json::Value::String(text) if !text.is_empty() => Some(
                     chrono::DateTime::parse_from_rfc3339(text)
@@ -273,12 +272,12 @@ fn parse_antigravity_usage(stdout: &[u8]) -> anyhow::Result<Buckets> {
                 serde_json::Value::Null | serde_json::Value::String(_) => None,
                 _ => bail!("agy usage reset missing"),
             };
-            let used = ((1.0 - fraction) * 100.0).round() as i64;
+            let used = fraction.map(|value| ((1.0 - value) * 100.0).round() as i64);
             buckets.push(serde_json::json!({
                 "name": name,
                 "limit": 100,
                 "used": used,
-                "remaining": 100 - used,
+                "remaining": used.map(|value| 100 - value),
                 "reset": reset,
             }));
         }
@@ -968,6 +967,39 @@ mod tests {
                 json!({"name":"7d Gemini","limit":100,"used":70,"remaining":30,"reset":1_797_775_620}),
             ]
         );
+    }
+
+    #[test]
+    fn antigravity_unusable_fraction_blanks_only_its_own_window() {
+        use serde_json::json;
+
+        for fraction in [None, Some(json!(null)), Some(json!(-0.1)), Some(json!(1.1))] {
+            let mut payload = json!({"command":{"data":{"groups":[
+                {"buckets":[
+                    {"id":"gemini-weekly","remaining_fraction":0.76},
+                    {"id":"gemini-5h","reset_time":"2000-01-01T00:00:00Z"}
+                ]},
+                {"buckets":[
+                    {"id":"3p-weekly","remaining_fraction":0.5},
+                    {"id":"3p-5h","remaining_fraction":0}
+                ]}
+            ]}}});
+            if let Some(fraction) = &fraction {
+                payload["command"]["data"]["groups"][0]["buckets"][1]["remaining_fraction"] =
+                    fraction.clone();
+            }
+            let buckets = parse_antigravity_usage(&serde_json::to_vec(&payload).unwrap());
+            assert_eq!(
+                buckets.unwrap(),
+                vec![
+                    json!({"name":"7d Gemini","limit":100,"used":24,"remaining":76,"reset":null}),
+                    json!({"name":"5h Gemini","limit":100,"used":null,"remaining":null,"reset":946_684_800}),
+                    json!({"name":"7d Claude·GPT","limit":100,"used":50,"remaining":50,"reset":null}),
+                    json!({"name":"5h Claude·GPT","limit":100,"used":100,"remaining":0,"reset":null}),
+                ],
+                "remaining_fraction={fraction:?}"
+            );
+        }
     }
 
     #[test]

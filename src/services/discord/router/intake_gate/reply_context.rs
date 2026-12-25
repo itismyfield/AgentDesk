@@ -6,11 +6,6 @@ pub(super) async fn build_reply_context(
     new_message: &serenity::Message,
 ) -> Option<String> {
     let ref_msg = new_message.referenced_message.as_ref()?;
-    let attachments = ref_msg
-        .attachments
-        .iter()
-        .map(AttachmentReplyItem::from)
-        .collect::<Vec<_>>();
     let history =
         crate::logging::intake_stage::Span::start(new_message.id.get(), "reply_history_http");
     let page = serenity::builder::GetMessages::new()
@@ -28,12 +23,45 @@ pub(super) async fn build_reply_context(
         .iter()
         .map(|m| (m.author.name.as_str(), m.content.as_str()))
         .collect::<Vec<_>>();
+    message_context(ref_msg, &preceding)
+}
+
+pub(in crate::services::discord::router) async fn thread_starter_context(
+    http: &serenity::Http,
+    parent: serenity::ChannelId,
+    thread: serenity::ChannelId,
+    user_message: serenity::MessageId,
+) -> Option<String> {
+    let starter = serenity::MessageId::new(thread.get());
+    if user_message == starter {
+        return None;
+    }
+    let read = crate::logging::intake_stage::Span::start(user_message.get(), "thread_starter_http");
+    let message =
+        adk_runtime::services::discord_http::admitted(http.get_message(parent, starter)).await;
+    read.finish(if message.is_ok() {
+        "read"
+    } else {
+        "unavailable"
+    });
+    message_context(&message.ok()?, &[])
+}
+
+fn message_context(
+    message: &serenity::Message,
+    preceding_newest_first: &[(&str, &str)],
+) -> Option<String> {
+    let attachments = message
+        .attachments
+        .iter()
+        .map(AttachmentReplyItem::from)
+        .collect::<Vec<_>>();
     format_reply_context(
-        &ref_msg.author.name,
-        ref_msg.id.get(),
-        &ref_msg.content,
+        &message.author.name,
+        message.id.get(),
+        &message.content,
         &attachments,
-        &preceding,
+        preceding_newest_first,
     )
 }
 
@@ -216,5 +244,37 @@ mod tests {
         assert!(reply.find("second:").unwrap() < reply.find("newest:").unwrap());
         assert!(reply.contains(&format!("Content: h\n{}", "한".repeat(166))));
         assert_eq!(truncate_reply_content(&body, 5), "h\n한");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_message_that_opened_a_thread_is_quoted_and_a_missing_one_is_skipped() {
+        use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
+        let parent = serenity::ChannelId::new(discord_mock::CHANNEL_ID);
+        let thread = serenity::ChannelId::new(parent.get() + 1_000);
+        let input = serenity::MessageId::new(parent.get() + 2_000);
+        let mock = discord_mock::DiscordMockState::new();
+        mock.add_thread(thread.get(), parent.get());
+        let (proxy, gateway, server) = discord_mock::start(mock.clone()).await;
+        let ctx = discord_mock::serenity_context(proxy, gateway).await;
+        assert_eq!(
+            thread_starter_context(&ctx.http, parent, thread, input).await,
+            None
+        );
+        let unanswered = mock.unhandled.lock().unwrap().clone();
+        assert!(unanswered.is_empty(), "{unanswered:?}");
+        mock.seed_history_message(discord_mock::history_message_json(
+            thread.get(),
+            "the login page is broken",
+            false,
+        ));
+        let quoted = thread_starter_context(&ctx.http, parent, thread, input)
+            .await
+            .unwrap();
+        assert!(
+            quoted.contains("Author: queue-user\nContent: the login page is broken"),
+            "{quoted}"
+        );
+        server.abort();
     }
 }

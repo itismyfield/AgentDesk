@@ -279,30 +279,39 @@ pub async fn create_message(
 ) -> Result<reqwest::Response, WireOutcome> {
     let route = Route::ChannelMessages { channel_id };
     let request = Request::new(route, LightMethod::Post).body(Some(body));
+    let build = || {
+        let built = request.clone().build(client, http.token(), base);
+        let built = built.map_err(|error| error.to_string())?.build();
+        built.map_err(|error| error.to_string())
+    };
+    send_limited((http, client), &request, build, guard, deadline).await
+}
+
+pub async fn send_limited(
+    (http, client): (&serenity::Http, &reqwest::Client),
+    request: &Request<'_>,
+    build: impl Fn() -> Result<reqwest::Request, String>,
+    guard: &AttemptGuard,
+    deadline: Option<Instant>,
+) -> Result<reqwest::Response, WireOutcome> {
     let bucket = match http.ratelimiter.as_ref() {
-        Some(limiter) => Some(Arc::clone(
+        Some(limiter) => Arc::clone(
             limiter
                 .routes()
                 .write()
                 .await
-                .entry(route.ratelimiting_bucket())
+                .entry(request.route_ref().ratelimiting_bucket())
                 .or_default(),
-        )),
-        None => None,
+        ),
+        None => Arc::default(),
     };
     let mut retry_at = None;
     loop {
-        if let Some(bucket) = &bucket {
-            let turn = async { bucket.lock().await.pre_hook(&request, &no_callback).await };
-            if before(deadline, turn).await.is_none() {
-                return Err(WireOutcome::Throttled(retry_at));
-            }
+        let turn = async { bucket.lock().await.pre_hook(request, &no_callback).await };
+        if before(deadline, turn).await.is_none() {
+            return Err(WireOutcome::Throttled(retry_at));
         }
-        let built = request
-            .clone()
-            .build(client, http.token(), base)
-            .map_err(|error| error.to_string())
-            .and_then(|builder| builder.build().map_err(|error| error.to_string()))
+        let built = build()
             .map_err(|error| WireOutcome::Unsent(format!("unbuildable request: {error}")))?;
         let mut sent = std::pin::pin!(crate::services::discord_http::admitted(async {
             guard.begin().map_err(WireOutcome::Unsent)?;
@@ -315,12 +324,10 @@ pub async fn create_message(
             None => return Err(WireOutcome::Throttled(retry_at)),
         };
         if response.status() != StatusCode::TOO_MANY_REQUESTS {
-            if let Some(bucket) = &bucket
-                && hookable(&response)
-            {
+            if hookable(&response) {
                 let mut hook = bucket.lock().await;
                 let _ = hook
-                    .post_hook(&response, &request, &no_callback, false)
+                    .post_hook(&response, request, &no_callback, false)
                     .await;
             }
             return Ok(response);
@@ -330,15 +337,12 @@ pub async fn create_message(
         retry_at = wait.and_then(|wait| {
             chrono::Utc::now().checked_add_signed(chrono::Duration::from_std(wait).ok()?)
         });
-        let Some(bucket) = &bucket else {
-            return Err(WireOutcome::Throttled(retry_at));
-        };
         let now = Instant::now();
         let limit = deadline.map(|at| match wait {
             Some(wait) if now + wait >= at => now,
             _ => at,
         });
-        if before(limit, wait_out(&response, bucket, &request)).await != Some(true) {
+        if before(limit, wait_out(&response, &bucket, request)).await != Some(true) {
             return Err(WireOutcome::Throttled(retry_at));
         }
     }
