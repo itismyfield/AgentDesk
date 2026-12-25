@@ -366,6 +366,10 @@ async fn assert_retired_child_holds(id: u64, named: bool) {
     );
 }
 
+use crate::services::discord::turn_presence::supervisor::tests::LiveSupervisor;
+use crate::services::session_host::herdr_registry_for_test::ForcedRegistry;
+use crate::services::session_host::herdr_socket_rig_tests::{PROVIDER, SHELL};
+
 #[test]
 fn a_live_pane_whose_row_is_gone_holds_until_only_its_shell_is_left_pg() {
     let id = 71_340_450;
@@ -378,20 +382,40 @@ fn a_live_pane_in_a_tab_named_with_a_hash_holds_until_only_its_shell_is_left_pg(
     presence_runtime(id).block_on(rowless_pane_holds_until_its_shell_is_left(id, "fix #8959"));
 }
 
-async fn rowless_pane_holds_until_its_shell_is_left(id: u64, tab: &str) {
-    use crate::services::discord::turn_presence::supervisor::tests::LiveSupervisor;
+#[test]
+fn another_channels_provider_in_a_channels_workspace_leaves_it_without_a_session_pg() {
+    let id = 71_340_452;
+    presence_runtime(id).block_on(async {
+        let (rig, _herdr, _registry, _turn) = rowless_pane(id, "fix #8959", id + 1).await;
+        let supervisor = LiveSupervisor::new(rig.shared.clone(), ProviderKind::Claude, id);
+        supervisor.tick().await;
+        assert_eq!(supervisor.state()["reason"], "no_session");
+    });
+}
+
+async fn rowless_pane(
+    id: u64,
+    tab: &str,
+    runner: u64,
+) -> (Rig, HerdrRig, ForcedRegistry, TestConfirmation) {
     use crate::services::session_host::herdr::pane_probe::test_support::{FakeOs, env_naming};
-    use crate::services::session_host::herdr_socket_rig_tests::SHELL;
     let make = crate::services::discord::make_shared_data_for_tests_with_storage;
     let rig = Rig::new_on(make, id, true, false).await;
     rig.shared.core.lock().await.sessions.remove(&rig.channel);
     unname(&rig, id);
     let herdr = HerdrRig::start();
-    let context = herdr.context(NONCE);
-    let mut launch: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&context).unwrap()).unwrap();
-    launch["channel_id"] = id.into();
-    std::fs::write(&context, serde_json::to_vec(&launch).unwrap()).unwrap();
+    let launched_for = |nonce: &str, channel: u64| {
+        let context = herdr.context(nonce);
+        let mut launch: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&context).unwrap()).unwrap();
+        launch["channel_id"] = channel.into();
+        std::fs::write(&context, serde_json::to_vec(&launch).unwrap()).unwrap();
+        context
+    };
+    let mut context = launched_for(NONCE, id);
+    if runner != id {
+        context = launched_for("abcdef0123456789abcdef0123456789", runner);
+    }
     let snapshot = serde_json::json!({"version": "0.9.3", "protocol": 22, "layouts": [], "agents": [],
         "workspaces": [{"workspace_id": "w1", "label": format!("before-rename#{NONCE}"),
             "pane_count": 1, "tab_count": 1}],
@@ -410,12 +434,16 @@ async fn rowless_pane_holds_until_its_shell_is_left(id: u64, tab: &str) {
         &at.herdr_session,
     )
     .unwrap();
-    let _registry = herdr.policy_registry_on_this_thread(endpoint, |mut host| {
+    let registry = herdr.policy_registry_on_this_thread(endpoint, |mut host| {
         let os = FakeOs::launched(env_naming(&context));
         host.set_process_os_for_test(Box::new(os), std::time::Duration::ZERO);
         host
     });
-    let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
+    (rig, herdr, registry, TestConfirmation::new(id))
+}
+
+async fn rowless_pane_holds_until_its_shell_is_left(id: u64, tab: &str) {
+    let (rig, herdr, _registry, _turn) = rowless_pane(id, tab, id).await;
     let supervisor = LiveSupervisor::new(rig.shared.clone(), ProviderKind::Claude, id);
     let now = tokio::time::Instant::now();
     supervisor.tick_at(now).await;
@@ -427,6 +455,11 @@ async fn rowless_pane_holds_until_its_shell_is_left(id: u64, tab: &str) {
     let shell_only = next + LiveSupervisor::SUPERVISOR_TICK;
     supervisor.tick_at(shell_only).await;
     assert_eq!(supervisor.state()["reason"], "no_session");
+    herdr.foreground(&[PROVIDER]);
+    let running_again = shell_only + LiveSupervisor::SUPERVISOR_TICK;
+    supervisor.tick_at(running_again).await;
+    assert_eq!(supervisor.state()["reason"], "session_identity_unresolved");
+    herdr.foreground(&[SHELL]);
     drop(supervisor);
     assert_eq!(settle_and_take(&rig, "shell").await, ("no_session", true));
 }
