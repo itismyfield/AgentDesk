@@ -211,7 +211,6 @@ pub async fn settle_restart<R: Future<Output = Result<(), String>>>(
             Ok(held.filter_map(|entry| entry.untold_native()).collect())
         })
         .await?;
-    let mut changed = false;
     for key in inputs {
         let mut store = owner.lock().await;
         let id = AttemptId {
@@ -233,18 +232,15 @@ pub async fn settle_restart<R: Future<Output = Result<(), String>>>(
         {
             let returned = store.return_ended(&mailbox, id).await;
             returned.map_err(store_error)?;
-            changed = true;
+            (shared.router_ports.owner_wake)(shared, channel);
         } else {
             for message in attr.originals() {
                 reply(message).await?;
             }
             super::native_control::cancel_attempt(&mut store, &id).await?;
             drop(store);
-            changed |= settle_ended(shared, &owner, &id, false).await?;
+            settle_ended(shared, &owner, &id, false).await?;
         }
-    }
-    if changed {
-        (shared.router_ports.owner_wake)(shared, channel);
     }
     Ok(())
 }
