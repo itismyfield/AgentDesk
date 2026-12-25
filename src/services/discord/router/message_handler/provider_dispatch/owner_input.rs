@@ -936,7 +936,13 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
     let failed =
         super::start_failure::Failure::claimed(&mailbox, &claim).with_recovery(recovery.clone());
     let permit = super::start_failure::greeting_permit;
-    let failed = permit(&shared, channel, kept.as_ref(), failed).await?;
+    let failed = match permit(&shared, channel, kept.as_ref(), failed).await {
+        Err(error) if error.proof() == Refusal::BeforeKey(Cause::RestartRecovery) => {
+            hold_start(&holder, channel, &held).await;
+            return Err(error);
+        }
+        permitted => permitted?,
+    };
     // The claim is held and no turn of it is published yet: a never-started pane ends here.
     crate::services::discord::queue_io::input_owner::pending_recovery::recover(
         &shared, channel, &claim,

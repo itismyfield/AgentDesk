@@ -8,7 +8,7 @@ use crate::services::discord::queue_io::input_owner::drive::{Front, FrontClaim};
 use crate::services::discord::queue_io::input_owner::held_watch;
 use crate::services::discord::queue_io::input_owner::origin::InputOrigin;
 use crate::services::discord::queue_io::input_owner::refusal::{
-    Attempt, Cause, Failure as EffectFailure, Refusal,
+    Attempt, Cause, Failure as EffectFailure, NoKey, Refusal,
 };
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem, RetryWaitCause};
 
@@ -75,14 +75,25 @@ pub(super) async fn greeting_permit(
     kept: Option<&serde_json::Value>,
     failed: Failure,
 ) -> Result<Failure, EffectFailure> {
-    let Some(context) =
-        kept.filter(|kept| InputOrigin::from_context(Some(kept)) == InputOrigin::RestartSeed)
-    else {
-        return Ok(failed);
+    use crate::services::discord::commands::{SeedBlocked, herdr_seed_permit};
+    use crate::services::discord::turn_finalizer::active_supply::settle_switched;
+    let seed =
+        kept.filter(|kept| InputOrigin::from_context(Some(kept)) == InputOrigin::RestartSeed);
+    let permit = match seed {
+        Some(context) => herdr_seed_permit(shared, channel, context).await,
+        None => settle_switched(shared, channel)
+            .await
+            .map_err(SeedBlocked::Unsettled),
     };
-    let permit = crate::services::discord::commands::herdr_seed_permit;
-    let Err(reason) = permit(shared, channel, context).await else {
-        return Ok(failed);
+    let reason = match permit {
+        Ok(()) => return Ok(failed),
+        Err(SeedBlocked::Unsettled(reason)) => {
+            return Err(EffectFailure::veto(NoKey::new(
+                Cause::RestartRecovery,
+                reason,
+            )));
+        }
+        Err(SeedBlocked::Refused(reason)) => reason,
     };
     let detail = format!("restart greeting refused: {reason}");
     let (kind, shared) = (Kind::ExecutorNotWired, Some(shared.clone()));

@@ -17,7 +17,7 @@ use super::super::{
 pub(super) mod herdr;
 
 #[cfg(unix)]
-pub(in crate::services::discord) use herdr::seed_permit as herdr_seed_permit;
+pub(in crate::services::discord) use herdr::{SeedBlocked, seed_permit as herdr_seed_permit};
 
 #[cfg(unix)]
 use crate::services::discord::queue_io::input_owner::restart_seed::PROMPT as RESTART_SEED_PROMPT;

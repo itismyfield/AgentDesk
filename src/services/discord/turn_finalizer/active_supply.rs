@@ -167,6 +167,27 @@ pub async fn restart_ended(
     .await
 }
 
+pub async fn settle_switched(shared: &Arc<SharedData>, channel: ChannelId) -> Result<(), String> {
+    if crate::services::session_host::thread_host::switching(channel.get()).is_none() {
+        return Ok(());
+    }
+    let Some(pool) = shared.pg_pool.as_ref() else {
+        return Ok(());
+    };
+    match canonical_host(shared, pool, channel).await {
+        HostedLookup::Found(row) => match &row.record {
+            HostedRecord::Known(record) if record.state == HostedState::Retired => {
+                restart_ended(shared, channel, &record.execution_nonce).await
+            }
+            _ => Ok(()),
+        },
+        HostedLookup::Missing => Ok(()),
+        HostedLookup::Conflict(_) | HostedLookup::Unknown(_) => {
+            Err("switched execution unconfirmed".into())
+        }
+    }
+}
+
 pub async fn settle_restart<R: Future<Output = Result<(), String>>>(
     shared: &Arc<SharedData>,
     channel: ChannelId,
@@ -180,6 +201,8 @@ pub async fn settle_restart<R: Future<Output = Result<(), String>>>(
         return Ok(());
     };
     let mailbox = shared.mailbox(channel);
+    let persistence = shared.queue_persistence_context(&shared.provider);
+    mailbox.v2_ensure_channel(&persistence, channel).await?;
     let inputs: Vec<_> = mailbox
         .v2_request(|slot| {
             let queue = slot.as_mut().ok_or("native queue unavailable")?;
@@ -239,6 +262,9 @@ async fn recover_channel(
     clear: Option<(&HostedLookup, Option<&AttemptId>)>,
     observe_exit: bool,
 ) -> Result<Option<HashSet<AttemptId>>, String> {
+    if clear.is_none() {
+        settle_switched(shared, channel).await?;
+    }
     let mut deferred = HashSet::new();
     let state = owner.lock().await;
     let settlement = state.settlement();
