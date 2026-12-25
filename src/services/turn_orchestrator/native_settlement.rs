@@ -663,7 +663,6 @@ impl ChannelSettlement {
                 && let Some(live) = entry.live()
                 && live.receipts.is_empty()
                 && live.absorbed_membership.is_none()
-                && crate::services::tui_input::input_key::is_discord_key(entry.ticket.input)
             {
                 tracing::warn!(channel_id = self.channel, user_msg_id = entry.ticket.input, status = ?outcome.disposition, "native membership receipt held");
             }

@@ -10,7 +10,9 @@ pub fn held(
     error: &dyn std::fmt::Display,
 ) {
     static NOTED: OnceLock<Mutex<HashSet<(u64, Option<u64>, u64, &'static str)>>> = OnceLock::new();
-    let user_msg_id = ticket.and_then(crate::services::tui_o::writer::reply_anchor::anchor_of);
+    let user_msg_id = ticket
+        .and_then(|ticket| ticket.key.primary())
+        .filter(|id| *id != 0);
     let mut noted = NOTED
         .get_or_init(Default::default)
         .lock()

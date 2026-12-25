@@ -958,8 +958,14 @@ async fn native_receipt_hold_warns_only_when_a_keyed_input_ends_unreceipted() {
     crate::logging::test_capture::pin_callsite_interest();
     let (_dir, root, _) = owned_root();
     let _env = crate::config::set_agentdesk_root_for_test(&root.1);
-    let cases: [(&str, u64, &'static [u64], usize); 4] = [
+    let cases: [(&str, u64, &'static [u64], usize); 5] = [
         ("received", 905470, &[940_000_000_905_470], 0),
+        (
+            "synthetic_received",
+            905474,
+            &[crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE + 1],
+            0,
+        ),
         ("settled", 905471, &[940_000_000_905_471], 1),
         ("ended", 905472, &[940_000_000_905_472], 1),
         ("restart", 905473, &[940_000_000_905_473], 0),
@@ -1036,7 +1042,7 @@ async fn native_receipt_hold_warns_only_when_a_keyed_input_ends_unreceipted() {
             assert_eq!(queue["items"][0]["message_id"], message);
             assert_eq!(queue["retained_inputs"].as_array().unwrap().len(), 0);
         } else {
-            if case == "received" {
+            if matches!(case, "received" | "synthetic_received") {
                 let input = store.settlement().attempt(&attempt).unwrap();
                 let handle = input.phase.source().unwrap();
                 let receipt = Receipt {
@@ -1074,7 +1080,7 @@ async fn native_receipt_hold_warns_only_when_a_keyed_input_ends_unreceipted() {
                 reason: EffectReason::Outcome,
             };
             let command = match case {
-                "received" => executed(9),
+                "received" | "synthetic_received" => executed(9),
                 "settled" => CommitOutcome(Outcome {
                     disposition: Disposition::Transferred,
                     range: Some([9, metadata.len()]),
