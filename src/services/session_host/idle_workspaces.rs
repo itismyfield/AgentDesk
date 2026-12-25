@@ -30,7 +30,7 @@ pub fn spawn(pool: PgPool, node: Option<String>, idle_for: Duration) {
 async fn sweep(pool: &PgPool, node: &str, root: &str, idle_for: Duration) -> Result<(), String> {
     let rows =
         list_local_rows_pg(pool, node, &[HERDR_HOST], &["pending", "bound", "retired"]).await?;
-    let listed = tokio::task::spawn_blocking(|| herdr_registry::registry().listed_workspaces())
+    let listed = tokio::task::spawn_blocking(herdr_registry::listed_workspaces)
         .await
         .unwrap_or_default();
     let has_workspace = |key: &str| {
