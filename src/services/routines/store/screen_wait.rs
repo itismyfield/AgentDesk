@@ -121,6 +121,7 @@ impl RoutineStore {
         run: &str,
         placed_agent: &Option<String>,
         placed_mode: &Option<String>,
+        placed_provider: &Option<String>,
     ) -> Result<Option<ClaimedRoutineRun>> {
         let Some(owner) = lock_owner(tx, run, true).await? else {
             return Ok(None);
@@ -131,9 +132,9 @@ impl RoutineStore {
                  FROM routine_runs rr
              JOIN routines r ON r.id=rr.routine_id AND r.in_flight_run_id=rr.id
              WHERE rr.id=$1 AND rr.screen_state='ready' AND r.status='paused' AND r.pause_reason='screen'
-                 AND rr.run_spec->>'agent_id' IS NOT DISTINCT FROM $2 AND rr.run_spec->>'execution_mode' IS NOT DISTINCT FROM $3
+                 AND rr.run_spec->>'agent_id' IS NOT DISTINCT FROM $2 AND rr.run_spec->>'execution_mode' IS NOT DISTINCT FROM $3 AND r.provider IS NOT DISTINCT FROM $4
                  AND (r.expires_at IS NULL OR r.expires_at>clock_timestamp())"
-        ).bind(run).bind(placed_agent).bind(placed_mode).fetch_optional(&mut **tx).await?;
+        ).bind(run).bind(placed_agent).bind(placed_mode).bind(placed_provider).fetch_optional(&mut **tx).await?;
         let Some(ScreenClaim {
             screen_generation: generation,
             screen_checkpoint: checkpoint,
