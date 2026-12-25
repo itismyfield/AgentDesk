@@ -95,9 +95,7 @@ pub(super) fn transcript_submission(
                 if history::matches_prepared_frame_at(nonce, path, start, expected) {
                     return Some(true);
                 }
-            } else if (receipt::exact(text.trim(), expected.trim()) || !history::known(&text))
-                && receipt::take_mixed(path, nonce, &text)
-            {
+            } else if receipt::take_mixed(path, nonce, &text) {
                 return Some(false);
             }
         }

@@ -57,7 +57,7 @@
 | native Unknown/Open/Idle 및 record range | `src/services/tui_o/writer/input_facts.rs:22`, `:39`, `:552`; `shadow/seal.rs:98` | ExternalStart, OwnStart, Duration, Reconstruct |
 | Waiting/Dequeued/Attached/Running; enqueue/dequeue/remove/absorbed/command | `src/services/tui_o/writer/input_facts/queued.rs:9`, `:60`; `src/services/tui_o/writer/input_facts/native.rs:13`, `:33` (B1에서 기존 classifier만 이동) | Enqueue, Dequeue, Withdraw, MidTurnJoin |
 | assistant end_turn은 strict idle과 다름 | `src/services/tui_o/shadow/identity.rs:70`; `src/services/tui_turn_state.rs:15` | AssistantEnd, Duration |
-| 원본/attempt·source inode·실행 nonce·receipt | `src/domain/human_input/native_source.rs:23`; `src/services/tui_input/human_frame/history/v2.rs:59`, `:376`; `history.rs:316`, `:324` | Inject, Enqueue, Reconstruct, Bind |
+| 원본/attempt·source inode·실행 nonce·receipt | `src/domain/human_input/native_source.rs:23`; `src/services/tui_input/human_frame/history/v2.rs:59`; `history.rs` | Inject, Enqueue, Reconstruct, Bind |
 | inflight 없음/같은 episode/후속 episode, 세대 old/current | `src/services/discord/inflight/model.rs`의 `InflightTurnState`; `save_store/identity_gate/guarded_read.rs:7`; `clear_store/snapshot.rs` | ProjectionSave, ProjectionClear, StaleEvidence |
 | 입력 결과 미확정/완료/철회/중단/미검증/운영자 해제 | 기존 `TerminalEvent` (`turn_finalizer.rs:270`), V2 retained 원본 (`queued_head/v2_types.rs`); proposed NativeInputSettlement는 설계 확장 | ObserveProof, Settle, AdjacentEnd, OperatorRelease |
 | boot/process incarnation과 binding execution incarnation은 별개 | `recovery_engine/restore_inflight.rs`의 `restore_inflight_states`, `turn_presence/activity.rs:70`, `tui_o/shadow/mod.rs:111` | Restart, BootRestore, Reconstruct, StaleEvidence |
@@ -799,7 +799,7 @@ B1에는 mailbox turn lease acquire/release, inflight create/delete, owner kick�
 | `src/services/discord/turn_presence/activity.rs:949` | `read_tail` |
 | `src/services/discord/turn_presence/activity.rs:583` | `judge_with_policy` |
 | `src/services/discord/turn_presence/activity.rs:885` | `install(watch` |
-| `src/services/discord/turn_presence/activity/native_input.rs:24` | `snapshot` |
+| `src/services/discord/turn_presence/activity/native_input.rs` | `snapshot` |
 | `src/services/discord/turn_presence/activity/native_input.rs:7` | `prepare` |
 | `src/services/discord/turn_finalizer/terminal_handler.rs` | `capture(` |
 
@@ -828,7 +828,7 @@ Start의 기존 production wake 호출은 `turn_finalizer.rs::actor_loop`에서 
 | `src/services/discord/turn_presence/activity/native_input.rs:13,31` `Reader::new/poll` | Reconstruct/ObserveProof. Watch를 받지 않는 ticket 전용 full-prefix reader. byte budget은 IO 진행만 제한하며 native 결과를 시간으로 만들지 않는다. `activity.rs`의 prepare/observe/snapshot 호출은 제거했다. |
 | `src/services/tui_o/writer/input_facts/native.rs:89,122` `registrations_fingerprint` / `Observation` | namespace·전체 ticket·frame_hash·receipts에서 fingerprint를 만든다. Preparation의 version/readVersion {0,1}은 변경 전/후 fingerprint의 유한 추상화이며 운영 카운터 신설이 아니다. |
 | `[terminal_handler (묶음 A 기록 L338)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/terminal_handler.rs#L338),521` `NativeAdmission::capture/NativePrepared::admit` | 관측/현재 및 registry의 fingerprint가 다르면 typed 거절. source transcript의 revision이 같아도 늦은 receipt가 기존 후보를 취소한다. |
-| `src/services/tui_input/human_frame/history/v2/native.rs:291,502` `record_native_outcome_at_stamp/native_transaction_checked` | Settle 결과 publish 전에 동일 history transaction 안에서 fingerprint를 비교하고 Executed membership row의 receipt를 확인한다. 기존 같은 ticket/outcome의 cleanup 재시도는 멱등이다. |
+| `src/services/tui_input/human_frame/history/v2/native.rs` `record_native_outcome_at_stamp/native_transaction_checked` | Settle 결과 publish 전에 동일 history transaction 안에서 fingerprint를 비교하고 Executed membership row의 receipt를 확인한다. 기존 같은 ticket/outcome의 cleanup 재시도는 멱등이다. |
 
 추가 reader·증거·actor-result 포트는 `cfg(all(test,unix))`다. 기존 schema reader/prepare/bind/project는 production에 남고 새 production native producer/actor/lease/row/kick 진입점은 없다. AnyKey 실제 source의 읽기 포트(`claude_tui/owner_input.rs`)가 설계 목록 밖이므로 FILES 경계에서 producer/custody/witness/bridge 연결을 시작하지 않았다.
 
@@ -869,7 +869,7 @@ PortTransferred는 durable 결과+내 lease 없음+foreign row의 조합에서 d
 
 | 코드 좌표 | 소비/변경과 값 | 모델 행동 |
 |---|---|---|
-| `src/services/tui_input/human_frame/history/v2/native.rs:248,274` | namespace/full registration/ticket, outcome None/Some, cleanup/notice false/true. 같은 원본 결과의 단조 병합; custody-only는 passive retained/settled, live slot 생성 0 | ConsumerAdopt |
+| `src/services/tui_input/human_frame/history/v2/native.rs` | namespace/full registration/ticket, outcome None/Some, cleanup/notice false/true. 같은 원본 결과의 단조 병합; custody-only는 passive retained/settled, live slot 생성 0 | ConsumerAdopt |
 | `src/services/discord/inflight/removal/native_input_custody.rs:5,37` | canonical + 기존 custody complete manifest/copy digest; unreadable/partial/contradictory는 Err, terminal record 보존 | ConsumerAdopt / ConsumerRepair |
 | `[native_restore (묶음 A 기록 L29)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_restore.rs#L29),62` | 원본 generation>0 및 current 미만, saved proof/source/UUID/AnyKey true. 현재 fixture는 old=1,current=2, parentLease=0; 결과 미존재를 유지 | ConsumerAdopt / NativeBootNoFabrication / NativeBootNoLeaseRemint |
 | `src/services/discord/runtime_bootstrap/native_input.rs:4`, `runtime_bootstrap.rs:299` | enabled 조건 아래 준비→기존 reaper→restore; 오류면 intake 전 복귀 | ConsumerAdopt→ConsumerReap→ConsumerSettle |

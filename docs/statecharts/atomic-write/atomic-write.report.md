@@ -54,7 +54,7 @@
 | `src/services/mcp_config.rs` `run_codex_command_vec` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/onboarding/mod.rs:744` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/onboarding/mod.rs:823` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
-| `src/services/tui_input/human_frame/history.rs:185` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
+| `src/services/tui_input/human_frame/history.rs` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | `src/services/tui_prompt_dedupe/handoff.rs:589` | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | [삭제 전 codex_cursor L280](https://github.com/itismyfield/AgentDesk/blob/3ff3cd9e3c346ed1bbde46b285a226433c966f71/src/services/tui_prompt_dedupe/runtime_binding/codex_cursor.rs#L280) | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
 | [T3 이전 clear relaunch](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/tui_prompt_dedupe/runtime_binding/codex_policy/clear_relaunch.rs#L242) | 기존 관측 함수 호출; 이번 consumer 전환 없음 |
