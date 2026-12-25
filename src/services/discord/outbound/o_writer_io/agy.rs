@@ -260,6 +260,8 @@ pub mod projection {
     use std::time::Instant;
 
     use super::serenity::ChannelId;
+    #[cfg(unix)]
+    use crate::services::discord::turn_finalizer::execution_context::ExecutionContext;
     use crate::services::discord::{self, SharedData};
     use crate::services::provider::ProviderKind;
     use crate::services::tui_o::writer::agy_delivery::{
@@ -288,6 +290,41 @@ pub mod projection {
                 )
                 .await;
             }
+        }
+    }
+
+    #[cfg(unix)]
+    async fn completed_turn(
+        pool: &sqlx::PgPool,
+        token_hash: &str,
+        lease: TurnLease,
+        execution: uuid::Uuid,
+        source: &TranscriptSource,
+    ) -> ExecutionContext {
+        let channel = lease.key.destination.get();
+        let provider = ProviderKind::Antigravity;
+        let workspace = sqlx::query_scalar::<_, Option<String>>(
+            "SELECT cwd FROM sessions
+              WHERE provider='antigravity' AND identity_kind='discord_channel'
+                AND channel_id=$1 AND discord_token_hash=$2
+                AND hosted_execution->>'execution_nonce'=$3",
+        )
+        .bind(channel.to_string())
+        .bind(token_hash)
+        .bind(execution.simple().to_string())
+        .fetch_optional(pool)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(channel, %error, "agy completion workspace unavailable");
+            None
+        });
+        let id = lease.key.id.get();
+        ExecutionContext {
+            session_key: Some(source.session_key.clone()),
+            channel_name: source.channel_name.clone(),
+            worktree_path: workspace.flatten(),
+            followup_reply_context: source.prompt_context.clone(),
+            ..ExecutionContext::new(provider, channel, 0, id, source.user_text.clone())
         }
     }
 
@@ -335,8 +372,11 @@ pub mod projection {
                 capture_native_transcript_revision, discord_message_started_at_millis,
                 persist_native_completion_cas_db,
             };
+            use crate::services::api_friction::{
+                ApiFrictionRecordContext, extract_api_friction_reports, store_api_friction_reports,
+            };
             use crate::services::discord::metrics::recovered_turn_duration_ms;
-            use crate::services::discord::turn_finalizer::terminal_handler::native_supply::native_completion::turn_role;
+            use crate::services::discord::turn_finalizer::terminal_handler::native_supply::native_completion::{measure_completion, note_last_turn, record_completion, record_effects, turn_role};
             let channel = lease.key.destination.get();
             let id = lease.key.id.get();
             let pool = self
@@ -387,16 +427,27 @@ pub mod projection {
                 outcome,
                 confirmed_at: chrono::Utc::now(),
             };
-            if let Some(row) = source
-                && let Some(events) = metadata.events(outcome, body)
-            {
-                let role = turn_role(
-                    Some(pool),
-                    ChannelId::new(channel),
-                    row.channel_name.as_deref(),
-                    Some(&row.session_key),
-                )
-                .await;
+            let stopped = outcome == crate::db::turns::TerminalOutcome::Cancelled;
+            let friction = extract_api_friction_reports(body.unwrap_or_default());
+            let body = match friction.cleaned_response.as_str() {
+                _ if friction.reports.is_empty() => body,
+                "" => Some("NO_REPLY"),
+                cleaned => Some(cleaned),
+            };
+            let events = metadata.events(outcome, body);
+            let role = match source {
+                Some(row) => Some(
+                    turn_role(
+                        Some(pool),
+                        ChannelId::new(channel),
+                        row.channel_name.as_deref(),
+                        Some(&row.session_key),
+                    )
+                    .await,
+                ),
+                None => None,
+            };
+            if let (Some(row), Some(role), Some(events)) = (source, &role, &events) {
                 let channel_text = channel.to_string();
                 let expected = capture_native_transcript_revision(pool, &turn, &channel_text)
                     .await
@@ -411,7 +462,7 @@ pub mod projection {
                         provider: Some(ProviderKind::Antigravity.as_str()),
                         user_message: &row.user_text,
                         assistant_message: body.unwrap_or_default(),
-                        events: &events,
+                        events,
                         duration_ms: recovered_turn_duration_ms(Some(&row.started_at)),
                         turn_started_at_millis: discord_message_started_at_millis(Some(
                             MessageId::new(id),
@@ -427,7 +478,6 @@ pub mod projection {
                     return Err("agy completion transcript was not stored".into());
                 }
             }
-            let stopped = outcome == crate::db::turns::TerminalOutcome::Cancelled;
             let messages = std::iter::once(id)
                 .chain(steered.iter().copied())
                 .filter(|id| {
@@ -445,7 +495,7 @@ pub mod projection {
             };
             let owners = (self.0.restart.native_channel_owners.get())
                 .ok_or("native delivery owner missing")?;
-            let owner = owners.import_delivery(&self.0, &delivery).await?;
+            let (owner, awaits_receipt) = owners.import_delivery(&self.0, &delivery).await?;
             for &message in &delivery.messages {
                 if message != id {
                     self.0
@@ -454,13 +504,67 @@ pub mod projection {
                         .await;
                 }
             }
+            let completed = match source.zip(role) {
+                Some((row, role)) => Some((
+                    completed_turn(pool, &self.0.token_hash, lease, execution, row).await,
+                    role,
+                )),
+                None => None,
+            };
+            let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
             crate::services::agy_acp::steering::delivered(
-                pool, lease.key, execution, &receipt, usage,
+                &mut tx, lease.key, execution, &receipt, usage,
             )
             .await
             .map_err(|error| error.to_string())?;
-            owner.receipt_committed(&self.0, delivery).await?;
-            Ok(())
+            let mut pending = Vec::new();
+            let (mut measured, mut recorded) = (None, None);
+            if let Some((ended, role)) = &completed {
+                let context = ApiFrictionRecordContext {
+                    channel_id: channel,
+                    session_key: ended.session_key.as_deref(),
+                    provider: ProviderKind::Antigravity.as_str(),
+                    turn_id: Some(&turn),
+                };
+                pending = store_api_friction_reports(&mut tx, &context, &friction.reports).await?;
+                if !stopped {
+                    measured = crate::db::turns::measure_turn_receipt(&mut tx, &receipt)
+                        .await
+                        .map_err(|error| error.to_string())?;
+                }
+                if let Some(measured) = measured.filter(|measured| measured.first) {
+                    let finished = (outcome, measured.duration_ms);
+                    recorded = Some(
+                        record_completion(&mut tx, &self.0.provider, ended, role, finished).await?,
+                    );
+                }
+            }
+            tx.commit().await.map_err(|error| error.to_string())?;
+            if let Some(recorded) = recorded {
+                recorded.show();
+            }
+            if let Some(measured) = measured {
+                note_last_turn(&self.0, measured.finished_at);
+            }
+            let settled = owner
+                .receipt_committed(&self.0, awaits_receipt.then_some(delivery))
+                .await;
+            if let Some((ended, role)) = completed {
+                let memory = Box::pin(record_effects(
+                    &self.0,
+                    &ended,
+                    &role,
+                    None,
+                    (friction, pending),
+                    events.as_deref().unwrap_or_default(),
+                ))
+                .await;
+                if let Some(measured) = measured {
+                    let tokens = (usage.unwrap_or_default(), memory);
+                    measure_completion(&self.0, &ended, tokens, measured);
+                }
+            }
+            settled
         }
 
         async fn apply(&self, lease: TurnLease, effect: Effect) -> Result<(), String> {
@@ -470,13 +574,13 @@ pub mod projection {
             let nonce = lease.key.nonce.to_string();
             let provider = ProviderKind::Antigravity;
             match effect {
-                Effect::SettleSession(execution) => {
+                Effect::SettleSession(execution, usage) => {
                     let pool = shared
                         .pg_pool
                         .as_ref()
                         .ok_or("agy completion pool is missing")?;
                     lease
-                        .settle_session(pool, &shared.token_hash, execution)
+                        .settle_session(pool, &shared.token_hash, execution, usage)
                         .await
                 }
                 Effect::ReleaseLease => {
@@ -723,6 +827,7 @@ mod tests {
             started_at: chrono::Utc::now().to_rfc3339(),
             channel_context: true,
             default_usage_profile: false,
+            prompt_context: None,
         };
         let whole = format!("first piece\n{}\nlast piece", "가".repeat(2_100));
         let whole = Some(whole.as_str());
@@ -827,6 +932,360 @@ mod tests {
                 shows_stopped(steered).await;
             }
         }
+        pool.close().await;
+        db.drop().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn recorded_completion_cut_after_its_receipt_is_finished_once_pg() {
+        use crate::db::test_postgres_db::TestPostgresDb;
+        use crate::db::turns::{TerminalOutcome, discord_turn_id};
+        use crate::services::discord::shared_state::ChannelOwners;
+        use crate::services::discord::turn_end_wip_warning::{stash_key, store};
+        use crate::services::observability::retention::prune_quality_events_with_turn_rollup;
+        use crate::services::tui_o::writer::agy_delivery::TranscriptSource;
+        use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
+        use adk_engine::services::maintenance::jobs::db_retention::db_retention_job;
+        use adk_test_support::test_support::wait::{WAIT_CAP, poll_within};
+
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let base = root.path().canonicalize().unwrap();
+        let authority =
+            adk_runtime::services::dcserver_singleton::acquire_for_tests(&base).unwrap();
+        let mut shared = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Antigravity;
+        let namespace = format!("antigravity/{}", shared.token_hash);
+        let active = ActivationRoot::activate(&authority, &base, &namespace, || Ok(())).unwrap();
+        let owners = ChannelOwners::new(active).unwrap();
+        assert!(shared.restart.native_channel_owners.set(owners).is_ok());
+        shared
+            .turn_view_reconciler
+            .record_test_reactions(Arc::new(serenity::Http::new("fixture-token")));
+        let projection = AgyProjection(shared);
+        let provider = ProviderKind::Antigravity;
+        let channel = 8_340;
+        let source = TranscriptSource {
+            session_key: "acp-cut".into(),
+            logical_channel: channel,
+            channel_name: None,
+            dispatch_id: None,
+            user_text: "original input".into(),
+            started_at: chrono::Utc::now().to_rfc3339(),
+            channel_context: true,
+            default_usage_profile: false,
+            prompt_context: None,
+        };
+        let workspace = root.path().join("workspace").display().to_string();
+        std::fs::create_dir(&workspace).unwrap();
+        crate::services::git::GitCommand::new()
+            .repo(&workspace)
+            .arg("init")
+            .run_output()
+            .unwrap();
+        let clean = root.path().join("clean").display().to_string();
+        std::fs::create_dir(&clean).unwrap();
+        std::fs::write(root.path().join("workspace/left.txt"), "left").unwrap();
+        let marker = |id: u64| {
+            format!(
+                "API_FRICTION: {{\"endpoint\":\"/api/{id}\",\"friction_type\":\"docs\",\"summary\":\"gap\"}}"
+            )
+        };
+        let owners = projection.0.restart.native_channel_owners.get().unwrap();
+        let owner = owners.channel(channel).await.unwrap();
+        let holds = async |sql: &'static str, name: String, wanted: &'static str| {
+            poll_within(
+                async || {
+                    sqlx::query_scalar::<_, bool>(sql)
+                        .bind(&name)
+                        .fetch_one(&pool)
+                        .await
+                        .unwrap()
+                        .then_some(())
+                        .ok_or_else(|| format!("{name} has not reached this point"))
+                },
+                WAIT_CAP,
+                wanted,
+            )
+            .await
+            .unwrap();
+        };
+        let blocked = async |table: &str| {
+            holds(
+                "SELECT EXISTS(SELECT 1 FROM pg_locks
+                  WHERE relation=to_regclass($1) AND NOT granted
+                    AND database=(SELECT oid FROM pg_database WHERE datname=current_database()))",
+                table.to_string(),
+                "the completion waits for a held table",
+            )
+            .await;
+        };
+        let stored = async |turn: &str| {
+            holds(
+                "SELECT EXISTS(SELECT 1 FROM turns
+                  WHERE turn_id=$1 AND terminal_confirmed_at IS NOT NULL)",
+                turn.to_string(),
+                "the receipt is stored before the completion is cut",
+            )
+            .await;
+        };
+        let hold = async |sql: &'static str| {
+            let mut held = pool.begin().await.unwrap();
+            sqlx::query(sql).execute(&mut *held).await.unwrap();
+            held
+        };
+        const HOLD_RECEIPT: &str = "LOCK TABLE agy_acp_steering IN SHARE MODE";
+        let recorded = async |turn: &str| {
+            sqlx::query_as::<_, (i64, i64)>(
+                "SELECT (SELECT count(*) FROM agent_quality_event
+                          WHERE source_event_id=$1 AND event_type='turn_complete'),
+                        (SELECT count(*) FROM observability_events
+                          WHERE turn_id=$1 AND event_type='turn_finished')",
+            )
+            .bind(turn)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        };
+        let metric_lines = || {
+            std::fs::read_dir(root.path().join("metrics")).map_or(0, |files| {
+                files
+                    .map(|file| std::fs::read_to_string(file.unwrap().path()).unwrap())
+                    .map(|text| text.lines().count())
+                    .sum::<usize>()
+            })
+        };
+        let retired = 940_000_000_008_204;
+        let (seen, cut, measured) = async {
+            let (mut seen, mut cut, mut measured) = (Vec::new(), Vec::new(), Vec::new());
+            let (done, stopped) = (TerminalOutcome::Completed, TerminalOutcome::Cancelled);
+            for (id, outcome, cwd, body) in [
+                (
+                    940_000_000_008_201,
+                    done,
+                    &workspace,
+                    format!("answer\n{}", marker(940_000_000_008_201)),
+                ),
+                (
+                    940_000_000_008_202,
+                    done,
+                    &workspace,
+                    marker(940_000_000_008_202),
+                ),
+                (
+                    940_000_000_008_203,
+                    stopped,
+                    &clean,
+                    format!("partial\n{}", marker(940_000_000_008_203)),
+                ),
+                (retired, done, &workspace, "plain".to_string()),
+            ] {
+                let lease = TurnLease {
+                    key: TurnKey {
+                        destination: ChannelId::new(channel).into(),
+                        id: MessageId::new(id).into(),
+                        nonce: uuid::Uuid::new_v4(),
+                    },
+                    revision: NonZeroU64::MIN,
+                };
+                let execution = uuid::Uuid::new_v4();
+                let turn = discord_turn_id(channel, id);
+                store(Some(&pool), &provider, channel, "unseen warning")
+                    .await
+                    .unwrap();
+                sqlx::query(
+                    "INSERT INTO sessions
+                 (session_key, provider, status, identity_kind, discord_token_hash, channel_id,
+                  hosted_execution, cwd)
+                 VALUES ('acp-cut','antigravity','idle','discord_channel',$1,$2,
+                         jsonb_build_object('execution_nonce',$3::text),$4)
+                 ON CONFLICT (session_key) DO UPDATE
+                 SET hosted_execution=EXCLUDED.hosted_execution, cwd=EXCLUDED.cwd",
+                )
+                .bind(&projection.0.token_hash)
+                .bind(channel.to_string())
+                .bind(execution.simple().to_string())
+                .bind(cwd)
+                .execute(&pool)
+                .await
+                .unwrap();
+                let confirm = || {
+                    Box::pin(projection.confirm_delivery(
+                        lease,
+                        (execution, &[], Some(&source)),
+                        outcome,
+                        Some(body.as_str()),
+                        (&[], [0; 32]),
+                        (None, Default::default()),
+                    ))
+                };
+                let held = hold(HOLD_RECEIPT).await;
+                let receipt_only = async {
+                    blocked("agy_acp_steering").await;
+                    let store = owner.lock().await;
+                    held.rollback().await.unwrap();
+                    stored(&turn).await;
+                    store
+                };
+                tokio::select! {
+                    done = confirm() => panic!("the completion was not cut: {done:?}"),
+                    store = receipt_only => drop(store),
+                }
+                cut.push(recorded(&turn).await);
+                if outcome == done {
+                    *projection.0.last_turn_at.lock().unwrap() = None;
+                }
+                let reactions = owner.reactions.lock().await;
+                let stalled = hold("LOCK TABLE kv_meta IN ACCESS EXCLUSIVE MODE").await;
+                if id == retired {
+                    sqlx::query(
+                        "UPDATE turns SET started_at=started_at - INTERVAL '91 days',
+                                finished_at=finished_at - INTERVAL '91 days',
+                                terminal_confirmed_at=terminal_confirmed_at - INTERVAL '91 days'
+                          WHERE turn_id=$1",
+                    )
+                    .bind(&turn)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                    let retention = async {
+                        blocked("kv_meta").await;
+                        db_retention_job(&pool).await.unwrap();
+                        stalled.rollback().await.unwrap();
+                    };
+                    let (done, ()) = tokio::join!(confirm(), retention);
+                    done.unwrap();
+                    holds(
+                        "SELECT EXISTS(SELECT 1 FROM turns_archive WHERE turn_id=$1)",
+                        turn.clone(),
+                        "retention archives the turn while its completion runs",
+                    )
+                    .await;
+                } else {
+                    tokio::select! {
+                        done = confirm() => done.unwrap(),
+                        () = blocked("kv_meta") => {}
+                    }
+                    stalled.rollback().await.unwrap();
+                }
+                let held = hold(HOLD_RECEIPT).await;
+                let reactions_finish = async {
+                    blocked("agy_acp_steering").await;
+                    drop(reactions);
+                    poll_within(
+                        async || {
+                            let store = owner.lock().await;
+                            store
+                                .pending_reactions()
+                                .is_empty()
+                                .then_some(())
+                                .ok_or_else(|| "a reaction is still owed".to_string())
+                        },
+                        WAIT_CAP,
+                        "the reactions finish during a repeated completion",
+                    )
+                    .await
+                    .unwrap();
+                    held.rollback().await.unwrap();
+                };
+                let (repeated, ()) = tokio::join!(confirm(), reactions_finish);
+                repeated.unwrap();
+                confirm().await.unwrap();
+                let (answer, results, reports, completions, warning): (
+                    Option<String>,
+                    i64,
+                    i64,
+                    i64,
+                    Option<String>,
+                ) = sqlx::query_as(
+                    "SELECT (SELECT assistant_message FROM session_transcripts WHERE turn_id=$1),
+                        (SELECT count(*) FROM session_transcripts,
+                                jsonb_array_elements(events_json) e
+                          WHERE turn_id=$1 AND e->>'kind'='result'),
+                        (SELECT count(*) FROM api_friction_events WHERE endpoint=$2),
+                        (SELECT count(*) FROM agent_quality_event
+                          WHERE source_event_id=$1 AND event_type='turn_complete'),
+                        (SELECT value FROM kv_meta WHERE key=$3)",
+                )
+                .bind(&turn)
+                .bind(format!("/api/{id}"))
+                .bind(stash_key(&provider, channel))
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                let next = if cwd == &workspace {
+                    workspace.as_str()
+                } else {
+                    "unseen warning"
+                };
+                let warned = warning.is_some_and(|text| text.contains(next));
+                seen.push((answer, results, reports, completions, warned));
+                sqlx::query("UPDATE agent_quality_event SET created_at=NOW() - INTERVAL '91 days'")
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                prune_quality_events_with_turn_rollup(&pool, 90)
+                    .await
+                    .unwrap();
+                for _ in 0..2 {
+                    confirm().await.unwrap();
+                }
+                let (counted, finished): (i64, Option<chrono::DateTime<chrono::Utc>>) =
+                    sqlx::query_as(
+                        "SELECT (COALESCE((SELECT sum(success_count)
+                                FROM turn_analytics_monthly_aggregate), 0)
+                          + (SELECT count(*) FROM agent_quality_event
+                              WHERE event_type='turn_complete'))::BIGINT,
+                            (SELECT max(finished_at) FROM turns
+                              WHERE terminal_outcome='completed')",
+                    )
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+                let last = projection.0.last_turn_at.lock().unwrap().clone();
+                let last = last.map(|at| at.parse::<chrono::DateTime<chrono::Utc>>().unwrap());
+                measured.push((
+                    counted,
+                    recorded(&turn).await.1,
+                    metric_lines(),
+                    id == retired || last == finished,
+                ));
+            }
+            (seen, cut, measured)
+        }
+        .await;
+        assert_eq!(
+            (cut, measured),
+            (
+                vec![(1, 1), (1, 1), (0, 0), (1, 1)],
+                vec![
+                    (1, 1, 1, true),
+                    (2, 1, 2, true),
+                    (2, 0, 2, true),
+                    (3, 1, 3, true)
+                ]
+            )
+        );
+        let expected = [
+            ("answer", 1, 1, 1, true),
+            ("NO_REPLY", 1, 1, 1, true),
+            ("partial", 0, 1, 0, true),
+            ("plain", 1, 0, 1, true),
+        ];
+        assert_eq!(
+            seen,
+            expected.map(|(answer, results, reports, completions, warned)| {
+                (
+                    Some(answer.to_string()),
+                    results,
+                    reports,
+                    completions,
+                    warned,
+                )
+            })
+        );
         pool.close().await;
         db.drop().await;
     }

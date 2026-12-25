@@ -116,6 +116,7 @@ impl Rig {
             default_usage_profile: true,
             started_at: chrono::Utc::now().to_rfc3339(),
             channel_context: true,
+            prompt_context: None,
         };
         let turn = ApprovedTurn {
             cancel: None,
@@ -136,7 +137,12 @@ impl Rig {
             .await
             .unwrap();
         lease
-            .settle_session(&self.pool, &self.owner.discord_token_hash, Some(execution))
+            .settle_session(
+                &self.pool,
+                &self.owner.discord_token_hash,
+                Some(execution),
+                None,
+            )
             .await
             .unwrap();
         let effects = Effects::default();
