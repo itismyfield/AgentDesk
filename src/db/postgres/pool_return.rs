@@ -4,8 +4,6 @@ use std::time::Duration;
 use sqlx::Connection;
 use sqlx::postgres::PgPoolOptions;
 
-// Include response drain and exceed relay_dead_letter's 3s statement timeout
-// and ownership execution's 2s lock timeout before discarding.
 pub(crate) const RETURN_CLEANUP_BUDGET: Duration = Duration::from_secs(5);
 pub(crate) fn with_return_cleanup(options: PgPoolOptions, budget: Duration) -> PgPoolOptions {
     options.after_release(move |conn, meta| {
@@ -16,8 +14,6 @@ pub(crate) fn with_return_cleanup(options: PgPoolOptions, budget: Duration) -> P
                 ))
             } else {
                 match tokio::time::timeout(budget, async {
-                    // SQLx drains ReadyForQuery and returns BeginFailed when this probe
-                    // leaves the server idle. A server transaction yields a rollback guard.
                     match conn.begin_with("SELECT 1 /* pool return state */").await {
                         Err(sqlx::Error::BeginFailed) => Ok(false),
                         Err(error) => Err(error),

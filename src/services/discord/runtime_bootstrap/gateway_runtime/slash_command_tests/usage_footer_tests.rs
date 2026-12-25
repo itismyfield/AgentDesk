@@ -119,3 +119,44 @@ fn usage_footer_without_shared_storage_reports_failure() {
         );
     });
 }
+
+#[test]
+fn first_slash_commands_in_a_thread_start_from_its_parents_settings_pg() {
+    isolated(async {
+        use crate::db::test_postgres_db::TestPostgresDb;
+        use crate::services::discord::runtime_store::usage_footer;
+
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let network = Network {
+            thread: true,
+            payload: true,
+            ..Default::default()
+        };
+        let rig = Rig::network("example-cc", network).await;
+        let mut data = data(ProviderKind::Claude);
+        data.shared =
+            crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        data.shared.settings.write().await.owner_user_id = Some(42);
+        let parent = discord_mock::CHANNEL_ID + 10;
+        let model = "claude-parent-choice";
+        let models = &data.shared.overrides.model_overrides;
+        models.insert(ChannelId::new(parent), model.into());
+        usage_footer::update(Some(&pool), parent, Some(false))
+            .await
+            .unwrap();
+
+        let card =
+            rig.invoke(&data, "model", None).await["replies"][0]["data"]["embeds"][0].to_string();
+        rig.forget();
+        let toggled = rig.invoke(&data, "usage-footer", None).await;
+        let notice = toggled["messages"].as_array().unwrap().last().unwrap()["content"].clone();
+        assert_eq!(
+            (card.contains(model), notice.as_str().unwrap()),
+            (true, "이 채널의 턴 푸터 쿼터 표시를 켰어요."),
+            "{card}"
+        );
+        pool.close().await;
+        db.drop().await;
+    });
+}

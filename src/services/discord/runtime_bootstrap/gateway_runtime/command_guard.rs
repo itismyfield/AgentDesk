@@ -1,4 +1,7 @@
 use super::*;
+use crate::services::channel_roles::config_projection::{
+    remember_channel_name, remember_thread_parent,
+};
 use crate::services::discord::commands::autocomplete::{
     already_routed, mark_routed, query_deadline,
 };
@@ -49,6 +52,16 @@ pub(super) async fn check(ctx: Context<'_>) -> Result<bool, Error> {
         return Ok(true);
     }
     tracing::info!(channel_id = %ctx.channel_id(), provider = ctx.data().provider.as_str(), command = %ctx.command().name, "CMD-GUARD: rejecting slash command");
+    let binding = match &route {
+        Route::Rejected(channel) => channel.binding,
+        _ => {
+            session_runtime::interaction_binding(ctx.channel_id(), app.interaction.channel.as_ref())
+                .unwrap_or(ctx.channel_id())
+        }
+    };
+    if !settings::bot_settings_allow_channel(&*ctx.data().shared.settings.read().await, binding) {
+        return Ok(false);
+    }
     match app.interaction_type {
         poise::CommandInteractionType::Autocomplete => {
             app.interaction
@@ -201,7 +214,12 @@ async fn channel_policy(ctx: Context<'_>) -> Result<ChannelPolicy, ()> {
     let is_dm = is_dm(channel.kind);
     let parent = channel.parent.filter(|_| is_thread(channel.kind));
     let provider_name = match parent {
-        Some(parent) => Some(channel_info(ctx, parent, None).await?.name.ok_or(())?),
+        Some(parent) => {
+            remember_thread_parent(ctx.channel_id(), parent);
+            let name = channel_info(ctx, parent, None).await?.name.ok_or(())?;
+            remember_channel_name(parent, &name);
+            Some(name)
+        }
         None => channel.name.clone(),
     };
     Ok(ChannelPolicy {
