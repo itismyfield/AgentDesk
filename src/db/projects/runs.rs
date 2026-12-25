@@ -734,7 +734,6 @@ async fn ci_evidence(
          WHERE LOWER(i.repo) = LOWER($1) AND i.uid <> $2 AND i.eval IS NULL
            AND r.owner = 'server' AND r.outcome = 'failed' AND r.executor->>'tool' = 'ci_status'
            AND r.executor->>'type' = 'tool' AND r.verdict->'report'->>'status' = 'ok'
-           AND r.verdict->'report'->'measures'->'ci_failure_evidence'->>'complete' = 'true'
            AND jsonb_typeof(r.verdict->'report'->'measures'->'required_failed') = 'number'
            AND r.verdict->'report'->'measures'->'required_failed' > '0'::jsonb
            AND r.settled_at BETWEEN $4 - INTERVAL '24 hours' AND $4
