@@ -671,14 +671,6 @@ impl WatcherToolState {
         let name = block.get("name").and_then(Value::as_str).unwrap_or("Tool");
         let input = block.get("input").map(Value::to_string).unwrap_or_default();
         let summary = format_tool_input(name, &input);
-        let display = if summary.is_empty() {
-            format!("⚙ {name}")
-        } else {
-            let truncated: String = summary.chars().take(500).collect();
-            format!("⚙ {name}: {truncated}")
-        };
-        self.set_current_tool_line(Some(display));
-
         let mut event = SessionTranscriptEvent {
             tool_name: Some(name.to_string()),
             summary: (!summary.is_empty()).then_some(summary),

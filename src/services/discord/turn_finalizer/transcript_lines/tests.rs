@@ -1,22 +1,12 @@
 use super::*;
 use crate::services::session_backend::StreamLineState;
 
-fn parse_lines(
-    input: &str,
-) -> (
-    WatcherLineOutcome,
-    String,
-    WatcherToolState,
-    StreamLineState,
-) {
-    let mut buffer = input.to_string();
+fn parse_lines(input: &str) -> (String, WatcherToolState, StreamLineState) {
     let mut state = StreamLineState::new();
     let mut full_response = String::new();
     let mut tool_state = WatcherToolState::new();
-    let outcome =
-        process_watcher_lines(&mut buffer, &mut state, &mut full_response, &mut tool_state);
-    assert!(buffer.is_empty());
-    (outcome, full_response, tool_state, state)
+    process_watcher_lines(input, &mut state, &mut full_response, &mut tool_state);
+    (full_response, tool_state, state)
 }
 
 #[test]
@@ -58,20 +48,18 @@ fn native_claude_tool_parent_span_roundtrips() {
         sidechain,
         ordinary,
     ];
-    let mut buffer: String = rows.iter().map(|row| format!("{row}\n")).collect();
-    let (_, _, watcher, _) = parse_lines(&buffer);
+    let buffer: String = rows.iter().map(|row| format!("{row}\n")).collect();
+    let (_, watcher, _) = parse_lines(&buffer);
     let mut tools = WatcherToolState::for_native_claude_run(
         Some("2026-12-05T03:00:00Z".parse().unwrap()),
         "native",
     );
     let mut response = String::new();
-    process_watcher_lines_for_turn(
-        &mut buffer,
+    process_watcher_lines(
+        &buffer,
         &mut StreamLineState::new(),
         &mut response,
         &mut tools,
-        None,
-        None,
     );
     let temp = tempfile::tempdir().unwrap();
     tools.attach_native_claude_tools(&temp.path().join("native.jsonl"));
@@ -180,10 +168,10 @@ fn assert_native_claude_child_spans(first_file_count: usize, inline_only: bool) 
         .unwrap();
         expected.extend(spans.into_iter().map(|span| (span, parent.to_owned())));
     }
-    let mut buffer: String = records.iter().map(|r| format!("{r}\n")).collect();
+    let buffer: String = records.iter().map(|r| format!("{r}\n")).collect();
     let mut tools = WatcherToolState::for_native_claude_run(None, "native");
     process_watcher_lines(
-        &mut buffer,
+        &buffer,
         &mut StreamLineState::new(),
         &mut String::new(),
         &mut tools,
@@ -201,13 +189,13 @@ fn assert_native_claude_child_spans(first_file_count: usize, inline_only: bool) 
 }
 
 fn native_claude_events(records: &[serde_json::Value]) -> Vec<SessionTranscriptEvent> {
-    let mut buffer: String = records.iter().map(|row| format!("{row}\n")).collect();
+    let buffer: String = records.iter().map(|row| format!("{row}\n")).collect();
     let mut tools = WatcherToolState::for_native_claude_run(
         Some("2026-12-05T03:00:00Z".parse().unwrap()),
         "native",
     );
     process_watcher_lines(
-        &mut buffer,
+        &buffer,
         &mut StreamLineState::new(),
         &mut String::new(),
         &mut tools,
@@ -310,16 +298,19 @@ fn native_claude_repl_inner_calls_name_their_repl_without_a_false_duration() {
 #[test]
 fn thinking_redaction_keeps_private_text_out_of_transcript_and_response() {
     let private = "private-thinking-8705";
-    let start = serde_json::json!({
-        "type": "content_block_start",
-        "content_block": {"type": "thinking", "thinking": ""}
-    });
-    let delta = serde_json::json!({
-        "type": "content_block_delta",
-        "delta": {"type": "thinking_delta", "thinking": private}
-    });
-    let stop = serde_json::json!({"type": "content_block_stop"});
-    let (_, full_response, tool_state, _) = parse_lines(&format!("{start}\n{delta}\n{stop}\n"));
+    let reasoning = serde_json::json!({"type": "response_item", "payload": {
+        "type": "reasoning", "encrypted_content": private,
+        "summary": [{"type": "summary_text", "text": private}]
+    }});
+    let mut tool_state = WatcherToolState::new();
+    tool_state.set_provider(&ProviderKind::Codex);
+    let mut full_response = String::new();
+    process_watcher_lines(
+        &reasoning.to_string(),
+        &mut StreamLineState::new(),
+        &mut full_response,
+        &mut tool_state,
+    );
     let events = &tool_state.transcript_events;
     assert_eq!(events.len(), 1);
     let event = &events[0];
@@ -349,14 +340,9 @@ fn generic_auth_and_overload_error_results_remain_hard_results() {
         })
         .to_string()
             + "\n";
-        let (outcome, full_response, tool_state, _) = parse_lines(&input);
+        let (full_response, tool_state, state) = parse_lines(&input);
 
-        assert!(outcome.found_result, "diagnostic={diagnostic}");
-        assert_eq!(
-            outcome.terminal_kind,
-            Some(WatcherTerminalKind::HardResult),
-            "diagnostic={diagnostic}"
-        );
+        assert!(state.final_result.is_some(), "diagnostic={diagnostic}");
         assert_eq!(full_response, diagnostic);
         assert_eq!(tool_state.transcript_events.len(), 1);
         assert_eq!(tool_state.transcript_events[0].content, diagnostic);
@@ -383,11 +369,8 @@ fn bare_provider_prose_is_non_terminal_and_redacted() {
             ProviderProseDiagnostic::Overload,
         ),
     ] {
-        let (outcome, full_response, tool_state, state) = parse_lines(&format!("{prose}\n"));
+        let (full_response, tool_state, state) = parse_lines(&format!("{prose}\n"));
 
-        assert!(!outcome.found_result, "prose={prose}");
-        assert_eq!(outcome.terminal_kind, None, "prose={prose}");
-        assert_eq!(outcome.terminal_evidence_offset, None, "prose={prose}");
         assert!(full_response.is_empty());
         assert!(state.final_result.is_none());
         assert_eq!(tool_state.transcript_events.len(), 1);
@@ -406,11 +389,8 @@ fn unique_provider_prose_flood_uses_fixed_category_slots() {
         input.push_str(&format!("529 server overloaded unique-overload-{index}\n"));
     }
 
-    let (outcome, full_response, tool_state, state) = parse_lines(&input);
+    let (full_response, tool_state, state) = parse_lines(&input);
 
-    assert!(!outcome.found_result);
-    assert_eq!(outcome.terminal_kind, None);
-    assert_eq!(outcome.terminal_evidence_offset, None);
     assert!(full_response.is_empty());
     assert!(state.final_result.is_none());
     assert_eq!(
@@ -428,11 +408,8 @@ fn unique_provider_prose_flood_uses_fixed_category_slots() {
 #[test]
 fn string_api_error_envelope_has_no_terminal_authority() {
     let envelope = "[API Error: unauthorized oauth token expired]";
-    let (outcome, full_response, tool_state, state) = parse_lines(&format!("{envelope}\n"));
+    let (full_response, tool_state, state) = parse_lines(&format!("{envelope}\n"));
 
-    assert!(!outcome.found_result);
-    assert_eq!(outcome.terminal_kind, None);
-    assert_eq!(outcome.terminal_evidence_offset, None);
     assert!(full_response.is_empty());
     assert!(state.final_result.is_none());
     assert_eq!(tool_state.transcript_events.len(), 1);
@@ -443,241 +420,8 @@ fn string_api_error_envelope_has_no_terminal_authority() {
 }
 
 #[test]
-fn process_watcher_lines_treats_stop_hook_summary_as_soft_terminal_candidate() {
-    let mut buffer = concat!(
-        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"tui reply\"}]},\"sessionId\":\"sess-tui\"}\n",
-        "{\"type\":\"system\",\"subtype\":\"stop_hook_summary\",\"sessionId\":\"sess-tui\",\"hookCount\":1,\"hasOutput\":true}\n",
-        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\" late tail\"}]},\"sessionId\":\"sess-tui\"}\n",
-    )
-    .to_string();
-    let mut state = StreamLineState::new();
-    let mut full_response = String::new();
-    let mut tool_state = WatcherToolState::new();
-
-    let outcome =
-        process_watcher_lines(&mut buffer, &mut state, &mut full_response, &mut tool_state);
-
-    assert!(!outcome.found_result);
-    assert!(outcome.soft_terminal_candidate);
-    assert_eq!(
-        outcome.terminal_kind,
-        Some(WatcherTerminalKind::SoftStopHookSummary)
-    );
-    assert_eq!(full_response, "tui reply late tail");
-    assert_eq!(state.last_session_id.as_deref(), Some("sess-tui"));
-    assert!(buffer.trim().is_empty());
-}
-
-#[test]
-fn process_watcher_lines_for_turn_skips_pre_start_terminal_evidence() {
-    let prior_assistant = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"old reply\"}]}}\n";
-    let prior_stop =
-        "{\"type\":\"system\",\"subtype\":\"stop_hook_summary\",\"sessionId\":\"old\"}\n";
-    let turn_start_offset = (prior_assistant.len() + prior_stop.len()) as u64;
-    let mut buffer = format!("{prior_assistant}{prior_stop}");
-    let mut state = StreamLineState::new();
-    let mut full_response = String::new();
-    let mut tool_state = WatcherToolState::new();
-
-    let outcome = process_watcher_lines_for_turn(
-        &mut buffer,
-        &mut state,
-        &mut full_response,
-        &mut tool_state,
-        Some(0),
-        Some(turn_start_offset),
-    );
-
-    assert!(!outcome.found_result);
-    assert!(!outcome.soft_terminal_candidate);
-    assert_eq!(outcome.terminal_evidence_offset, None);
-    assert_eq!(outcome.pre_turn_bytes_skipped, turn_start_offset as usize);
-    assert!(full_response.is_empty());
-    assert!(buffer.is_empty());
-}
-
-#[test]
-fn process_watcher_lines_for_turn_keeps_valid_post_start_terminal_evidence() {
-    let prior_assistant = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"old reply\"}]}}\n";
-    let prior_stop =
-        "{\"type\":\"system\",\"subtype\":\"stop_hook_summary\",\"sessionId\":\"old\"}\n";
-    let current_assistant = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"new reply\"}]}}\n";
-    let current_result = "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"new reply\",\"session_id\":\"new\"}\n";
-    let turn_start_offset = (prior_assistant.len() + prior_stop.len()) as u64;
-    let mut buffer = format!("{prior_assistant}{prior_stop}{current_assistant}{current_result}");
-    let mut state = StreamLineState::new();
-    let mut full_response = String::new();
-    let mut tool_state = WatcherToolState::new();
-
-    let outcome = process_watcher_lines_for_turn(
-        &mut buffer,
-        &mut state,
-        &mut full_response,
-        &mut tool_state,
-        Some(0),
-        Some(turn_start_offset),
-    );
-
-    assert!(outcome.found_result);
-    assert_eq!(outcome.terminal_kind, Some(WatcherTerminalKind::HardResult));
-    assert_eq!(
-        outcome.terminal_evidence_offset,
-        Some(turn_start_offset + current_assistant.len() as u64)
-    );
-    assert_eq!(outcome.pre_turn_bytes_skipped, turn_start_offset as usize);
-    assert_eq!(full_response, "new reply");
-    assert!(buffer.is_empty());
-
-    let native = concat!(
-        "{\"type\":\"event_msg\",\"payload\":{\"type\":\"agent_message\",\"message\":\"ADK5071-native\"}}\n",
-        "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"ADK5071-native\"}]}}\n",
-        "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\",\"last_agent_message\":\"ADK5071-native\"}}\n",
-    );
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("rollout-restart.jsonl");
-    std::fs::write(&path, format!("{prior_assistant}{prior_stop}{native}")).unwrap();
-    let raw = std::fs::read_to_string(&path).unwrap();
-    let mut buffer = raw[turn_start_offset as usize..].to_owned();
-    let mut state = StreamLineState::new();
-    let mut response = String::new();
-    let mut tools = WatcherToolState::new();
-    tools.set_provider(&ProviderKind::Codex);
-    let outcome = process_watcher_lines_for_turn(
-        &mut buffer,
-        &mut state,
-        &mut response,
-        &mut tools,
-        Some(turn_start_offset),
-        Some(turn_start_offset),
-    );
-    assert!(
-        outcome.found_result,
-        "native completion must reach the restored watcher"
-    );
-    assert_eq!(
-        response, "ADK5071-native",
-        "native duplicate envelopes relay once"
-    );
-    assert_eq!(
-        outcome.terminal_evidence_offset,
-        Some(turn_start_offset + native.rfind("{\"type\":\"event_msg\"").unwrap() as u64)
-    );
-    assert!(buffer.is_empty());
-
-    let call = "{\"type\":\"response_item\",\"payload\":{\"type\":\"function_call\",\"name\":\"exec_command\",\"call_id\":\"pending\",\"arguments\":\"{}\"}}\n";
-    let output = "{\"type\":\"response_item\",\"payload\":{\"type\":\"function_call_output\",\"call_id\":\"pending\",\"output\":\"done\"}}\n";
-    for commentary in [false, true] {
-        let body = if commentary {
-            native.replace(
-                "\"role\":\"assistant\"",
-                "\"role\":\"assistant\",\"phase\":\"commentary\"",
-            )
-        } else {
-            native.to_string()
-        };
-        let mut buffer = format!("{call}{body}");
-        let mut state = StreamLineState::new();
-        let mut response = String::new();
-        let mut tools = WatcherToolState::new();
-        tools.set_provider(&ProviderKind::Codex);
-        let pending = process_watcher_lines(&mut buffer, &mut state, &mut response, &mut tools);
-        assert!(
-            !pending.found_result,
-            "task_complete cannot bypass pending tool balance"
-        );
-        buffer.push_str(output);
-        let completed = process_watcher_lines(&mut buffer, &mut state, &mut response, &mut tools);
-        assert!(completed.found_result);
-        assert_eq!(
-            response, "ADK5071-native",
-            "commentary fallback must not duplicate prose"
-        );
-    }
-    let fallback = "first line\nsecond line";
-    let terminal = serde_json::json!({"type":"event_msg", "payload":{
-        "type":"task_complete", "last_agent_message":fallback
-    }});
-    let mut buffer = format!("{call}{output}{terminal}\n");
-    let mut state = StreamLineState::new();
-    let mut response = String::new();
-    let mut tools = WatcherToolState::new();
-    tools.set_provider(&ProviderKind::Codex);
-    let completed = process_watcher_lines(&mut buffer, &mut state, &mut response, &mut tools);
-    assert!(completed.found_result);
-    assert_eq!(
-        response, fallback,
-        "the watcher SendFull body retains multiline native tool fallback exactly once"
-    );
-
-    let item_only = "{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"unconfirmed\"}}\n";
-    assert!(!parse_lines(item_only).0.found_result);
-    let assistant = "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"on it\"}]}}\n";
-    let mut buffer = format!("{assistant}{item_only}{call}");
-    let mut state = StreamLineState::new();
-    let mut response = String::new();
-    let mut tools = WatcherToolState::new();
-    tools.set_provider(&ProviderKind::Codex);
-    let midturn = process_watcher_lines(&mut buffer, &mut state, &mut response, &mut tools);
-    assert!(
-        !midturn.found_result,
-        "item completion is not turn completion"
-    );
-    assert!(
-        buffer.is_empty(),
-        "the subsequent tool call must be consumed"
-    );
-    buffer.push_str("{\"type\":\"turn.completed\"}\n");
-    assert!(
-        !process_watcher_lines(&mut buffer, &mut state, &mut response, &mut tools).found_result,
-        "turn.completed cannot bypass the subsequent pending tool"
-    );
-    buffer.push_str(output);
-    assert!(process_watcher_lines(&mut buffer, &mut state, &mut response, &mut tools).found_result);
-    assert_eq!(response, "on it");
-    let unknown = assistant.replace("output_text", "future_text");
-    let mut buffer = format!("{assistant}{unknown}{{\"type\":\"turn.completed\"}}\n");
-    let mut state = StreamLineState::new();
-    let mut response = String::new();
-    let mut tools = WatcherToolState::new();
-    tools.set_provider(&ProviderKind::Codex);
-    assert!(
-        !process_watcher_lines(&mut buffer, &mut state, &mut response, &mut tools).found_result,
-        "unknown final content cannot turn earlier commentary into a complete answer"
-    );
-}
-
-#[test]
-fn process_watcher_lines_splits_late_user_prompt_after_assistant_text() {
-    let mut buffer = concat!(
-        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"previous reply\"}]},\"sessionId\":\"sess-tui\"}\n",
-        "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"ssh direct prompt\"}]},\"sessionId\":\"sess-tui\"}\n",
-        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"ssh direct reply\"}]},\"sessionId\":\"sess-tui\"}\n",
-    )
-    .to_string();
-    let mut state = StreamLineState::new();
-    let mut full_response = String::new();
-    let mut tool_state = WatcherToolState::new();
-
-    let outcome =
-        process_watcher_lines(&mut buffer, &mut state, &mut full_response, &mut tool_state);
-
-    assert!(!outcome.found_result);
-    assert!(outcome.soft_terminal_candidate);
-    assert_eq!(
-        outcome.terminal_kind,
-        Some(WatcherTerminalKind::SoftUserBoundary)
-    );
-    assert_eq!(full_response, "previous reply");
-    assert!(
-        buffer.contains("ssh direct prompt"),
-        "the next turn must remain buffered for the following watcher pass"
-    );
-    assert!(!buffer.contains("previous reply"));
-}
-
-#[test]
 fn process_watcher_lines_does_not_split_tool_result_user_messages() {
-    let mut buffer = concat!(
+    let buffer = concat!(
         "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"using tool\"},{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{}}]},\"sessionId\":\"sess-tui\"}\n",
         "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"content\":\"done\"}]},\"sessionId\":\"sess-tui\"}\n",
         "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\" after tool\"}]},\"sessionId\":\"sess-tui\"}\n",
@@ -687,18 +431,15 @@ fn process_watcher_lines_does_not_split_tool_result_user_messages() {
     let mut full_response = String::new();
     let mut tool_state = WatcherToolState::new();
 
-    let outcome =
-        process_watcher_lines(&mut buffer, &mut state, &mut full_response, &mut tool_state);
+    process_watcher_lines(&buffer, &mut state, &mut full_response, &mut tool_state);
 
-    assert!(!outcome.soft_terminal_candidate);
     assert_eq!(full_response, "using tool after tool");
-    assert!(buffer.trim().is_empty());
 }
 
 #[test]
 fn process_watcher_lines_omits_bulk_success_and_keeps_following_assistant_text() {
     let raw = format!("bulk-secret-{}", "x".repeat(9 * 1024));
-    let mut buffer = format!(
+    let buffer = format!(
         "{}\n{}\n",
         serde_json::json!({
             "type": "user",
@@ -714,9 +455,7 @@ fn process_watcher_lines_omits_bulk_success_and_keeps_following_assistant_text()
     let mut state = StreamLineState::new();
     let mut full_response = String::new();
     let mut tool_state = WatcherToolState::new();
-    let outcome =
-        process_watcher_lines(&mut buffer, &mut state, &mut full_response, &mut tool_state);
-    assert!(!outcome.soft_terminal_candidate && buffer.is_empty());
+    process_watcher_lines(&buffer, &mut state, &mut full_response, &mut tool_state);
     assert_eq!(full_response, "relay survived");
 }
 
@@ -732,9 +471,8 @@ fn process_watcher_lines_strips_leading_tui_no_response_before_result() {
         });
         let result =
             r#"{"type":"result","subtype":"success","result":"done","session_id":"sess-tui"}"#;
-        let (outcome, response, _, _) = parse_lines(&format!("{assistant}\n{result}\n"));
-        assert!(outcome.found_result);
-        assert_eq!(outcome.assistant_text_seen, !expected.is_empty());
+        let (response, _, state) = parse_lines(&format!("{assistant}\n{result}\n"));
+        assert!(state.final_result.is_some());
         assert_eq!(response, expected);
     }
 }
@@ -779,8 +517,8 @@ fn process_watcher_lines_suppresses_cumulative_codex_wrapper_result_usage() {
             result["input_tokens"] = serde_json::json!(input);
             result["output_tokens"] = serde_json::json!(output);
         }
-        let (outcome, _, _, state) = parse_lines(&format!("{assistant}\n{result}\n"));
-        assert!(outcome.found_result, "{label}");
+        let (_, _, state) = parse_lines(&format!("{assistant}\n{result}\n"));
+        assert!(state.final_result.is_some(), "{label}");
         assert!(!state.saw_per_message_usage, "{label}");
         let usage = crate::db::turns::TurnTokenUsage {
             input_tokens: state.accum_input_tokens,
@@ -826,8 +564,8 @@ fn claude_output_counts_one_latest_snapshot_per_request() {
         log.push_str(&row(request, message, count));
     }
     log.push_str("{\"type\":\"result\",\"usage\":{\"output_tokens\":500}}\n");
-    let (outcome, _, _, state) = parse_lines(&log);
-    assert!(outcome.found_result);
+    let (_, _, state) = parse_lines(&log);
+    assert!(state.final_result.is_some());
     assert_eq!(state.accum_output_tokens, 34);
     assert_eq!(state.accum_input_tokens, 7);
     assert_eq!(
@@ -841,7 +579,7 @@ fn claude_output_counts_one_latest_snapshot_per_request() {
 
 #[test]
 fn process_watcher_lines_keeps_per_call_terminal_usage_fallback() {
-    let mut buffer = concat!(
+    let buffer = concat!(
         "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"assistant reply\"}]}}\n",
         "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"assistant reply\",\"session_id\":\"session-fixture\",\"duration_ms\":7,\"cost_usd\":0.15,\"total_cost_usd\":2.99,\"queued_ms\":0,\"waiting_ms\":2,\"usage\":{\"input_tokens\":1200,\"cache_read_input_tokens\":300,\"cache_creation_input_tokens\":80,\"output_tokens\":256}}\n",
     )
@@ -850,10 +588,9 @@ fn process_watcher_lines_keeps_per_call_terminal_usage_fallback() {
     let mut full_response = String::new();
     let mut tool_state = WatcherToolState::new();
 
-    let outcome =
-        process_watcher_lines(&mut buffer, &mut state, &mut full_response, &mut tool_state);
+    process_watcher_lines(&buffer, &mut state, &mut full_response, &mut tool_state);
 
-    assert!(outcome.found_result);
+    assert!(state.final_result.is_some());
     assert!(!state.saw_per_message_usage);
     assert_eq!(state.accum_input_tokens, 1200);
     assert_eq!(state.accum_cache_read_tokens, 300);
@@ -867,7 +604,7 @@ fn process_watcher_lines_keeps_per_call_terminal_usage_fallback() {
 
 #[test]
 fn process_watcher_lines_strips_tui_no_response_before_stop_hook_summary() {
-    let mut buffer = concat!(
+    let buffer = concat!(
         "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"No response requested.\\n\\nssh direct answer\"}]},\"sessionId\":\"sess-tui\"}\n",
         "{\"type\":\"system\",\"subtype\":\"stop_hook_summary\",\"sessionId\":\"sess-tui\",\"hookCount\":1,\"hasOutput\":true}\n",
     )
@@ -876,11 +613,8 @@ fn process_watcher_lines_strips_tui_no_response_before_stop_hook_summary() {
     let mut full_response = String::new();
     let mut tool_state = WatcherToolState::new();
 
-    let outcome =
-        process_watcher_lines(&mut buffer, &mut state, &mut full_response, &mut tool_state);
+    process_watcher_lines(&buffer, &mut state, &mut full_response, &mut tool_state);
 
-    assert!(!outcome.found_result);
-    assert!(outcome.soft_terminal_candidate);
     assert_eq!(full_response, "ssh direct answer");
 }
 
@@ -915,7 +649,7 @@ fn watcher_full_response_for_two_segments(first: &str, second: &str) -> String {
     let mut state = StreamLineState::new();
     let mut full_response = String::new();
     let mut tool_state = WatcherToolState::new();
-    process_watcher_lines(&mut buffer, &mut state, &mut full_response, &mut tool_state);
+    process_watcher_lines(&buffer, &mut state, &mut full_response, &mut tool_state);
     full_response
 }
 
@@ -930,7 +664,7 @@ fn process_watcher_lines_inserts_boundary_between_tool_split_assistant_segments(
     let mut full_response = String::new();
     let mut tool_state = WatcherToolState::new();
 
-    process_watcher_lines(&mut buffer, &mut state, &mut full_response, &mut tool_state);
+    process_watcher_lines(&buffer, &mut state, &mut full_response, &mut tool_state);
 
     assert!(
         full_response.contains("정리합니다.\n\nmacOS"),
@@ -981,112 +715,17 @@ fn process_watcher_lines_keeps_decimal_across_split_segments() {
 }
 
 #[test]
-fn process_watcher_lines_for_turn_large_pinned_turn_keeps_offsets_and_tail() {
-    let delta = |text: &str| {
-        serde_json::json!({"type": "content_block_delta", "delta": {"text": text}}).to_string()
-            + "\n"
-    };
-    let prompt = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"다음 질문\"}]}}\n";
-    let mut pre_turn = String::new();
-    for i in 0..10_000 {
-        pre_turn.push_str(&assistant_text_line(&format!("이전 답변 {i}")));
-        pre_turn.push_str(match i % 1_000 {
-            0 => prompt,
-            7 => "\n",
-            9 => "plain prose\n",
-            _ => "",
-        });
-    }
-    let (mut turn, mut expected_response) = (String::new(), String::new());
-    for i in 0..20_000 {
-        let text = format!("줄{i} ");
-        turn.push_str(&delta(&text));
-        expected_response.push_str(&text);
-    }
-    let rest = format!(
-        "{prompt}{}{{\"type\":\"content_block_delta\",\"delta\":{{\"text\":\"부분",
-        delta("다음 답변")
-    );
-    let start = 7_000u64;
-    let turn_start = start + pre_turn.len() as u64;
-    let boundary = turn_start + turn.len() as u64;
-    let mut buffer = format!("{pre_turn}{turn}{rest}");
-    let (mut state, mut tools) = (StreamLineState::new(), WatcherToolState::new());
-    let mut response = String::new();
-
-    let outcome = process_watcher_lines_for_turn(
-        &mut buffer,
-        &mut state,
-        &mut response,
-        &mut tools,
-        Some(start),
-        Some(turn_start),
-    );
-    assert_eq!(outcome.pre_turn_bytes_skipped, pre_turn.len());
-    assert_eq!(
-        outcome.terminal_kind,
-        Some(WatcherTerminalKind::SoftUserBoundary)
-    );
-    assert_eq!(outcome.terminal_evidence_offset, Some(boundary));
-    assert_eq!(response, expected_response);
-    assert_eq!(buffer, rest);
-
-    buffer.push_str("\"}}\n");
-    for _ in 0..3 {
-        let (outcome, consumed) = scan_watcher_lines_for_turn(
-            &buffer,
-            &mut state,
-            &mut response,
-            &mut tools,
-            Some(boundary),
-            Some(turn_start),
-        );
-        assert_eq!(consumed, 0, "a pinned rescan must not cut the buffer front");
-        assert_eq!(outcome.terminal_evidence_offset, Some(boundary));
-    }
-    assert_eq!(response, expected_response);
-
-    let mut next_response = String::new();
-    let outcome = process_watcher_lines_for_turn(
-        &mut buffer,
-        &mut state,
-        &mut next_response,
-        &mut tools,
-        Some(boundary),
-        Some(boundary),
-    );
-    assert!(!outcome.soft_terminal_candidate);
-    assert_eq!(outcome.pre_turn_bytes_skipped, 0);
-    assert_eq!(next_response, "다음 답변부분");
-    assert!(buffer.is_empty());
-}
-
-#[test]
-fn i9075_native_codex_error_leaves_successor_unread() {
+fn i9075_native_codex_error_is_stored_with_its_diagnostic() {
     let fixture = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../tests/fixtures/tui_input/codex-task-complete-error.jsonl"
     ));
-    let (ours, next) = fixture.split_at(fixture.split_inclusive('\n').take(3).map(str::len).sum());
-    let (start, complete) = next.split_once('\n').unwrap();
-    let answer = serde_json::json!({"type":"response_item","payload":{
-        "type":"message","role":"assistant","content":[{"type":"output_text","text":"next answer"}]
-    }});
-    let next = format!("{start}\n{answer}\n{complete}");
-    let mut buffer = format!("{ours}{next}");
+    let ours: String = fixture.split_inclusive('\n').take(3).collect();
     let mut tools = WatcherToolState::new();
     tools.set_provider(&ProviderKind::Codex);
-    let mut response = String::new();
-    let outcome = process_watcher_lines(
-        &mut buffer,
-        &mut StreamLineState::new(),
-        &mut response,
-        &mut tools,
-    );
-    assert!(outcome.found_result);
-    assert_eq!(outcome.terminal_kind, Some(WatcherTerminalKind::HardResult));
-    assert_eq!(buffer, next);
-    assert!(!response.contains("next answer"));
+    let mut state = StreamLineState::new();
+    process_watcher_lines(&ours, &mut state, &mut String::new(), &mut tools);
+    assert!(state.final_result.is_some());
     let error = tools.transcript_events.last().unwrap();
     assert_eq!(error.kind, SessionTranscriptEventKind::Error);
     assert!(error.content.contains("Dec 13th, 2026 10:29 AM"));
@@ -1111,9 +750,9 @@ fn native_codex_transcript_uses_only_its_own_context() {
         let mut tools = WatcherToolState::new();
         tools.set_provider(&ProviderKind::Codex);
         let mut response = String::new();
-        let mut buffer = format!("{context}\n{terminal}\n");
+        let buffer = format!("{context}\n{terminal}\n");
         process_watcher_lines(
-            &mut buffer,
+            &buffer,
             &mut StreamLineState::new(),
             &mut response,
             &mut tools,
@@ -1160,12 +799,12 @@ fn native_codex_completed_items_become_timed_spans() {
     ];
     rows.extend((0..600).map(|n| command(&format!("flood-{n}"), at(n), at(n))));
     rows.push(json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"ours"}}));
-    let mut buffer: String = rows.iter().map(|row| format!("{row}\n")).collect();
+    let buffer: String = rows.iter().map(|row| format!("{row}\n")).collect();
     let mut tools = WatcherToolState::new();
     tools.set_provider(&ProviderKind::Codex);
     let (mut state, mut response) = (StreamLineState::new(), String::new());
-    let outcome = process_watcher_lines(&mut buffer, &mut state, &mut response, &mut tools);
-    assert!(outcome.found_result);
+    process_watcher_lines(&buffer, &mut state, &mut response, &mut tools);
+    assert!(state.final_result.is_some());
     assert_eq!(response, "answer");
 
     let events = serde_json::to_value(&tools.transcript_events).unwrap();
