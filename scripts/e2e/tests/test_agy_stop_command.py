@@ -115,12 +115,12 @@ class StopServer(AcpServer):
         self.footer_id = str(int(self.stop_id) + 1)
         self.row.update(ended="Footer" if self.failure == "unsettled" else "Complete",
                         recorded={"terminal": {"Done": {"conversation": self.session, "body": "NO_REPLY"}},
-                                  "footer": "-# 중단했습니다"},
+                                  "footer": "-# ⏹ 중단 · 3초 (12:33)"},
                         footer={"message": int(self.footer_id), "bot": int(BOT)})
         if self.failure == "normal_done":
             self.row["recorded"]["footer"] = FOOTER
         if self.failure in ("escalated", "cancelled_as_failed"):
-            self.row["recorded"] = {"terminal": "Failed", "footer": "-# Antigravity 실행 실패"}
+            self.row["recorded"] = {"terminal": "Failed", "footer": "-# ⚠️ 오류 · 3초 (12:33)\nprovider가 응답을 완료하지 못했어요."}
         self.path.write_text(json.dumps(self.row))
         return self.stop_id
 

@@ -274,7 +274,7 @@ def observe_stop(turn, client, manifest, health_url, deadline, *, local, clock, 
             if str(receipt.get("bot")) == bot:
                 for row in authored:
                     if (row["id"] == str(receipt.get("message"))
-                            and (row.get("content") or "").splitlines()[:1] == [turn.expected_outcome()[1]]):
+                            and turn.shows_stop(row.get("content") or "")):
                         turn.failed_footer = row["id"]
         if current is not None:
             turn.identity = {"user_message_id": turn.input_id, "turn_nonce": turn.proof["nonce"]}

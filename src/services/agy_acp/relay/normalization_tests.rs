@@ -1243,7 +1243,7 @@ fn agy_completed_footer_matches_shared_tui_format() {
     let context = turn.usage.as_ref().unwrap();
     assert_eq!((context.used, context.size), (2, 3));
     assert_eq!(
-        turn.completed_footer_with_quota(Some(2000), started, ended, None),
+        turn.summary_footer(Outcome::Completed, Some(2000), started, ended, None),
         expected,
     );
 
@@ -1296,7 +1296,7 @@ fn agy_completed_footer_matches_shared_tui_format() {
         (&empty, (Some(2000), None, None), "-# ⏱️ 2초"),
     ] {
         assert_eq!(
-            snapshot.completed_footer_with_quota(elapsed_ms, start, end, None),
+            snapshot.summary_footer(Outcome::Completed, elapsed_ms, start, end, None),
             line
         );
     }
@@ -1337,7 +1337,7 @@ fn agy_completed_footer_shows_the_effort_the_turn_ran_with() {
             done(2),
         ]);
         assert_eq!(
-            turn.completed_footer_with_quota(None, None, None, None),
+            turn.summary_footer(Outcome::Completed, None, None, None, None),
             format!("-# ✅ · Gemini Neon{footer}"),
             "{requested} / {current} / {level:?}"
         );

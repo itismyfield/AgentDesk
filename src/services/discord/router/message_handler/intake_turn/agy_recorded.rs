@@ -1485,7 +1485,10 @@ mod tests {
                 assert_eq!(footer, "-# ✅ · agy-fixture");
             }
         } else {
-            assert_eq!(delivered, ["-# Antigravity 실행 실패"]);
+            assert_eq!(
+                delivered,
+                ["-# ⚠️ 오류\nprovider가 응답을 완료하지 못했어요."]
+            );
         }
         assert!(idle_clear(root.path(), channel.get(), execution));
         crate::services::discord::turn_finalizer::active_supply::retry_channels(&shared).await;
@@ -1616,7 +1619,10 @@ mod tests {
                 .unwrap(),
             "an unsent reservation must remain eligible for delivery"
         );
-        assert_eq!(*sink.0.lock().unwrap(), ["-# Antigravity 실행 실패"; 2]);
+        assert_eq!(
+            *sink.0.lock().unwrap(),
+            ["-# ⚠️ 오류\nprovider가 응답을 완료하지 못했어요."; 2]
+        );
         let store_fixture = async |pending: &HostedExecution| {
             sqlx::query(
                 "UPDATE sessions SET hosted_execution=$1 WHERE session_key='agy-recorded-fixture'",
@@ -1747,7 +1753,7 @@ mod tests {
             assert!(idle_clear(root.path(), channel.get(), execution));
             assert_eq!(
                 sink.0.lock().unwrap()[before..],
-                ["-# Antigravity 실행 실패"]
+                ["-# ⚠️ 오류\nprovider가 응답을 완료하지 못했어요."]
             );
             assert_eq!(stored_state().await, "retired");
         }
@@ -1772,6 +1778,10 @@ mod tests {
         check_capped_setup(Some("session_mismatch")).await;
         check_capped_setup(Some("timer_woken")).await;
         check_capped_setup(Some("agy recorded custody held: private relay detail")).await;
+        check_capped_setup(Some(
+            "agy 인증이 필요합니다. 이 컴퓨터에서 agy에 직접 로그인한 뒤 다시 보내 주세요.",
+        ))
+        .await;
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -1911,6 +1921,7 @@ mod tests {
                 && posted.len() == 1
                 && notice.contains(match failure {
                     Some("session_mismatch") => "세션 불일치",
+                    Some(login) if login.contains("로그인") => "로그인 필요",
                     Some(_) => "실행 준비 중 내부 오류",
                     None => "전달 기록 판독 실패",
                 })

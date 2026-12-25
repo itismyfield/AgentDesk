@@ -14,6 +14,7 @@ pub mod plan;
 pub mod protocol;
 pub mod relay;
 mod rpc;
+pub use rpc::login_required;
 pub mod session_files;
 pub mod steering;
 pub mod support;

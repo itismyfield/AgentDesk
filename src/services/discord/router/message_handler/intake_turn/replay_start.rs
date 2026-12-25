@@ -128,6 +128,9 @@ fn setup_failure_reason(error: &str) -> &'static str {
         "agy recorded execution is still unsettled" => "앞 실행 기록이 정리되지 않음",
         "agy recorded channel transition busy" => "채널 세션 전환 진행 중",
         "agy recorded writer is not ready" => "세션 출력 준비 안 됨",
+        _ if crate::services::agy_acp::login_required(error) => {
+            "로그인 필요(이 컴퓨터에서 agy에 직접 로그인해 주세요)"
+        }
         _ => "실행 준비 중 내부 오류",
     }
 }

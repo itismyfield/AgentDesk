@@ -10,14 +10,13 @@ use uuid::Uuid;
 
 use super::super::translate::warn_failure;
 use super::super::{confirm::bounded, deliver::POST_TIMEOUT};
-use super::plan::{
-    DONE_SPLIT_VERSION, FAILED_FOOTER, STEERING_NOTICE, STOPPED_FOOTER, failed_footer,
-};
+use super::plan::{DONE_SPLIT_VERSION, STEERING_NOTICE};
 use super::translate::{ThoughtPiece, Translations};
 use super::{
     Error, Evidence, Piece, Plan, Post, Progress, Replay, Transport, confirm_piece, guarded, hash,
     hash_echo, history_floor,
 };
+use crate::domain::provider_error::FailureCause;
 use crate::services::agy_acp::relay::output::{
     Activity, RecordedPrompt, RecordedTerminal, RenderedActivity, StopReason, TurnOutput,
 };
@@ -29,7 +28,7 @@ use crate::services::tui_o::store::agy_delivery::{
 };
 use crate::services::tui_o::store::damage;
 use crate::services::tui_o::store::tool_card_switch::{self, ToolCardSwitch as Display};
-use crate::services::turn_summary_line::quota::Quota;
+use crate::services::turn_summary_line::{Footer, Outcome, failure_notice, quota::Quota, render};
 
 const SPEECH_PIECE: usize = 1 << 31;
 
@@ -560,6 +559,7 @@ impl<'a> LiveReplay<'a> {
             RecordedTerminal::Stop(stop) => stop,
             RecordedTerminal::Refused | RecordedTerminal::Exited => &StopReason::Refusal,
         };
+        let failure = prompt.failure.as_ref();
         let full = &prompt.output.body;
         let mut boundaries = self.posted_speech();
         boundaries.retain(|offset| full.is_char_boundary(*offset));
@@ -596,6 +596,7 @@ impl<'a> LiveReplay<'a> {
         if !dialect.streams()
             && prompt.compact
             && !prompt.context_lost
+            && failure.is_none()
             && *stop == StopReason::EndTurn
             && body.trim().is_empty()
         {
@@ -618,61 +619,52 @@ impl<'a> LiveReplay<'a> {
             posted = 0;
             body = "NO_REPLY".into();
         }
-        let silent = prompt.followup && body.trim().is_empty();
+        let silent = prompt.followup && failure.is_none() && body.trim().is_empty();
         if silent {
             posted = 0;
             body.clear();
         }
-        let (terminal, footer) = match stop {
-            _ if silent
-                || !body.trim().is_empty()
-                    && matches!(
-                        stop,
-                        StopReason::EndTurn | StopReason::MaxTokens | StopReason::MaxTurnRequests
-                    ) =>
+        let answered = !body.trim().is_empty();
+        let outcome = match stop {
+            _ if silent => Outcome::Completed,
+            StopReason::EndTurn | StopReason::MaxTokens | StopReason::MaxTurnRequests
+                if answered && failure.is_none() =>
             {
-                let footer = prompt.output.completed_footer_with_quota(
-                    times.and_then(|(started, ended)| {
-                        (ended - started).num_milliseconds().try_into().ok()
-                    }),
-                    times.map(|(started, _)| started),
-                    times.map(|(_, ended)| ended),
-                    quota,
-                );
-                (
-                    Terminal::Done {
-                        conversation: prompt.conversation,
-                        sha256: hash(&body),
-                        body,
-                        split_version: DONE_SPLIT_VERSION,
-                        posted,
-                    },
-                    footer,
-                )
+                Outcome::Completed
             }
             StopReason::Other(_) => {
                 return Err(Error::Unconfirmed("agy stop reason not recognized".into()));
             }
-            _ if dialect.streams() || cancelled => {
-                let footer = if !cancelled {
-                    failed_footer(dialect)
-                } else if self.lease.key.is_autonomous(self.execution) {
-                    format!("{STOPPED_FOOTER}\n-# 실행 중이던 백그라운드 작업도 함께 끝났습니다.")
-                } else {
-                    STOPPED_FOOTER.into()
-                };
-                (
-                    Terminal::Done {
-                        conversation: prompt.conversation,
-                        sha256: hash(&body),
-                        body,
-                        split_version: DONE_SPLIT_VERSION,
-                        posted,
-                    },
-                    footer,
-                )
+            StopReason::Cancelled => Outcome::Cancelled,
+            _ => Outcome::Failed,
+        };
+        let mut footer = prompt.output.summary_footer(
+            outcome,
+            times.and_then(|(started, ended)| (ended - started).num_milliseconds().try_into().ok()),
+            times.map(|(started, _)| started),
+            times.map(|(_, ended)| ended),
+            quota,
+        );
+        if outcome == Outcome::Failed {
+            footer.push('\n');
+            footer.push_str(&failure_notice(
+                &dialect.provider(),
+                failure.map_or(FailureCause::Other, |failure| failure.cause()),
+                failure.and_then(|failure| failure.resets()),
+            ));
+        } else if cancelled && self.lease.key.is_autonomous(self.execution) {
+            footer.push_str("\n-# 실행 중이던 백그라운드 작업도 함께 끝났습니다.");
+        }
+        let terminal = if silent || answered {
+            Terminal::Done {
+                conversation: prompt.conversation,
+                sha256: hash(&body),
+                body,
+                split_version: DONE_SPLIT_VERSION,
+                posted,
             }
-            _ => (Terminal::Failed, FAILED_FOOTER.into()),
+        } else {
+            Terminal::Failed
         };
         let registered = members
             .iter()
@@ -701,7 +693,7 @@ impl<'a> LiveReplay<'a> {
         Ok(())
     }
 
-    pub(super) fn seal_unsent(&mut self) -> Result<Plan, Error> {
+    pub(super) fn seal_unsent(&mut self, cause: FailureCause) -> Result<Plan, Error> {
         if self.journal.state().sealed() {
             let plan = self.journal.state().restore_plan()?;
             if plan.last_seq != 0 {
@@ -712,7 +704,13 @@ impl<'a> LiveReplay<'a> {
         if self.slots() != 0 {
             return Err(damage("agy observed custody cannot be sealed unsent").into());
         }
-        self.save_seal(0, Terminal::Failed, FAILED_FOOTER.into(), Vec::new(), None)
+        let provider = crate::services::provider::ProviderKind::Antigravity;
+        let footer = format!(
+            "{}\n{}",
+            render(Outcome::Failed, Footer::default()),
+            failure_notice(&provider, cause, None)
+        );
+        self.save_seal(0, Terminal::Failed, footer, Vec::new(), None)
     }
 
     fn save_seal(

@@ -12,7 +12,7 @@ from scripts.dev_instance.driver import acp_receipt_ids
 from scripts.dev_instance.profile import snowflake
 
 LATE_WINDOW_S = 5.0
-STOP_OUTCOMES = {"cancelled": ("Done", "-# 중단했습니다"), "escalated": ("Failed", "-# Antigravity 실행 실패")}
+STOP_OUTCOMES = {"cancelled": "-# ⏹ 중단", "escalated": "-# ⚠️ 오류"}
 DISCORD_EPOCH_MS = 1420070400000
 # The relay's one-shot fresh-session line (session_panel.rs `SessionPanelKind::Fresh`) on a turn's first body.
 SESSION_BANNER = re.compile(r"🆕 새 세션 시작(?: \(최근 대화 \d+개를 읽어들였습니다\))?\n+")
@@ -107,11 +107,12 @@ class StopTurn(Turn):
     rejected: bool = False
     outcome: Optional[tuple] = None
 
-    def expected_outcome(self):
-        return STOP_OUTCOMES.get(self.phase, (None, None))
+    def shows_stop(self, line):
+        mark = STOP_OUTCOMES.get(self.phase)
+        return mark is not None and line.startswith(mark)
 
     def stopped(self):
-        return self.outcome == self.expected_outcome()
+        return self.outcome is not None and self.shows_stop(self.outcome[1])
 
     def confirmed(self):
         return (not self.rejected and self.consumed and self.stopped()
