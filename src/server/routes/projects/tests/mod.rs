@@ -453,7 +453,7 @@ async fn a_landing_that_never_started_still_obeys_the_pause_and_the_rules_pg() {
     let waits = |runs: &Value| !runs[0]["check_after"].is_null();
     let runs = world.until(landing, "runs", waits).await;
 
-    let mut config = ruled(&world);
+    let mut config = (*world.site.config).clone();
     config.projects.paused_build_nodes.insert("here".to_owned());
     let lab = config.workspaces.get_mut("lab").unwrap();
     lab.pause_safe_tools.insert("check".to_owned());
