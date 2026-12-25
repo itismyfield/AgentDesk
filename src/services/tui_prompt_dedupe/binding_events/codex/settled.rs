@@ -109,3 +109,7 @@ fn resolves(pending: &BindingEvent, event: &BindingEvent, seq: u64, source: &Sou
             .as_deref()
             .is_none_or(|path| codex_tui_rollout_paths_same(Path::new(path), &source.path))
 }
+
+#[cfg(test)]
+#[path = "settled_tests.rs"]
+mod tests;
