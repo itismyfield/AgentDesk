@@ -369,7 +369,7 @@ fn retirement_syncs_without_resurrecting_memory() {
     let watch = Watch::new(env.root(), plan);
     let channel = ChannelId::new(7_190_003);
     let queue = env.queue(channel.get());
-    runtime(2).block_on(async {
+    let taken = runtime(2).block_on(async {
         let handle = ChannelMailboxRegistry::default().handle(channel);
         assert!(
             handle
@@ -378,10 +378,12 @@ fn retirement_syncs_without_resurrecting_memory() {
                 .enqueued
         );
         let taken = handle.take_next_soft(persistence()).await;
-        assert!(taken.intervention.is_some());
-        assert!(taken.persistence_error.is_none());
         assert!(handle.snapshot().await.intervention_queue.is_empty());
+        taken
     });
+    let message = taken.intervention.unwrap().message_id;
+    assert_eq!(message, MessageId::new(21));
+    assert!(taken.persistence_error.is_none());
     assert!(!queue.exists());
     let removals = flushes_of(&watch, &queue, Step::ParentSync);
     assert_eq!(
@@ -390,14 +392,13 @@ fn retirement_syncs_without_resurrecting_memory() {
         "flushed after the unlink"
     );
 
-    crate::services::turn_orchestrator::save_channel_pending_dispatch_marker(
+    let (pending, _) = crate::services::turn_orchestrator::load_channel_pending_dispatch_marker(
         &ProviderKind::Codex,
         TOKEN,
         channel,
-        &intervention(22),
-        None,
     )
     .unwrap();
+    assert_eq!(pending.message_id, message);
     let marker = queue.with_extension("dispatch");
     let purged = crate::services::turn_orchestrator::remove_channel_pending_queue_files_all_tokens(
         &ProviderKind::Codex,
