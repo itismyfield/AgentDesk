@@ -27,6 +27,10 @@ impl Bound {
     pub fn nonce(&self) -> &str {
         &self.event.execution_nonce
     }
+
+    pub fn session_id(&self) -> &str {
+        &self.binding.source.session_id
+    }
 }
 
 pub fn bound(provider: &ProviderKind, channel: u64, tmux: &str) -> Result<Option<Bound>, String> {
