@@ -29,16 +29,8 @@ pub(super) async fn effort_save_notice(
 
 impl Target<'_> {
     pub(in crate::services::discord) async fn set_effort(self, value: &str) -> SettingResult {
-        let level = match value.trim() {
-            "default" => DEFAULT_EFFORT,
-            level => level,
-        };
-        let Self {
-            shared,
-            token,
-            channel,
-        } = self;
-        save_effort(shared, token, channel, &shared.provider, level, true).await
+        let provider = &self.shared.provider;
+        save_effort(self.shared, self.token, self.channel, provider, value, true).await
     }
 }
 
@@ -48,7 +40,7 @@ async fn save_effort(
     channel_id: poise::serenity_prelude::ChannelId,
     provider: &ProviderKind,
     level: &str,
-    idle_only: bool,
+    remote: bool,
 ) -> SettingResult {
     if super::super::e2e_control::is_e2e_channel(channel_id) {
         return (
@@ -66,6 +58,11 @@ async fn save_effort(
         Hosted(RelaunchTui) => None,
         Hosted(_) => Some(herdr_settings::Command::begin(shared, channel_id).await),
     };
+    let level = if remote && level.trim() == "default" {
+        DEFAULT_EFFORT
+    } else {
+        level
+    };
     let validated = super::config::validate_effort_entry(shared, provider, channel_id, level);
     let level = match validated.await {
         Ok(level) => level,
@@ -74,7 +71,7 @@ async fn save_effort(
     #[cfg(unix)]
     if method == Hosted(RelaunchTui) {
         let restart = super::effort_restart::herdr_notice;
-        return restart(shared, token, channel_id, provider, level, idle_only).await;
+        return restart(shared, token, channel_id, provider, level, remote).await;
     }
     if let Some(command) = command
         && !matches!(level, DEFAULT_EFFORT | "ultra")

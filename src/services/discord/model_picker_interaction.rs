@@ -68,12 +68,7 @@ pub(super) async fn persist_model_picker_notice(
 
 impl Target<'_> {
     pub(super) async fn set_model(self, value: String) -> SettingResult {
-        let Self {
-            shared,
-            token,
-            channel,
-        } = self;
-        let provider = &shared.provider;
+        let provider = &self.shared.provider;
         if !super::commands::provider_supports_model_override(provider) {
             return (
                 Refused,
@@ -89,8 +84,8 @@ impl Target<'_> {
                 Err(error) => return (Failed, error.to_string()),
             }
         };
-        save_model(shared, token, channel, provider, Some(model))
-            .await
+        let save = save_model(self.shared, self.token, self.channel, provider, Some(model));
+        save.await
             .unwrap_or_else(|(outcome, error)| (outcome, error.to_string()))
     }
 }

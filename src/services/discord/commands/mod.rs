@@ -72,18 +72,6 @@ pub(crate) mod channel_settings {
         pub token: &'a str,
         pub channel: poise::serenity_prelude::ChannelId,
     }
-
-    impl Target<'_> {
-        pub(in crate::services::discord) async fn apply(
-            self,
-            setting: ChannelSetting,
-        ) -> SettingResult {
-            match setting {
-                ChannelSetting::Effort(value) => self.set_effort(&value).await,
-                ChannelSetting::Model(value) => self.set_model(value).await,
-            }
-        }
-    }
 }
 
 pub(super) const STOPPING_RESPONSE: &str = "중지하고 있어요...";

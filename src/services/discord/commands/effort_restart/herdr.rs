@@ -39,20 +39,13 @@ pub(in crate::services::discord) async fn notice(
         Ok(target) => target,
         Err(reason) => return (Refused, format!("effort를 바꾸지 않았습니다: {reason}")),
     };
-    let key = channel.get().to_string();
-    let saved = shared
-        .settings
-        .read()
-        .await
-        .channel_effort_levels
-        .get(&key)
-        .cloned();
-    if saved
-        .as_deref()
-        .unwrap_or(super::super::effort_capability::DEFAULT_EFFORT)
-        == level
     {
-        return effort_saved(Ok(false), level, "");
+        let settings = shared.settings.read().await;
+        let current = settings.channel_effort_levels.get(&channel.to_string());
+        let default = super::super::effort_capability::DEFAULT_EFFORT;
+        if current.map_or(default, String::as_str) == level {
+            return effort_saved(Ok(false), level, "");
+        }
     }
     let Some(target) = target else {
         let save = super::super::config::update_channel_effort;

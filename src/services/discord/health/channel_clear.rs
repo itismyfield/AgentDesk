@@ -109,7 +109,10 @@ impl HealthRegistry {
             token,
             channel,
         };
-        let result = target.apply(setting).await;
+        let result = match setting {
+            ChannelSetting::Effort(value) => target.set_effort(&value).await,
+            ChannelSetting::Model(value) => target.set_model(value).await,
+        };
         Ok((provider, result))
     }
 
