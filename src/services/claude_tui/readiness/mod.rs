@@ -103,22 +103,16 @@ impl Dialog {
     }
     fn persist(&self, session: &str) -> std::io::Result<()> {
         let path = Self::path(session).ok_or(std::io::ErrorKind::NotFound)?;
-        if self.open {
-            let text = serde_json::to_string(self)?;
-            return crate::domain::atomic_write::prepare(&path, &text)
-                .and_then(|prepared| prepared.publish())
-                .map(drop)
-                .map_err(|failed| failed.error);
-        }
-        match std::fs::remove_file(path) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
-            _ => Ok(()),
-        }
+        let text = serde_json::to_string(self)?;
+        crate::domain::atomic_write::prepare(&path, &text)
+            .and_then(|prepared| prepared.publish())
+            .map(drop)
+            .map_err(|failed| failed.error)
     }
     fn restore(session: &str, nonce: &str) -> Option<Self> {
         serde_json::from_slice(&std::fs::read(Self::path(session)?).ok()?)
             .ok()
-            .filter(|dialog: &Self| dialog.open && dialog.nonce == nonce)
+            .filter(|dialog: &Self| dialog.nonce == nonce)
     }
 }
 impl Ledger {
