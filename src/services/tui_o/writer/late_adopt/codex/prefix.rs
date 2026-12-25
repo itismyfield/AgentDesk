@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 
 use crate::services::codex_tui::rollout_index::strict_parent_session;
 use crate::services::tui_o::shadow::capture::{file_identity, stat};
-use crate::services::tui_o::shadow::identity::{RecordFact, classify};
+use crate::services::tui_o::shadow::identity::{RecordFact, UnitContent, classify};
 use crate::services::tui_o::shadow::{MAX_READ_BYTES, ShadowProvider, SourceId};
 use crate::services::tui_prompt_dedupe::is_codex_context_record;
 
@@ -138,6 +138,7 @@ impl Turn {
                 RecordFact::Prompt(_, text) if self.prompt.is_none() => {
                     self.prompt = Some(Prompt { text, end });
                 }
+                RecordFact::Unit(_, _, UnitContent::Thinking(_)) => {}
                 RecordFact::TurnStart(_) => return Err(format!("a second turn opener at {at}")),
                 RecordFact::Prompt(..) => return Err(format!("a second user prompt at {at}")),
                 other => return Err(format!("{} at {at}", output(&other))),

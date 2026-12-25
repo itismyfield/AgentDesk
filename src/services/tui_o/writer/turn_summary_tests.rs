@@ -441,6 +441,95 @@ mod public_translations {
         server.abort();
     }
 
+    fn summarized(provider: ShadowProvider, id: &str, text: &str) -> CapturedRecord {
+        record(match provider {
+            ShadowProvider::Codex => json!({"type":"response_item","payload":{
+                "type":"reasoning","id":id,"encrypted_content":"opaque",
+                "summary":[{"type":"summary_text","text":text}]}}),
+            _ => json!({"type":"assistant","uuid":id,"apiBlockIndex":0,"message":{
+                "id":id,"content":[{"type":"thinking","thinking":text}]}}),
+        })
+    }
+
+    #[tokio::test]
+    async fn native_thoughts_follow_the_channel_switch_and_keep_posted_lines_after_restart() {
+        use crate::services::tui_o::shadow::IDENTITY_VERSION;
+        use crate::services::tui_o::store::tool_card_switch::ToolCardSwitch;
+        use crate::services::tui_o::writer::actor::fresh_resume::configured_deriver;
+
+        let _config = crate::config_live_reload::test_live_guard(
+            crate::config::test_env_lock::acquire_shared_test_env_lock(),
+        );
+        install(None);
+        for provider in [ShadowProvider::Claude, ShadowProvider::Codex] {
+            let h = Harness::new();
+            let root = h._runtime.path();
+            let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+                "AGENTDESK_ROOT_DIR",
+                root,
+            );
+            h.gate.acquired();
+            h.port.use_fast_settlement();
+            let set = |on| {
+                ToolCardSwitch::Thinking
+                    .set(root, h.channel_id, on, 456)
+                    .unwrap()
+            };
+            let start = |writer: &mut Writer| {
+                let ledger = writer.store().ledger();
+                let mut deriver = configured_deriver(h.channel_id, provider, ledger);
+                deriver.restore_started_bodies(ledger);
+                if provider == ShadowProvider::Codex {
+                    deriver.derive(&event("task_started", Some("turn"), None));
+                }
+                deriver
+            };
+            let shown = summarized(provider, "shown", "첫 생각");
+            let hidden = summarized(provider, "hidden", "숨긴 생각");
+            let mut writer = h.writer();
+            let mut derive = start(&mut writer);
+            let blank = derive.derive(&summarized(provider, "blank", " \n"));
+            assert!(blank.is_empty(), "{provider:?} {blank:?}");
+            deliver(&mut derive, &mut writer, &shown).await;
+            let first = format!("{THINKING_LABEL}첫 생각");
+            assert_eq!(h.port.posts(), [first.as_str()], "{provider:?}");
+
+            set(false);
+            let work = deliver(&mut derive, &mut writer, &hidden).await;
+            let [Derived::Excluded { unit_key, .. }] = work.as_slice() else {
+                panic!("{provider:?} {work:?}");
+            };
+            assert!(writer.store().ledger().excluded(unit_key).is_some());
+            let answer = visible(provider, "answer", false);
+            deliver(&mut derive, &mut writer, &answer).await;
+            assert_eq!(h.port.posts(), [first.as_str(), ANSWER], "{provider:?}");
+
+            for on in [false, true] {
+                set(on);
+                drop((derive, writer));
+                writer = h.writer();
+                derive = start(&mut writer);
+                let replay = deliver(&mut derive, &mut writer, &shown).await;
+                let key = &pieces(&replay)[0].unit_key;
+                assert_eq!(writer.store().ledger().excluded(key), None);
+                for row in [&hidden, &answer] {
+                    deliver(&mut derive, &mut writer, row).await;
+                }
+                assert_eq!(h.port.posts().len(), 2, "{provider:?} on={on}");
+            }
+            let next = summarized(provider, "next", "다음 생각");
+            deliver(&mut derive, &mut writer, &next).await;
+            assert_eq!(h.port.posts()[2], format!("{THINKING_LABEL}다음 생각"));
+        }
+        let old = summarized(ShadowProvider::Codex, "old", "예전 요약");
+        let mut derive = UnitDeriver::new(7, ShadowProvider::Codex);
+        assert!(
+            derive
+                .derive_with_version(&old, IDENTITY_VERSION - 1)
+                .is_empty()
+        );
+    }
+
     #[tokio::test]
     async fn disabled_slow_and_failed_translation_do_not_hold_native_output() {
         let _config = crate::config_live_reload::test_live_guard(

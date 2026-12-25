@@ -111,8 +111,7 @@ pub(in crate::services::discord) fn run_bot_build_slash_commands()
         commands::cmd_tool_call(),
         poise::Command {
             description: Some(
-                "/thinking on|off|status — 이 ACP 채널의 생각 줄을 켜거나 끄거나 상태를 봅니다"
-                    .into(),
+                "/thinking on|off|status — 이 채널의 생각 줄을 켜거나 끄거나 상태를 봅니다".into(),
             ),
             ..commands::cmd_thinking()
         },
