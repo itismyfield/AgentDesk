@@ -881,6 +881,7 @@ async fn commit_writer_custody(
     reason: Option<TransientIntake>,
 ) -> Result<SourceDisposition, crate::services::discord::Error> {
     use super::SourceDisposition::{Checkpoint, LeaveUnread};
+    use crate::services::discord::router::enqueue_loss::notify_if_lost;
     use crate::services::turn_orchestrator::EnqueueRefusalReason;
     if matches!(submission.origin, super::IntakeOrigin::QueuedDrain(_)) {
         return Ok(LeaveUnread);
@@ -940,21 +941,10 @@ async fn commit_writer_custody(
             Err(format!("{why}; channel {channel} awaits custody confirmation").into())
         };
     }
-    let notice = IntakeSubmission {
-        provider,
-        request,
-        origin: super::IntakeOrigin::LiveMessage,
-        has_nonportable_uploads: false,
-        attachments: Vec::new(),
-        preloaded_uploads: Vec::new(),
-        owner: None,
-    };
-    refuse(
-        deps,
-        &notice,
-        format!("{why}; channel {channel} refused custody"),
-    )
-    .await
+    let ids = (request.channel_id, request.user_msg_id);
+    let lost = notify_if_lost(deps.http, deps.shared, ids, &outcome, "writer_custody");
+    Box::pin(lost).await;
+    Err(format!("{why}; channel {channel} refused custody").into())
 }
 
 async fn durable_original(

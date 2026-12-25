@@ -248,6 +248,10 @@ impl TestRuntimeRootGuard {
         self._root.path()
     }
 
+    pub fn set_value(&self, key: &'static str, value: &str) -> TestEnvVarGuard {
+        TestEnvVarGuard::set_value_after_shared_test_env_lock(key, value.as_ref())
+    }
+
     pub fn with_isolated_config() -> Self {
         let mut guard = Self::new();
         // Restore the config override before the root guard releases the environment lock.
