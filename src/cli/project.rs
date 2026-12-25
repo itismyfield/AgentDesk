@@ -73,7 +73,7 @@ enum ItemCommand {
         #[arg(long, help = "Your agent ID")]
         agent: String,
     },
-    #[command(about = "Say why an item is blocked or failed, or clear it")]
+    #[command(about = "Hold an item until a condition is met, or clear the hold")]
     Wait {
         project: String,
         item: String,
@@ -82,7 +82,12 @@ enum ItemCommand {
         reason: Option<String>,
         #[arg(long, requires = "reason", help = "1 to 300 characters")]
         text: Option<String>,
-        #[arg(long, help = "Remove the reason")]
+        #[arg(long, requires = "reason")]
+        #[arg(
+            help = "JSON: {kind: after, at}, {kind: item_released, uid}, {kind: deployment, run_id} or {kind: decision, request_id, option}; without it the operator is asked instead"
+        )]
+        condition: Option<Value>,
+        #[arg(long, help = "Remove the hold")]
         clear: bool,
         #[arg(long, help = "Your agent ID")]
         agent: String,
@@ -155,6 +160,7 @@ pub(crate) fn send(base: &str, args: ProjectArgs) -> Result<(u16, Value), String
             item,
             reason,
             text,
+            condition,
             agent,
             ..
         }) => {
@@ -167,7 +173,8 @@ pub(crate) fn send(base: &str, args: ProjectArgs) -> Result<(u16, Value), String
             if status != 200 {
                 return Ok((status, shown));
             }
-            let waiting = reason.map(|reason| json!({"reason": reason, "text": text}));
+            let waiting = reason
+                .map(|reason| json!({"reason": reason, "text": text, "condition": condition}));
             let revision = &shown["item"]["revision"];
             let body = json!({"expected_item_revision": revision, "waiting": waiting});
             put_local_with(
