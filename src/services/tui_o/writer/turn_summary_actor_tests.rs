@@ -226,6 +226,18 @@ fn append_backlog_stop(path: &Path, turn: u32, session: Option<&str>) {
     );
 }
 
+fn assert_posted_footer(harness: &Harness, native_key: String) {
+    let key = UnitKey {
+        channel_id: harness.channel_id,
+        provider: ShadowProvider::Claude,
+        native_key,
+        kind: UnitKind::Tool,
+    };
+    let store = harness.channel();
+    let (_, footer) = store.ledger().latest_piece(&key, 0).expect("footer sent");
+    assert!(matches!(footer.outcome, Some(PieceOutcome::Posted(_))));
+}
+
 fn assert_stale_backlog_ledger(harness: &Harness) {
     let store = harness.channel();
     let ledger = store.ledger();
@@ -239,7 +251,6 @@ fn assert_stale_backlog_ledger(harness: &Harness) {
         for key in [
             key(format!("tool-{turn}:0#card"), UnitKind::Tool),
             key(format!("thought-{turn}:0"), UnitKind::Body),
-            key(format!("tool-{turn}:0#turn_end"), UnitKind::Tool),
         ] {
             assert_eq!(ledger.excluded(&key), Some("stale_backlog"), "{key:?}");
         }
@@ -248,6 +259,9 @@ fn assert_stale_backlog_ledger(harness: &Harness) {
             Some("stale_backlog")
         );
     }
+    let first = key("tool-1:0#turn_end".into(), UnitKind::Tool);
+    assert_eq!(ledger.excluded(&first), Some("stale_backlog"));
+    assert_posted_footer(harness, "tool-2:0#turn_end".into());
 }
 
 fn spool_backlog(harness: &Harness) {
@@ -261,12 +275,7 @@ fn spool_backlog(harness: &Harness) {
 }
 
 async fn drain_backlog_actor() {
-    for _ in 0..6 {
-        for _ in 0..16 {
-            tokio::task::yield_now().await;
-        }
-        tokio::time::advance(POLL_INTERVAL).await;
-    }
+    polls(6).await;
 }
 
 async fn stale_backlog_case(channel: u64, case: BacklogCase) {
@@ -308,7 +317,7 @@ async fn stale_backlog_case(channel: u64, case: BacklogCase) {
     let (stop, task) = spawn();
     drain_backlog_actor().await;
     let posts = harness.port.posts();
-    assert_eq!(posts.len(), 3 + usize::from(open), "{posts:?}");
+    assert_eq!(posts.len(), 4 + usize::from(open), "{posts:?}");
     assert_eq!(
         posts
             .iter()
@@ -320,7 +329,7 @@ async fn stale_backlog_case(channel: u64, case: BacklogCase) {
     assert!(
         posts
             .iter()
-            .any(|post| post.contains("진행 표시 6건을 생략")),
+            .any(|post| post.contains("진행 표시 5건을 생략")),
         "one notice states the number omitted: {posts:?}"
     );
     assert_stale_backlog_ledger(&harness);
@@ -383,7 +392,7 @@ async fn stale_backlog_case(channel: u64, case: BacklogCase) {
 }
 
 #[tokio::test(start_paused = true)]
-async fn boot_posts_two_ended_answers_and_excludes_six_stale_progress_units() {
+async fn boot_posts_two_ended_answers_and_only_the_last_footer() {
     stale_backlog_case(8_801_101, BacklogCase::FirstBoot).await;
 }
 
@@ -395,9 +404,7 @@ async fn boot_excludes_the_stale_progress_of_a_failed_turn_and_posts_its_cause()
 
 async fn failed_turn_with_quota(channel: u64, reset: Option<i64>) {
     use crate::services::claude_tui::hook_bundle::statusline::{record_dir, record_path};
-    use crate::services::tui_o::shadow::SourceBinding;
-    use crate::services::tui_o::store::restart_end::{self, RestartEnd, TurnFailure};
-    use crate::services::tui_o::writer::input_facts::InputFacts;
+    use crate::services::tui_o::store::restart_end::TurnFailure;
 
     let _live = crate::config_live_reload::test_live_guard(
         crate::config::test_env_lock::acquire_shared_test_env_lock(),
@@ -414,7 +421,7 @@ async fn failed_turn_with_quota(channel: u64, reset: Option<i64>) {
         ..crate::config::Config::default()
     });
     harness.gate.acquired();
-    let target = BindingTarget::Source(source.clone());
+    let target = BindingTarget::Source(source);
     let mut binding = bound(1, None, target, BindingCause::Startup, None);
     binding.channel_id = channel;
     binding.execution_nonce = "e".repeat(32);
@@ -422,35 +429,14 @@ async fn failed_turn_with_quota(channel: u64, reset: Option<i64>) {
     append_backlog_turn(&path, 1, "first final answer", None);
     append_backlog_stop(&path, 1, None);
     append_backlog_turn(&path, 2, "second answer", None);
-    let bytes = std::fs::read(&path).unwrap();
-    let mut facts = InputFacts::open(SourceBinding {
-        channel_id: channel,
-        provider: ShadowProvider::Claude,
-        source: source.clone(),
-    })
-    .unwrap();
-    facts.read_through(bytes.len() as u64).unwrap();
-    let (open_after, native_turn_id) = facts.open_window().unwrap();
-    restart_end::append(
-        harness._runtime.path(),
-        &RestartEnd {
-            end_id: "failed-turn".into(),
-            channel,
-            provider: ShadowProvider::Claude,
-            source,
-            tmux_session: binding.tmux_session.clone(),
-            execution_nonce: binding.execution_nonce.clone(),
-            binding_seq: binding.seq,
-            cutoff: open_after,
-            prefix_hash: hex::encode(Sha256::digest(&bytes[..open_after as usize])),
-            open_after,
-            native_turn_id,
-            failure: Some(TurnFailure {
-                error: Some("rate_limit".into()),
-            }),
-        },
-    )
-    .unwrap();
+    append_restart_end(
+        &harness,
+        &path,
+        &binding,
+        Some(TurnFailure {
+            error: Some("rate_limit".into()),
+        }),
+    );
     let _tmp = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
         "TMPDIR",
         harness._runtime.path(),
@@ -493,7 +479,7 @@ async fn failed_turn_with_quota(channel: u64, reset: Option<i64>) {
         "second answer",
         error,
         "계정 사용량 한도에 도달했어요.",
-        "진행 표시 5건을 생략",
+        "진행 표시 4건을 생략",
     ] {
         let shown = posts.iter().filter(|post| post.contains(text)).count();
         assert_eq!(shown, 1, "{text}: {posts:?}");
@@ -511,7 +497,11 @@ async fn failed_turn_with_quota(channel: u64, reset: Option<i64>) {
             .map(|_| "재설정 시각은 2100-01-01 09:00:37 KST입니다.")
             .as_slice(),
     );
-    assert_eq!(posts.len(), 5, "{posts:?}");
+    assert_eq!(posts.len(), 6, "{posts:?}");
+    let last_completed = card_key(&harness, "tool-1")
+        .native_key
+        .replace("#card", "#turn_end");
+    assert_posted_footer(&harness, last_completed);
     halt(stop, task).await;
 }
 
@@ -639,4 +629,173 @@ async fn boot_hold_keeps_a_posted_thinking_blocks_retried_piece_after_restart() 
         Step::LeaseBusy
     );
     assert_eq!(harness.port.posts(), [head.as_str(), "thinking tail"]);
+}
+
+fn stale_scene(
+    channel: u64,
+    harness: &Harness,
+) -> (
+    crate::config::TestEnvVarGuard,
+    crate::config::session_hosts::ForcedSessionHosts,
+) {
+    let hosts =
+        crate::config::session_hosts::force_for_test(Some("mac-mini"), &[(channel, "mac-mini")]);
+    let root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_ROOT_DIR",
+        harness._runtime.path(),
+    );
+    crate::config_live_reload::install(crate::config::Config {
+        tui_o: Some(TuiOConfig::default()),
+        ..crate::config::Config::default()
+    });
+    (root, hosts)
+}
+
+async fn released_confirmation_case(channel: u64, rebound: bool) {
+    use crate::services::tui_o::writer::test_support::Reply;
+    use std::sync::atomic::Ordering;
+
+    let _live = crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    );
+    let (harness, mut path, bindings) = live_card_fixture(channel);
+    let _scene = stale_scene(channel, &harness);
+    let old = harness.channel().cursors().next().unwrap().source.clone();
+    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
+    drain_backlog_actor().await;
+    assert!(harness.port.posts().is_empty());
+
+    harness.port.unreadable.store(true, Ordering::SeqCst);
+    harness
+        .port
+        .replies
+        .lock()
+        .unwrap()
+        .push_back(Reply::Unsent);
+    append(&path, &row("blocked", "blocked answer"));
+    wait_posts(&harness, &task, 1).await;
+    append_backlog_stop(&path, if rebound { 5 } else { 0 }, None);
+    if rebound {
+        path = path.with_file_name("next.jsonl");
+        std::fs::write(&path, b"").unwrap();
+        let next = BindingTarget::Source(source_id_for("s2", &path).unwrap());
+        let mut hop = bound(2, Some(&old), next, BindingCause::Clear, None);
+        hop.channel_id = channel;
+        bindings.commit(hop);
+    }
+    for (turn, answer) in [(1, "first final answer"), (2, "second final answer")] {
+        append_backlog_turn(&path, turn, answer, None);
+        append_backlog_stop(&path, turn, None);
+    }
+    for _ in 0..3 {
+        drain_backlog_actor().await;
+    }
+    assert_eq!(harness.port.posts(), ["blocked answer"]);
+    harness.port.unreadable.store(false, Ordering::SeqCst);
+    for _ in 0..5 {
+        drain_backlog_actor().await;
+    }
+
+    let posts = harness.port.posts();
+    assert_eq!(
+        posts[..3],
+        [
+            "blocked answer",
+            "first final answer",
+            "second final answer"
+        ],
+        "{posts:?}"
+    );
+    assert_eq!(posts.len(), 5, "{posts:?}");
+    assert!(posts[3].starts_with("-# ⏱️ 8초 ("), "{posts:?}");
+    assert!(posts[4].contains("진행 표시 6건을 생략"), "{posts:?}");
+    assert_stale_backlog_ledger(&harness);
+    assert!(!task.is_finished());
+    halt(stop, task).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn released_confirmation_excludes_ended_turn_progress_without_a_restart() {
+    released_confirmation_case(8_801_107, false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn released_confirmation_includes_new_binding() {
+    released_confirmation_case(8_801_108, true).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn released_confirmation_excludes_progress_of_a_turn_whose_process_died() {
+    use crate::services::tui_o::writer::test_support::Reply;
+    use std::sync::atomic::Ordering;
+
+    let channel = 8_801_109;
+    let _live = crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    );
+    let (harness, path, source) = switched_over_on(channel, &[]);
+    let _scene = stale_scene(channel, &harness);
+    harness.gate.acquired();
+    let target = BindingTarget::Source(source);
+    let mut binding = bound(1, None, target, BindingCause::Startup, None);
+    binding.channel_id = channel;
+    binding.execution_nonce = "e".repeat(32);
+    let bindings = Arc::new(FakeBindings::new());
+    bindings.commit(binding.clone());
+    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings);
+    drain_backlog_actor().await;
+
+    harness.port.unreadable.store(true, Ordering::SeqCst);
+    harness
+        .port
+        .replies
+        .lock()
+        .unwrap()
+        .push_back(Reply::Unsent);
+    append(&path, &row("blocked", "blocked answer"));
+    wait_posts(&harness, &task, 1).await;
+    append_backlog_stop(&path, 0, None);
+    append_backlog_turn(&path, 1, "answer before the process died", None);
+    append_restart_end(&harness, &path, &binding, None);
+    for _ in 0..8 {
+        drain_backlog_actor().await;
+    }
+
+    let posts = harness.port.posts();
+    assert_eq!(posts.len(), 4, "{posts:?}");
+    assert_eq!(posts[0], "blocked answer");
+    assert_eq!(posts[2], "answer before the process died", "{posts:?}");
+    assert!(posts[3].contains("진행 표시 2건을 생략"), "{posts:?}");
+    assert_posted_footer(&harness, "blocked:0#turn_end".into());
+    assert!(!task.is_finished());
+    halt(stop, task).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn restart_posts_only_the_footer_of_the_last_turn_ended_while_down() {
+    let channel = 8_801_110;
+    let _live = crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    );
+    let (harness, path, bindings) = live_card_fixture(channel);
+    let _scene = stale_scene(channel, &harness);
+    let spawn = || spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
+    let (stop, task) = spawn();
+    drain_backlog_actor().await;
+    halt(stop, task).await;
+    for (turn, answer) in [(1, "first final answer"), (2, "second final answer")] {
+        append_backlog_turn(&path, turn, answer, None);
+        append_backlog_stop(&path, turn, None);
+    }
+    for _ in 0..2 {
+        let (stop, task) = spawn();
+        drain_backlog_actor().await;
+        let posts = harness.port.posts();
+        assert_eq!(posts.len(), 4, "{posts:?}");
+        assert_eq!(posts[..2], ["first final answer", "second final answer"]);
+        assert!(posts[2].starts_with("-# ⏱️ 8초 ("), "{posts:?}");
+        assert!(posts[3].contains("진행 표시 5건을 생략"), "{posts:?}");
+        assert_stale_backlog_ledger(&harness);
+        halt(stop, task).await;
+    }
 }

@@ -97,10 +97,10 @@ async fn settlement_ignores_empty_bot_messages_when_matching_payload() {
 
     port.say(BOT, "");
     let start = tokio::time::Instant::now();
-    assert_eq!(settle().await, Verdict::NotFound);
+    assert_eq!(settle().await, (Verdict::NotFound, false));
     assert_eq!(start.elapsed(), seconds(30));
     let fallback = port.say(BOT, "different text");
-    assert!(matches!(settle().await, Verdict::Unresolved(_)));
+    assert!(matches!(settle().await, (Verdict::Unresolved(_), true)));
     let is_attributed_fallback = |message: &SeenMessage| message.id == fallback.id;
     let filtered = confirm::settle_filtered(
         &port,
@@ -111,10 +111,13 @@ async fn settlement_ignores_empty_bot_messages_when_matching_payload() {
         &[],
         is_attributed_fallback,
     );
-    assert_eq!(await_within(filtered, cap).await, Verdict::NotFound);
+    assert_eq!(
+        await_within(filtered, cap).await,
+        (Verdict::NotFound, false)
+    );
     let posted = port.say(BOT, PAYLOAD);
     let start = tokio::time::Instant::now();
-    assert_eq!(settle().await, Verdict::Posted(posted.id));
+    assert_eq!(settle().await, (Verdict::Posted(posted.id), false));
     assert_eq!(start.elapsed(), seconds(10));
 }
 
