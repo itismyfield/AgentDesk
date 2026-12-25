@@ -25,8 +25,6 @@ pub async fn move_provider_selector_pg(
     .map_err(|error| format!("move session #{session_row_id} provider selector: {error}"))
 }
 
-/// Stores `session`, whose run began at `started`, as the provider selector of `session_key`'s row
-/// unless the channel was cleared since then. Returns whether a row took it.
 pub async fn store_provider_selector_pg(
     pool: &PgPool,
     session_key: &str,
@@ -34,39 +32,35 @@ pub async fn store_provider_selector_pg(
     channel_id: &str,
     started: chrono::DateTime<chrono::Utc>,
 ) -> Result<bool, String> {
+    let failed =
+        |error: sqlx::Error| format!("store session {session_key} provider selector: {error}");
     let (mut tx, _) = crate::db::session_transcripts::channel_clear_fence_tx(pool, channel_id)
         .await
         .map_err(|error| format!("lock provider selector clear fence: {error}"))?;
     let resolve = crate::db::dispatched_session_canonical_identity::read_resolved_row;
-    let Some((_, key)) = resolve(&mut *tx, Some(session_key), None, None)
+    let Some((id, _)) = resolve(&mut *tx, Some(session_key), None, None)
         .await
         .map_err(|error| format!("resolve provider selector locator: {error:?}"))?
     else {
         return Ok(false);
     };
-    let updated = sqlx::query(
-        "UPDATE sessions
-         SET claude_session_id = $2,
-             raw_provider_session_id = $2,
-             claude_session_id_recorded_at = CASE
-               WHEN claude_session_id IS DISTINCT FROM $2 THEN NOW()
-               ELSE COALESCE(claude_session_id_recorded_at, NOW())
-             END
-         WHERE session_key = $1
-           AND NOT EXISTS (SELECT 1 FROM channel_session_clear_boundaries
-                           WHERE channel_id = $3 AND cleared_at >= $4)",
+    let cleared: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM channel_session_clear_boundaries
+                        WHERE channel_id = $1 AND cleared_at >= $2)",
     )
-    .bind(key)
-    .bind(session)
     .bind(channel_id)
     .bind(started)
-    .execute(&mut *tx)
+    .fetch_one(&mut *tx)
     .await
-    .map_err(|error| format!("store session {session_key} provider selector: {error}"))?;
-    tx.commit()
+    .map_err(failed)?;
+    if cleared {
+        return Ok(false);
+    }
+    super::hosted_execution::set_selector(&mut *tx, id, session)
         .await
-        .map_err(|error| format!("commit session {session_key} provider selector: {error}"))?;
-    Ok(updated.rows_affected() > 0)
+        .map_err(failed)?;
+    tx.commit().await.map_err(failed)?;
+    Ok(true)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -84,6 +78,11 @@ pub struct SelectorSnapshot {
 }
 
 impl SelectorSnapshot {
+    pub fn bind(&mut self, session: &str) {
+        self.bound_provider_session
+            .get_or_insert_with(|| session.to_owned());
+    }
+
     pub fn matches_scope(&self, provider: &str, token_hash: &str, channel_id: u64) -> bool {
         self.provider == provider
             && self.discord_token_hash == token_hash
@@ -290,7 +289,10 @@ pub async fn clear_selector_pg(
                  WHERE id = $1",
             )
             .bind(owner.session_row_id)
-            .bind(serde_json::json!({"token":request,"set_at":chrono::Utc::now(),"cause":"user_clear"}))
+            .bind(
+                serde_json::json!({"token":request,"set_at":chrono::Utc::now(),"cause":"user_clear",
+                "execution_nonce":expected.as_ref().map(|host| &host.execution_nonce)}),
+            )
             .execute(&mut *tx)
             .await
             .map_err(|error| format!("clear exact native selector: {error}"))?

@@ -57,6 +57,7 @@ struct Selection {
     renumbered: Option<events::SourceId>,
     replaced: Option<String>,
     missing: Option<events::SourceId>,
+    unbound: Option<events::SourceId>,
 }
 
 struct Approval {
@@ -165,6 +166,10 @@ fn resumed_session(
     };
     if let Some(source) = &selected.missing {
         return Ok(lost(&source.session_id, Lost::Missing(&source.path)));
+    }
+    if let Some(source) = &selected.unbound {
+        let path = previous_transcript_path(source, || operator_claude_root(overlay), None);
+        return Ok(Decision::lost(&source.session_id, path));
     }
     let Some(session) = selected.session.as_deref() else {
         return Ok(selected
@@ -277,9 +282,7 @@ fn select_operator(
                 prior_end: "operator_retired",
                 reboot_handoff: false,
             }),
-            renumbered: None,
-            replaced: None,
-            missing: None,
+            ..Default::default()
         },
         Some(source),
     ))
@@ -664,29 +667,19 @@ fn select_session(
     });
     let (pin, history) =
         events::claude_history_at(channel, logical, nonce).map_err(|e| e.to_string())?;
-    let unprompted = |refused: &str| match prior.row {
-        Some(HostedRecord::Known(record))
-            if nonce.is_some_and(|nonce| prior.retired(nonce)) && never_spoke(record) =>
-        {
-            Ok(Selection {
-                binding: Some(latest.clone()),
-                ..Selection::default()
-            })
-        }
-        _ => Err(refused.to_string()),
-    };
-    if history.awaiting.is_some() {
-        if let (Some(nonce), Some((missing, _))) = (nonce, pin)
-            && prior.retired(nonce)
-            && missing_writer_admits(channel, logical, nonce)
-        {
-            return Ok(Selection {
-                binding: Some(latest.clone()),
-                missing: Some(missing),
-                ..Selection::default()
-            });
-        }
-        return unprompted("handoff native session is still Pending");
+    let ended = nonce.filter(|nonce| prior.retired(nonce));
+    if let Some(awaiting) = &history.awaiting {
+        let nonce = ended.ok_or("handoff native session is still Pending")?;
+        let missing = pin
+            .map(|(source, _)| source)
+            .filter(|_| missing_writer_admits(channel, logical, nonce));
+        let awaited = || awaited_transcript(&records, logical, &awaiting.session);
+        return Ok(Selection {
+            binding: Some(latest.clone()),
+            unbound: missing.is_none().then(awaited).flatten(),
+            missing,
+            ..Selection::default()
+        });
     }
     let needs_pin = pin.is_none();
     let pin = match pin {
@@ -703,7 +696,14 @@ fn select_session(
         _ => None,
     });
     let Some((source, pinned_at)) = found else {
-        return unprompted("handoff native session has no verified durable binding");
+        ended.ok_or("handoff native session has no verified durable binding")?;
+        let spoke = matches!(prior.row, Some(HostedRecord::Known(row)) if !never_spoke(row));
+        let unverified = history.current.filter(|_| spoke);
+        return Ok(Selection {
+            binding: Some(latest.clone()),
+            replaced: unverified.map(|visit| visit.session),
+            ..Selection::default()
+        });
     };
     if legacy {
         use crate::services::tui_prompt_dedupe::binding_context::{
@@ -794,6 +794,32 @@ fn select_session(
         renumbered,
         ..Default::default()
     })
+}
+
+fn awaited_transcript(
+    records: &[BindingEvent],
+    logical: &str,
+    session: &str,
+) -> Option<events::SourceId> {
+    use crate::services::claude_tui::source_verify::{
+        Observation, PinJudgment, judge_pin, observe_transcript,
+    };
+    let path = records.iter().rev().find_map(|event| match &event.new {
+        BindingTarget::Pending {
+            payload_session_id,
+            payload_transcript_path: Some(path),
+        } if event.tmux_session == logical && payload_session_id == session => Some(path),
+        _ => None,
+    })?;
+    let path = Path::new(path);
+    let opened = observe_transcript(path);
+    let seen = Observation::Opened(opened.as_ref());
+    match judge_pin(None, None, session, path, seen) {
+        PinJudgment::Verified(source) if matches!(prompt_recorded(path, 0), Ok(true)) => {
+            Some(source)
+        }
+        _ => None,
+    }
 }
 
 /// What can prove that the execution which logged a binding has ended.
@@ -908,8 +934,12 @@ fn pin_retired_resume(
         &source.path,
         seen,
     );
-    let PinJudgment::Verified(verified) = judged else {
-        return Ok(None);
+    let verified = match judged {
+        PinJudgment::Verified(verified) => verified,
+        PinJudgment::Recheck => {
+            return Err("handoff transcript unreadable; retry verification".into());
+        }
+        _ => return Ok(None),
     };
     if !events::codex::source_file_matches(&verified) {
         return Ok(None);
