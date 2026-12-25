@@ -1,5 +1,7 @@
 # 입력 owner drive 자가 재판정 설계
 
+<!-- doc-path-refs: removed src/services/turn_orchestrator/queued_head/v2/claude_handoff.rs -->
+
 기준은 #8422 m2 `c7ad3ff2e1f550c4a050067d4c0131257bf668a6`이다. [진입점 전수표와 TLC](drive-recheck.report.md).
 
 ## 부작용 전수표

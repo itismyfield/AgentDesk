@@ -56,9 +56,6 @@ def queue_fixture(runtime, bindings=False):
             dict(ticket=ticket, pin=pin, selected=selected),
             dict(ticket=dict(ticket, key=dict(identity=identity, attempt=dict(attempt, nonce="private-other"))),
                  pin=dict(pin, file=None), selected=None)]
-        snapshot["unfinished_handoff"] = dict(id="private-id", logical="private-logical", session_key="private-key",
-                                              original=identity, pin=dict(secret_pin=777888333), ended=False,
-                                              failures=0, notice_acked=False)
     (token / "7.json").write_text(json.dumps(snapshot))
     (provider / "7.json").write_text(json.dumps(dict(empty, owed_drop_receipts=[owed])))
 
@@ -463,7 +460,6 @@ raise SystemExit(main())
             self.assertEqual(bound["selected"]["session_id"], bound["pin"]["session_id"])
             self.assertIsNone(pending["pin"]["file"])
             self.assertIsNone(pending["selected"])
-            self.assertIsNone(snapshot["unfinished_handoff"].get("pin"))
             self.assertNotRegex(self.projected, r"private-|secret_|\b(111222(333|444|555)|777888\d+)\b")
             item, = snapshot["items"]
             ticket = bound["ticket"]

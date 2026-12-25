@@ -3,8 +3,8 @@
 <!-- doc-path-refs: removed src/services/tui_prompt_dedupe/pending.rs -->
 <!-- doc-path-refs: removed herdr_row_end.rs src/services/discord/recovery_engine/herdr_row_end.rs src/services/discord/recovery_engine/herdr_row_end_live.rs -->
 
-Baseline: `94194fc65b`. Companion to [HerdrHandoffLaunch](herdr-handoff-launch.report.md):
-that model abstracts the launch outcome as `AlwaysFails`; this one models what decides it.
+Baseline: `94194fc65b`. This model covers what decides
+the outcome of a handoff launch.
 
 Observed (11-14 switch): a Claude channel whose last tmux execution resumed the same
 transcript has a binding log whose latest record carries the previous tmux nonce, because
