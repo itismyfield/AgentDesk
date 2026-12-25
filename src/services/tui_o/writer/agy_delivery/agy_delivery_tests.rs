@@ -2872,10 +2872,8 @@ async fn only_the_first_agy_text_replies_to_the_original_discord_message() {
         let wire = Wire::default();
         let mut live =
             LiveReplay::reserve_recorded(root, &gate, epoch, lease, recorded, None).unwrap();
-        let mut output = TurnOutput {
-            body: spoken.into(),
-            ..Default::default()
-        };
+        let mut output = TurnOutput::default();
+        output.body.push_str(spoken);
         output
             .activity
             .push((spoken.len(), Activity::Tool("one".into())));
