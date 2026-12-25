@@ -60,7 +60,11 @@ pub(crate) fn validate(config: &Config) -> Result<BTreeMap<u64, ChannelEndpoint>
     Ok(validate_effective(&normalized(config)?)?.herdr)
 }
 
-pub fn configure_onboarding_core(config: &mut Config, provider: &str) -> Option<()> {
+pub fn configure_onboarding_core(
+    config: &mut Config,
+    provider: &str,
+    installed_core: impl FnOnce() -> Option<(HostKind, PathBuf)>,
+) -> Option<()> {
     if !matches!(provider, "claude" | "codex") || tui_binding_ids(config).flatten().next().is_none()
     {
         return Some(());
@@ -69,7 +73,7 @@ pub fn configure_onboarding_core(config: &mut Config, provider: &str) -> Option<
     if assigned.default.is_some() {
         return Some(());
     }
-    let (kind, socket_path) = crate::services::session_host::registry::onboarding_core()?;
+    let (kind, socket_path) = installed_core()?;
     let env = std::env::var("AGENTDESK_INSTANCE_ID").ok();
     let node = [config.cluster.instance_id.as_deref(), env.as_deref()]
         .into_iter()
