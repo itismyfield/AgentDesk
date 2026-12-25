@@ -612,6 +612,7 @@ async fn recorded_acp_presence_follows_only_the_current_destination() {
     use crate::db::dispatched_sessions::hosted_execution::test_support::owner;
     use crate::services::agy_acp::plan::RecordedStdio;
     use crate::services::agy_acp::relay::{
+        Prefix, Record,
         launch::{RecordedObserver, RecordedRequest, RelayLaunch, prompt_recorded, serve},
         output::RecordedPrompt,
     };
@@ -773,6 +774,27 @@ for line in sys.stdin:
         WAIT_CAP,
     )
     .await;
+    for launch in [&a, &b, &c] {
+        let mut prefix = Prefix::open(launch.dir(), launch.header()).unwrap();
+        let end = prefix.durable_end().unwrap();
+        let mut commands = Vec::new();
+        while let Some(entry) = prefix.next_until(end).unwrap() {
+            if let Record::Accepted { action, .. } = entry.record {
+                let frame: serde_json::Value = serde_json::from_slice(&action.raw).unwrap();
+                commands.push(frame["method"].as_str().unwrap_or("reply").to_owned());
+            }
+        }
+        assert_eq!(
+            commands,
+            [
+                "initialize",
+                "session/new",
+                "session/prompt",
+                "reply",
+                "session/cancel"
+            ]
+        );
+    }
     gate.lost();
     assert_eq!(status(child), None);
     assert_eq!(busy(parent), None);

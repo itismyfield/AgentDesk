@@ -169,7 +169,7 @@ type Source<'a> = (&'a Path, &'a Header, TurnKey);
 type Authority<'a> = (&'a OwnershipGate, u64);
 
 #[derive(Clone)]
-struct Display {
+struct TurnDisplay {
     owner: (TurnKey, uuid::Uuid),
     gateway: watch::Receiver<GatewayObservation>,
     epoch: u64,
@@ -179,7 +179,7 @@ struct Display {
     permission: Weak<()>,
 }
 
-static DISPLAYS: LazyLock<Mutex<BTreeMap<u64, Display>>> = LazyLock::new(Default::default);
+static DISPLAYS: LazyLock<Mutex<BTreeMap<u64, TurnDisplay>>> = LazyLock::new(Default::default);
 
 pub fn recorded_state(channel: u64) -> Option<(Osc7501State, chrono::DateTime<chrono::Utc>)> {
     let current = DISPLAYS.lock().ok()?.get(&channel)?.clone();
@@ -190,12 +190,8 @@ pub fn recorded_state(channel: u64) -> Option<(Osc7501State, chrono::DateTime<ch
     {
         return None;
     }
-    let state = if current.permission.upgrade().is_some() {
-        Osc7501State::Blocked
-    } else {
-        current.state?
-    };
-    Some((state, current.since))
+    let pending = current.permission.upgrade().map(|_| Osc7501State::Blocked);
+    Some((pending.or(current.state)?, current.since))
 }
 
 fn begin_display((dir, header, key): Source<'_>, (gate, epoch): Authority<'_>, fresh: bool) {
@@ -210,7 +206,7 @@ fn begin_display((dir, header, key): Source<'_>, (gate, epoch): Authority<'_>, f
     {
         return;
     }
-    let display = Display {
+    let display = TurnDisplay {
         owner,
         gateway,
         epoch,
@@ -314,14 +310,14 @@ async fn drive(
     setup_done: tokio::sync::oneshot::Sender<()>,
 ) -> Result<(), PromptFailure> {
     let steering = observer.steering_enabled() && request.prompt != "/compact";
-    let controller = launch
-        .attach_for_turn(Duration::from_secs(10), steering)
-        .await
-        .map_err(|_| unavailable(launch, request.resume))?;
     let relay = (launch.dir(), launch.header(), request.key);
     if dialect == Dialect::Agy {
         begin_display(relay, authority, true);
     }
+    let controller = launch
+        .attach_for_turn(Duration::from_secs(10), steering)
+        .await
+        .map_err(|_| unavailable(launch, request.resume))?;
     let mut driver = Driver {
         controller,
         prompt_reader: None,
@@ -566,14 +562,12 @@ async fn drive(
                 }) else {
                     continue;
                 };
-                let retry = driver
+                let reader = driver
                     .prompt_reader
                     .as_mut()
-                    .and_then(|reader| reader.classify(baseline.as_ref()));
-                if driver
-                    .prompt_reader
-                    .as_ref()
-                    .is_some_and(output::PromptReader::write_confirmed)
+                    .ok_or("agy foreground receipt changed")?;
+                let retry = reader.classify(baseline.as_ref());
+                if reader.write_confirmed()
                     && let Some(token) = recovery_capture.take()
                 {
                     token.record_admitted_prompt(&id, system, fresh, recovery_pairs);
@@ -597,7 +591,7 @@ async fn drive(
                     recovery_intent = Some(intent);
                     return Ok(true);
                 }
-                let prompt = driver.prompt().ok_or("agy foreground receipt changed")?;
+                let prompt = reader.prompt().ok_or("agy foreground receipt changed")?;
                 prompt.display(authority.1, Weak::new());
                 observer.observed(prompt).await?;
                 if terminal {
@@ -704,7 +698,7 @@ async fn reattach_prompt(
         .map_err(error)?
     else {
         return match active(key.destination.get()).and_then(|seat| seat.recovered(header, key)) {
-            Some(progress) => observe_recovered(relay, progress, observer).await,
+            Some(progress) => observe_recovered(relay, progress, authority.1, observer).await,
             None => Ok(None),
         };
     };
@@ -771,7 +765,7 @@ async fn reattach_prompt(
             drop(seat);
             drop(advanced);
         });
-        return observe_recovered(relay, progress, observer).await;
+        return observe_recovered(relay, progress, authority.1, observer).await;
     }
     let forward = async {
         driver.reply_pending(pending).await?;
@@ -817,6 +811,7 @@ async fn while_observing<T>(
 async fn observe_recovered(
     relay: Source<'_>,
     mut progress: watch::Receiver<()>,
+    epoch: u64,
     observer: &mut impl RecordedObserver,
 ) -> Result<Option<output::RecordedPrompt>, String> {
     let mut previous = None;
@@ -824,8 +819,11 @@ async fn observe_recovered(
     loop {
         let reader = read_prompt(previous.take(), relay).await?;
         if !driven {
-            let prompt = reader.into_result().0;
-            return Ok(prompt.filter(|prompt| prompt.terminal.is_some()));
+            let done = reader.into_result().0.filter(|p| p.terminal.is_some());
+            if let Some(prompt) = &done {
+                prompt.display(epoch, Weak::new());
+            }
+            return Ok(done);
         }
         if let Some(open) = reader.prompt().filter(|prompt| prompt.terminal.is_none()) {
             observer.observed(open).await?;
@@ -1407,11 +1405,8 @@ impl Driver<'_> {
         params: &Value,
     ) -> Result<(), String> {
         let permission = method == "session/request_permission";
-        let for_session = permission
-            && self
-                .session
-                .as_ref()
-                .is_some_and(|s| params["sessionId"] == *s);
+        let session = self.session.as_deref();
+        let for_session = permission && session.is_some_and(|s| params["sessionId"] == s);
         let _pending = self.prompt().filter(|_| for_session).map(|prompt| {
             let request = Arc::new(());
             prompt.display(self.authority.1, Arc::downgrade(&request));
@@ -2398,7 +2393,9 @@ done"#,
                         &open,
                         Some(&cancel),
                         (&gate, epoch),
-                        &mut Seen(|_| assert_eq!(state(), Some(Osc7501State::Working))),
+                        &mut Seen(|_: &output::RecordedPrompt| {
+                            assert_eq!(state(), Some(Osc7501State::Working))
+                        }),
                     )
                     .await
                     .unwrap()
@@ -2613,6 +2610,7 @@ done
                 ("changed", "after-cancel", true),
                 ("initial", "back", true),
             ];
+            let mut rejected = None;
             for (i, (system, prompt, envelope)) in cases.into_iter().enumerate() {
                 let mut request = relay.request(None);
                 request.key.id = NonZeroU64::new(19 + i as u64).unwrap();
@@ -2620,6 +2618,7 @@ done
                 request.resume = (cold_resume || i != 0).then_some(session);
                 request.system = Some(system);
                 request.prompt = prompt;
+                let key = request.key;
                 prompt_recorded(
                     &relay.launch,
                     request,
@@ -2634,6 +2633,11 @@ done
                     "cancel-this" => Idle,
                     _ => Done,
                 };
+                if prompt == "reject-this" {
+                    rejected = Some(snapshot(&relay, key));
+                } else if let Some(old) = rejected.take() {
+                    old.recover_display(relay.launch.dir(), relay.launch.header(), (&gate, epoch));
+                }
                 assert_eq!(recorded_state(808102).unwrap().0, expected_state);
                 let expected = if envelope {
                     crate::services::agy_acp::compose_envelope(system, prompt)
