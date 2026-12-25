@@ -29,8 +29,6 @@ export function AgentStatusBadge({ status, state, tr }: { status: Agent["status"
 
 export function agentSecondaryLine(agent: Agent, locale: string): string | null {
   const primary = localeName(locale, agent);
-  const real = localeName(locale, { ...agent, alias: null });
-  if (real !== primary) return real;
   const other = locale === "en" ? agent.name_ko || agent.name : agent.name;
   return other && other !== primary ? other : null;
 }

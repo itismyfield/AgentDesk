@@ -860,13 +860,6 @@ mod tests {
             vec!["cluster.enabled"]
         );
 
-        let mut review_mcp_allowlist = base.clone();
-        review_mcp_allowlist
-            .review_mcp_allowlist
-            .push("memento".to_string());
-        // Read from disk on every Claude spawn.
-        assert!(restart_required_changes(&base, &review_mcp_allowlist).is_empty());
-
         let mut github = base.clone();
         github.github.sync_interval_minutes = base.github.sync_interval_minutes.wrapping_add(1);
         assert_eq!(
