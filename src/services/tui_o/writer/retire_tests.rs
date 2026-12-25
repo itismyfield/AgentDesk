@@ -487,8 +487,9 @@ async fn a_late_codex_error_posts_from_an_ended_source_whose_turn_was_still_open
     append(&a_path, &rows[2]);
     polls(4).await;
     let posts = harness.port.posts();
-    assert_eq!(posts.len(), 1, "[i10217:open-turn] {posts:?}");
+    assert_eq!(posts.len(), 2, "[i10217:open-turn] {posts:?}");
     assert!(posts[0].contains("Codex 계정 사용량 한도"));
+    assert!(posts[1].starts_with("-# ⚠️ 오류 · "), "{posts:?}");
     polls(14).await;
     halt(stop, task).await;
     assert_eq!(harness.port.posts(), posts, "[i10217:open-turn] once");

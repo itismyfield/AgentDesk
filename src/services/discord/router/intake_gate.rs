@@ -724,6 +724,7 @@ pub(in crate::services::discord) async fn handle_event(
                 .restart
                 .restart_pending
                 .load(std::sync::atomic::Ordering::Relaxed)
+                || (!direct && data.shared.restart.input_grants.stopped())
             {
                 let is_shutting_down = data
                     .shared
@@ -757,6 +758,7 @@ pub(in crate::services::discord) async fn handle_event(
                     channel_id = channel_id.get(),
                     message_id = new_message.id.get(),
                     shutting_down = is_shutting_down,
+                    global_stop = data.shared.restart.input_grants.stopped(),
                     "restart drain retained queued input"
                 );
 

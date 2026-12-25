@@ -143,6 +143,11 @@ pub async fn stop_automation(id: &str) -> Result<Value, String> {
     request_body(Method::POST, "/api/automations/control", &body).await
 }
 
+pub async fn listening() -> bool {
+    let probe = send(Method::GET, "/api/auth/session", |request| request);
+    probe.await.is_ok()
+}
+
 pub async fn end_channel_turn(channel: u64) -> Result<bool, String> {
     let path = format!("/api/turns/{channel}/cancel");
     let response = send(Method::POST, &path, |request| request).await?;
