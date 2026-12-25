@@ -73,7 +73,7 @@
 
 | 전제 | main의 코드 좌표 | 보존할 의미 |
 |---|---|---|
-| 봇별 상태 생성 | `src/services/discord/runtime_bootstrap/shared_data.rs:88`, 시험 생성 `src/services/discord/shared_data.rs:340` | 생성 횟수·provider/token namespace·주입 Arc의 동일성 유지 |
+| 봇별 상태 생성 | `src/services/discord/runtime_bootstrap/shared_data.rs:88`, 시험 생성 `src/services/discord/shared_data.rs` | 생성 횟수·provider/token namespace·주입 Arc의 동일성 유지 |
 | 원자 세션 상태 | `src/services/discord/runtime_bootstrap/shared_data.rs:95-97` | sessions를 한 Mutex로 잠그는 단위 유지 |
 | transition lease | `src/services/discord/session_transition.rs:136`, `src/services/discord/session_transition.rs:157` | Drop 뒤 기존 owner wake를 동일 시점에 실행; map 이전과 wake 구현 이전을 구별 |
 | finalizer | `src/services/discord/turn_finalizer.rs`의 옛 `TurnFinalizer` | 한 actor·기존 Weak 순환 방지·토큰 해제 뒤 완료 발행을 보존 |
