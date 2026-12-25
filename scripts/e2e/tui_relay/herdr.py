@@ -659,7 +659,7 @@ def _run(driver, scenario, args, client, run_id, result):
             reaction_watch.stop()
         phase = "assertions"
         for attempt in range(int(getattr(args, "final_refetches", 2))):
-            ingest(client.fetch_messages(args.channel_id, after_id=after_id, limit=100))
+            driver.ingest_snapshot(client, args.channel_id, window, after_id=after_id, ingest=ingest)
             if attempt + 1 < int(getattr(args, "final_refetches", 2)):
                 time.sleep(float(getattr(args, "final_refetch_interval_s", 1)))
         for spec in scenario.get("assertions", []):
@@ -673,6 +673,10 @@ def _run(driver, scenario, args, client, run_id, result):
                     continue
                 driver.run_assertion(spec, window=window, record=result, enabled_features=enabled, run_id=run_id,
                                      provider=driver.cell_provider(args.cell), observation_context=observation_context)
+                if window.deleted_ids and not {"autonomous_background_turn", "deliver_result"} & spec.keys():
+                    driver.run_assertion(spec, window=window.without_deleted(), record=copy.deepcopy(result),
+                                         enabled_features=enabled, run_id=run_id,
+                                         provider=driver.cell_provider(args.cell), observation_context=observation_context)
             except assertions.AssertionError:
                 gap_failure = bool(result.get("text_stop_ack")) and "marker_absent" in spec and scenario["id"] == "E-18-stop"
                 raise
