@@ -218,6 +218,195 @@ async fn sub_issue_pages_beyond_one_hundred_all_become_items_pg() {
 }
 
 #[tokio::test]
+async fn synced_issue_reserves_only_unchecked_completion_criteria_pg() {
+    let site = Site::open().await;
+    site.umbrella().await;
+    site.coord().await;
+    let mut first = child(7);
+    first["body"] = json!("## DoD\n- [x] 끝남\n- [ ] 남음");
+    let mut second = child(8);
+    second["body"] = json!("## DoD\n- [X] 끝남");
+    site.synced(&[first.clone(), second.clone()]).await;
+    assert_eq!(
+        site.item("issue-7").await["acceptance"],
+        json!([{"id":"dod-2","text":"남음"}])
+    );
+    assert_eq!(site.item("issue-8").await["status"], "draft");
+    let rejected = site
+        .send(
+            "POST",
+            "/projects/code/items/issue-8/runs",
+            json!({"stage":"make"}),
+        )
+        .await;
+    rejected.refused(409, "stage_not_ready");
+    first["body"] = json!("## DoD\n- [x] 끝남\n- [x] 남음");
+    site.synced(&[first, second]).await;
+    assert_eq!(site.item("issue-7").await["status"], "draft");
+    assert_eq!(site.item("issue-7").await["acceptance"], json!([]));
+    site.close().await;
+}
+
+#[tokio::test]
+async fn sync_keeps_written_criteria_when_the_issue_has_no_dod_section_pg() {
+    let site = Site::open().await;
+    site.umbrella().await;
+    let mut issue = child(7);
+    issue["body"] = json!("### 완료 기준\n- [ ] 된다");
+    site.synced(&[issue.clone()]).await;
+    let revision = site.item("issue-7").await["revision"].take();
+    let written = json!([{"id": "queries", "text": "쿼리 3개 이하"}]);
+    let body = json!({"expected_revision": revision, "acceptance": written});
+    site.done("PATCH", "/projects/code/items/issue-7", body)
+        .await;
+    site.synced(&[issue]).await;
+    let item = site.item("issue-7").await;
+    assert_eq!(
+        (&item["acceptance"], &item["status"]),
+        (&written, &json!("ready"))
+    );
+    site.close().await;
+}
+
+#[tokio::test]
+async fn a_hold_without_a_condition_asks_a_person_before_any_work_starts_pg() {
+    let site = Site::open().await;
+    site.umbrella().await;
+    site.coord().await;
+    site.synced(&[child(7)]).await;
+    let path = "/projects/code/items/issue-7/waiting";
+    let hold = async |waiting: Value| {
+        let revision = site.item("issue-7").await["revision"].take();
+        let body = json!({"expected_item_revision": revision, "waiting": waiting});
+        site.send("PUT", path, body).await
+    };
+    let start = async || {
+        let stage = json!({"stage": "make"});
+        site.send("POST", "/projects/code/items/issue-7/runs", stage)
+            .await
+    };
+    let unconditional = json!({"reason": "blocked", "text": "열쇠가 없다"});
+    hold(unconditional.clone())
+        .await
+        .refused(422, "waiting_condition_required");
+    let item = site.item("issue-7").await;
+    assert_eq!(
+        (&item["status"], &item["waiting"]),
+        (&json!("needs_decision"), &Value::Null)
+    );
+    start().await.refused(409, "stage_not_ready");
+    hold(unconditional).await.refused(409, "item_running");
+    let runs = site.get("/project-runs").await["runs"].take();
+    assert_eq!(runs.as_array().unwrap().len(), 1);
+    let ask = &runs[0]["input"]["ask"];
+    assert!(ask["question"].as_str().unwrap().contains("열쇠가 없다"));
+    let id = runs[0]["id"].as_str().unwrap().parse().unwrap();
+    let answer = ask["options"][0]["key"].as_str().unwrap();
+    let workspaces = &site.config.workspaces;
+    crate::db::projects::runs::choose(&site.pool, workspaces, id, answer, None, "시험")
+        .await
+        .unwrap();
+    assert!(start().await.status.is_success());
+    site.close().await;
+}
+
+#[tokio::test]
+async fn a_hold_without_a_condition_leaves_the_active_hold_in_place_pg() {
+    let site = Site::open().await;
+    site.umbrella().await;
+    site.coord().await;
+    site.synced(&[child(7)]).await;
+    let hold = async |waiting: Value| {
+        let revision = site.item("issue-7").await["revision"].take();
+        let body = json!({"expected_item_revision": revision, "waiting": waiting});
+        site.send("PUT", "/projects/code/items/issue-7/waiting", body)
+            .await
+    };
+    let condition = json!({"kind": "after", "at": "2099-01-01T00:00:00Z"});
+    let active = json!({"reason": "blocked", "text": "배포 대기", "condition": condition});
+    assert!(hold(active).await.status.is_success());
+    let before = site.item("issue-7").await;
+    hold(json!({"reason": "blocked", "text": "메모"}))
+        .await
+        .refused(409, "stage_not_ready");
+    let after = site.item("issue-7").await;
+    assert_eq!(after["waiting"]["condition"]["kind"], "after");
+    assert_eq!(
+        (&after["waiting"], &after["status"], &after["revision"]),
+        (&before["waiting"], &before["status"], &before["revision"])
+    );
+    let runs = site.get("/project-runs").await["runs"].take();
+    assert_eq!(runs, json!([]));
+    site.close().await;
+}
+
+#[tokio::test]
+async fn a_reason_recorded_before_conditions_existed_does_not_stop_work_pg() {
+    let site = Site::open().await;
+    site.project("code", "checked").await;
+    site.coord().await;
+    site.add("fix").await;
+    site.sql("UPDATE project_items SET hold_reason = 'blocked', hold_text = '예전 글'")
+        .await;
+    assert_eq!(site.item("fix").await["waiting"]["text"], "예전 글");
+    let made = json!({"status": "ok", "outputs": {"doc": 1}});
+    site.finish("fix", "make", made).await;
+    assert_eq!(site.item("fix").await["board_stage"], "make");
+    site.close().await;
+}
+
+#[tokio::test]
+async fn repository_file_scopes_exclude_only_overlapping_reservations_pg() {
+    let site = Site::open().await;
+    site.umbrella().await;
+    site.coord().await;
+    for (id, path) in [
+        ("one", "src/a.rs"),
+        ("same", "src/A.rs"),
+        ("different", "src/b.rs"),
+    ] {
+        site.done(
+            "POST",
+            "/projects/code/items",
+            json!({
+                "id":id,"title":id,"priority":"1","acceptance":[{"id":"done","text":"된다"}],
+                "input":{"target_files":[path]}
+            }),
+        )
+        .await;
+    }
+    let work = json!({"stage":"make"});
+    let one = "/projects/code/items/one/runs";
+    let same = "/projects/code/items/same/runs";
+    let (a, b) = tokio::join!(
+        site.send("POST", one, work.clone()),
+        site.send("POST", same, work.clone())
+    );
+    let (first, refused, waiting) = if a.status.is_success() {
+        (a, b, same)
+    } else {
+        (b, a, one)
+    };
+    refused.refused(409, "stage_not_ready");
+    assert!(first.status.is_success());
+    let first = first.json();
+    site.done("POST", "/projects/code/items/different/runs", work.clone())
+        .await;
+    let path = format!(
+        "/project-runs/{}/result",
+        first["run"]["id"].as_str().unwrap()
+    );
+    site.done(
+        "POST",
+        &path,
+        json!({"report":{"status":"ok","outputs":{"doc":1}}}),
+    )
+    .await;
+    site.done("POST", waiting, work).await;
+    site.close().await;
+}
+
+#[tokio::test]
 async fn an_issue_belongs_to_one_project_by_request_and_by_constraint_pg() {
     let lock = acquire_shared_test_env_lock();
     let away = tempfile::tempdir().unwrap();
@@ -441,7 +630,7 @@ async fn approval_wait_follows_the_open_decision_of_the_current_run_pg() {
 }
 
 #[tokio::test]
-async fn recorded_hold_shows_in_items_and_counts_until_the_stage_moves_pg() {
+async fn recorded_hold_requires_a_condition_and_blocks_until_it_releases_pg() {
     let site = Site::open().await;
     site.umbrella().await;
     site.coord().await;
@@ -449,7 +638,7 @@ async fn recorded_hold_shows_in_items_and_counts_until_the_stage_moves_pg() {
     let path = "/projects/code/items/issue-7/waiting";
     let revision = site.item("issue-7").await["revision"].take();
     let hold = |reason: &str, text: &str, revision: &Value| {
-        let waiting = json!({"reason": reason, "text": text});
+        let waiting = json!({"reason": reason, "text": text, "condition":{"kind":"after","at":"2099-01-01T00:00:00Z"}});
         json!({"expected_item_revision": revision, "waiting": waiting})
     };
     let blocked = hold("blocked", " 열쇠가 없다 ", &revision);
@@ -481,7 +670,7 @@ async fn recorded_hold_shows_in_items_and_counts_until_the_stage_moves_pg() {
     ] {
         site.send("PUT", path, body).await.refused(status, reason);
     }
-    let held = json!({"reason": "blocked", "text": "열쇠가 없다", "decision_request_id": null});
+    let held = json!({"reason": "blocked", "text": "열쇠가 없다", "decision_request_id": null, "condition":{"kind":"after","at":"2099-01-01T00:00:00Z"}});
     for _ in 0..2 {
         let shown = site.done("PUT", path, blocked.clone()).await;
         assert_eq!(shown["item"]["waiting"], held);
@@ -493,6 +682,15 @@ async fn recorded_hold_shows_in_items_and_counts_until_the_stage_moves_pg() {
     let counted = async || site.get("/projects/code").await["project"]["counts"]["waiting"].take();
     let listed = async || site.pages("waiting=true").await.len();
     assert_eq!((counted().await, listed().await), (json!(1), 1));
+    site.send(
+        "POST",
+        "/projects/code/items/issue-7/runs",
+        json!({"stage":"make"}),
+    )
+    .await
+    .refused(409, "stage_not_ready");
+    let rev = site.item("issue-7").await["revision"].take();
+    site.done("PUT", path, json!({"expected_item_revision":rev,"waiting":{"reason":"blocked","text":"time","condition":{"kind":"after","at":"2000-01-01T00:00:00Z"}}})).await;
     let made = json!({"status": "ok", "outputs": {"doc": 1}});
     site.finish("issue-7", "make", made).await;
     assert_eq!((counted().await, listed().await), (json!(0), 0));
@@ -512,6 +710,63 @@ async fn recorded_hold_shows_in_items_and_counts_until_the_stage_moves_pg() {
     site.send("PUT", path, late)
         .await
         .refused(409, "item_finished");
+    site.close().await;
+}
+
+#[tokio::test]
+async fn holds_follow_the_referenced_release_not_the_reason_text_pg() {
+    let site = Site::open().await;
+    site.umbrella().await;
+    site.coord().await;
+    site.add("prerequisite").await;
+    site.add("next").await;
+    let before = site.item("prerequisite").await;
+    let next = site.item("next").await;
+    let hold = |uid: &Value, rev: &Value| {
+        json!({
+            "waiting":{"reason":"blocked","text":"the work is finished","condition":{"kind":"item_released","uid":uid}},
+            "expected_item_revision":rev,
+        })
+    };
+    site.done(
+        "PUT",
+        "/projects/code/items/next/waiting",
+        hold(&before["uid"], &next["revision"]),
+    )
+    .await;
+    site.send(
+        "PUT",
+        "/projects/code/items/prerequisite/waiting",
+        hold(&next["uid"], &before["revision"]),
+    )
+    .await
+    .refused(422, "waiting_condition_invalid");
+    site.send(
+        "POST",
+        "/projects/code/items/next/runs",
+        json!({"stage":"make"}),
+    )
+    .await
+    .refused(409, "stage_not_ready");
+    site.finish(
+        "prerequisite",
+        "make",
+        json!({"status":"ok","outputs":{"doc":1}}),
+    )
+    .await;
+    site.finish(
+        "prerequisite",
+        "check",
+        json!({"status":"ok","measures":{"score":9}}),
+    )
+    .await;
+    site.done(
+        "POST",
+        "/projects/code/items/next/runs",
+        json!({"stage":"make"}),
+    )
+    .await;
+    assert!(site.item("next").await["waiting"].is_null());
     site.close().await;
 }
 
@@ -542,8 +797,7 @@ async fn board_stage_follows_each_engine_transition_pg() {
     site.finish("fix", "make", made).await;
     let first = at().await;
     assert_eq!(site.item("fix").await["revision"], revision + 1);
-    let stale =
-        json!({"expected_item_revision":revision, "waiting":{"reason":"blocked","text":"이전 칸"}});
+    let stale = json!({"expected_item_revision":revision, "waiting":{"reason":"blocked","text":"이전 칸","condition":{"kind":"after","at":"2099-01-01T00:00:00Z"}}});
     site.send("PUT", "/projects/code/items/fix/waiting", stale)
         .await
         .refused(409, "item_revision_conflict");
@@ -585,10 +839,11 @@ async fn pages_count_every_item_once_while_items_move_pg() {
     let body = json!({"project": project, "pipeline": pipeline("checked")});
     site.done("POST", "/projects", body).await;
     site.sql(
-        "INSERT INTO project_items (uid, project_id, id, title, status, board_stage, hold_reason, hold_text)
+        "INSERT INTO project_items (uid, project_id, id, title, status, board_stage, hold_reason, hold_text, hold_condition)
          SELECT gen_random_uuid(), 'code', 'n' || n, 'n', (ARRAY['ready','running','done'])[n % 3 + 1],
                 (ARRAY['make','old'])[n % 2 + 1], CASE WHEN n % 5 = 0 THEN 'blocked' END,
-                CASE WHEN n % 5 = 0 THEN '이유' END
+                CASE WHEN n % 5 = 0 THEN '이유' END,
+                CASE WHEN n % 5 = 0 THEN jsonb_build_object('kind','after','at','2099-01-01T00:00:00Z') END
          FROM generate_series(1, 60) n",
     )
     .await;

@@ -1227,6 +1227,7 @@ fn only_the_owner_reserves_a_stage() {
         owners: &owners,
         only: None,
         seat: true,
+        files_available: true,
         load: &|_, _, _| Ok(0),
     };
     let plan = case.plan(&server);
