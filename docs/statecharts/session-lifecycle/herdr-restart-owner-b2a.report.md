@@ -66,7 +66,7 @@ Rust Gate 대기는 처음 관측한 `Arc` 세대에 고정해 A 해제 직후 B
 | 실제 진입점/포트 | 현재 file:line | B2a 동작과 한계 |
 |---|---|---|
 | `/restart` 등록·인증·공통 분기 | `src/services/discord/commands/restart.rs:380`, `:334`, `:337`, `:262`, `:283` | slash policy 뒤 Herdr 설정 채널만 child로 보낸다. operation ID는 interaction `ctx.id()`(`:346`) |
-| `!restart` | `src/services/discord/commands/text_commands.rs:129`; `src/services/discord/commands/restart.rs:355`, `:371` | 기존 intake 정책 뒤 같은 공통 분기. 원 message ID가 operation ID이고 원 명령에 답한다 |
+| `!restart` | `src/services/discord/commands/text_commands.rs`의 `handle_text_command`; `src/services/discord/commands/restart.rs:355`, `:371` | 기존 intake 정책 뒤 같은 공통 분기. 원 message ID가 operation ID이고 원 명령에 답한다 |
 | 결과 재호출·Gate 획득 | `src/services/discord/commands/restart/herdr.rs:39`, `:43`, `:46`, `:49`, `:54` | 같은 operation 완료 결과를 먼저 조회하고 Gate 획득 뒤 재확인. 경쟁 요청은 결과/다른 요청 진행 응답이며 새 close를 병렬 시작하지 않음 |
 | detached 종료·결과 응답 | `src/services/discord/commands/restart/herdr.rs:57`, `:59`, `:65`, `:66`, `:69`; `src/services/discord/herdr_terminate/http_force.rs:45`, `:62`, `:66`, `:67` | snapshot→warn→spawn. **spawn 뒤** caller 취소와 worker 소유를 분리, 결과 cache 뒤 Gate 해제. warn의 await는 spawn 전이라 그 이전 취소의 완료 의무까지 주장하지 않음 |
 | row·owner·dispatch 선택 | `src/services/discord/commands/restart/herdr.rs:85`, `:105`, `:108`, `:124`, `:130`; `src/services/discord/herdr_terminate/restart_recovery.rs:5`, `:20` | Known/placed/동일 provider·token·channel만 진행. Missing/unknown/unplaced는 보이는 실패이며 seed를 만들지 않음. row dispatch와 captured dispatch가 같은지 별도로 기록 |
