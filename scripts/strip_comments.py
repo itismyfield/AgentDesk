@@ -25,7 +25,7 @@ MARKER_FILE = Path(__file__).with_name("comment_markers.txt")
 LICENSE = re.compile(
     r"^[ \t]*(?://[!/]?|/\*[!*]?|\*)?[ \t]*"
     r"(?:SPDX-License-Identifier:|SPDX-FileCopyrightText:|Copyright\b|"
-    r"Licensed under\b|(?:MIT )?License[ \t]*[:,]|All rights reserved\b|Ported from [^\r\n]+ \(MIT\):)",
+    r"Licensed under\b|License[ \t]*:|MIT License,|All rights reserved\b|Ported from [^\r\n]+ \(MIT\):)",
     re.IGNORECASE | re.MULTILINE,
 )
 TS_EXPRESSION_WORDS = set("await case default delete do else in instanceof new of return throw typeof void yield".split())
@@ -87,11 +87,9 @@ def ts_comments(text: str, jsx: bool) -> Iterator[Comment]:
         token = token or TS_NESTED.get(modes[-1], TS_CODE).match(text, offset)
         kind, value = token.lastgroup, token.group()
         if kind == "comment":
-            line = text.count("\n", 0, offset) + 1
-            yield Comment(offset, token.end(), line, line + value.count("\n"))
+            yield Comment(*token.span(), *(text.count("\n", 0, edge) + 1 for edge in token.span()))
         elif kind == "push":
-            head = value == "(" and word in {"for", "if", "while", "with"}
-            modes.append("if" if head else "<" if value[0] == "<" else value[-1])
+            modes.append("if" if word + value in {"for(", "if(", "while(", "with("} else "<" if value[0] == "<" else value[-1])
             expression, word = modes[-1] not in TS_NESTED, ""
         elif kind == "pop":
             expression, word = modes.pop() == "if", ""
