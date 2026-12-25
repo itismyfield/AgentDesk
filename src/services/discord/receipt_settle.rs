@@ -29,7 +29,7 @@ pub(in crate::services::discord) async fn commit_native_receipt(
         outcome,
         confirmed_at,
     };
-    record_native_turn_receipt(pool, &receipt)
+    record_native_turn_receipt(pool, &receipt, turn.thread_id)
         .await
         .map_err(|error| error.to_string())
 }
