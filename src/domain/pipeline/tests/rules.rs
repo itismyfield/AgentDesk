@@ -82,6 +82,7 @@ fn a_thread_that_would_repair_the_code_may_not_verify_it() {
     let mut source = yaml(FLOWS[0].2);
     let thread = |provider: &str| json!({"agent": "project-agentdesk", "provider": provider});
     source["roles"]["implementer"] = json!([thread("claude")]);
+    source["roles"]["verifier"] = json!([thread("claude"), thread("codex")]);
     let flow = until(Flow::of(source, "agentdesk", 0), "verify");
     let verifier = flow.run(flow.only("verify")).agent().unwrap();
     let verifier = (verifier.agent.as_deref(), &*verifier.provider);
@@ -769,7 +770,7 @@ fn tightening_tool_judge_invalidates_open_picking_judge() {
 fn a_judge_that_repeats_its_own_failure_asks_at_its_own_limit() {
     let mut flow = until(Flow::new("code", 0), "ci");
     for _ in 0..3 {
-        flow.miss("ci", "common", &[]);
+        flow.miss("ci", "runner", &[]);
     }
     let limit = flow.only("ci");
     assert_eq!((flow.run(limit).kind, flow.works("ci")), (Kind::Limit, 3));
@@ -777,7 +778,7 @@ fn a_judge_that_repeats_its_own_failure_asks_at_its_own_limit() {
     let keys: Vec<_> = options.iter().map(|by| by.key.as_deref()).collect();
     assert_eq!(keys, [Some("retry"), Some("stop")]);
     flow.choose("ci", "retry");
-    flow.miss("ci", "common", &[]);
+    flow.miss("ci", "runner", &[]);
     flow.pass("ci");
     assert_eq!((flow.works("ci"), flow.works("implement")), (5, 1));
 }
