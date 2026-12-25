@@ -1,7 +1,133 @@
 use poise::serenity_prelude as serenity;
 use serenity::ChannelId;
 
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
 use super::SharedData;
+use crate::services::turn_orchestrator::ChannelMailboxSnapshot;
+
+pub struct RunningTurns {
+    pub channels: HashSet<ChannelId>,
+    pub complete: bool,
+}
+
+impl RunningTurns {
+    fn read(complete: bool) -> Self {
+        Self {
+            channels: HashSet::new(),
+            complete,
+        }
+    }
+
+    #[cfg(unix)]
+    fn stored(owners: &super::native_owners::ChannelOwners<SharedData>) -> Self {
+        let mut turns = Self::read(true);
+        for channel in owners.delivery_channels() {
+            match owners.has_active_turn(channel) {
+                Ok(true) => turns
+                    .channels
+                    .extend(std::num::NonZeroU64::new(channel).map(ChannelId::from)),
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!(channel_id = channel, ?error, "stored settlement unreadable");
+                    turns.complete = false;
+                }
+            }
+        }
+        turns
+    }
+
+    pub fn with_mailboxes(
+        mut self,
+        mailboxes: &HashMap<ChannelId, ChannelMailboxSnapshot>,
+    ) -> Self {
+        self.channels.extend(
+            mailboxes
+                .iter()
+                .filter(|(_, snapshot)| snapshot.cancel_token.is_some())
+                .map(|(channel, _)| *channel),
+        );
+        self
+    }
+}
+
+#[cfg(unix)]
+async fn read_settlement<T: Send + 'static>(
+    shared: &Arc<SharedData>,
+    unowned: T,
+    unread: T,
+    read: impl FnOnce(&super::native_owners::ChannelOwners<SharedData>) -> T + Send + 'static,
+) -> T {
+    let shared = Arc::clone(shared);
+    tokio::task::spawn_blocking(move || {
+        shared
+            .restart
+            .native_channel_owners
+            .get()
+            .map_or(unowned, read)
+    })
+    .await
+    .unwrap_or_else(|error| {
+        tracing::warn!(%error, "stored settlement scan unavailable");
+        unread
+    })
+}
+
+pub async fn settled_turn_channels(shared: &Arc<SharedData>) -> RunningTurns {
+    #[cfg(unix)]
+    return read_settlement(
+        shared,
+        RunningTurns::read(true),
+        RunningTurns::read(false),
+        RunningTurns::stored,
+    )
+    .await;
+    #[cfg(not(unix))]
+    {
+        let _ = shared;
+        RunningTurns::read(true)
+    }
+}
+
+pub async fn settled_turn_channels_by(
+    shared: &Arc<SharedData>,
+    deadline: tokio::time::Instant,
+) -> RunningTurns {
+    tokio::time::timeout_at(deadline, settled_turn_channels(shared))
+        .await
+        .unwrap_or_else(|_| RunningTurns::read(false))
+}
+
+pub async fn settlement_holds_turn_or_unreadable(
+    shared: &Arc<SharedData>,
+    channel: ChannelId,
+) -> bool {
+    #[cfg(unix)]
+    return read_settlement(shared, false, true, move |owners| {
+        owners
+            .has_active_turn(channel.get())
+            .unwrap_or_else(|error| {
+                tracing::warn!(
+                    channel_id = channel.get(),
+                    ?error,
+                    "stored settlement unreadable"
+                );
+                true
+            })
+    })
+    .await;
+    #[cfg(not(unix))]
+    {
+        let _ = (shared, channel);
+        false
+    }
+}
+
+pub async fn channel_runs_turn(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
+    mailbox_has_active_turn(shared, channel).await
+        || settlement_holds_turn_or_unreadable(shared, channel).await
+}
 
 // Every probe here looks up without creating: a purged channel stays purged, and
 // an absent mailbox holds no turn, as a freshly spawned actor would report.

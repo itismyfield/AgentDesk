@@ -9,7 +9,10 @@ use super::super::super::adk_session::build_namespaced_session_key;
 use super::super::super::admin_host_guard::diagnostic_pane;
 use super::super::super::formatting::truncate_str;
 use super::super::super::runtime_store;
-use super::super::super::{Intervention, SharedData, mailbox_queue_snapshots, mailbox_snapshot};
+use super::super::super::{
+    Intervention, SharedData, channel_runs_turn, mailbox_queue_snapshots, mailbox_snapshot,
+    settled_turn_channels,
+};
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::queued_head::compat::{self, SnapshotRead};
 use crate::utils::format::safe_prefix;
@@ -69,10 +72,11 @@ pub(in crate::services::discord) async fn build_health_report(
         .get(&channel_id)
         .cloned()
         .unwrap_or_default();
-    let active_request_count = mailbox_snapshots
-        .values()
-        .filter(|snapshot| snapshot.cancel_token.is_some())
-        .count();
+    let running = settled_turn_channels(shared)
+        .await
+        .with_mailboxes(&mailbox_snapshots)
+        .channels;
+    let active_request_count = running.len();
     let queued_channel_count = mailbox_snapshots
         .values()
         .filter(|snapshot| snapshot.queue_depth() > 0)
@@ -93,7 +97,7 @@ pub(in crate::services::discord) async fn build_health_report(
             data.sessions.len(),
         )
     };
-    let active_request = channel_snapshot.cancel_token.is_some();
+    let active_request = running.contains(&channel_id);
     let queued_count = channel_snapshot.queue_depth();
 
     let runtime_root = crate::config::runtime_root();
@@ -201,7 +205,7 @@ pub(in crate::services::discord) async fn build_status_report(
             session.and_then(|s| s.channel_name.clone()),
         )
     };
-    let active_request = channel_snapshot.cancel_token.is_some();
+    let active_request = channel_runs_turn(shared, channel_id).await;
     let active_owner = channel_snapshot.active_request_owner;
     let queued_count = channel_snapshot.queue_depth();
 

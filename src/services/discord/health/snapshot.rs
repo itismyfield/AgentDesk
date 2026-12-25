@@ -402,7 +402,8 @@ async fn build_health_snapshot_inner(
 
     let first_reads = health_observation::first_reads(&providers, deadline).await;
     for (entry, observations) in providers.iter().zip(&first_reads) {
-        let provider_probe = provider_probe::probe_provider(entry, observations, &mut e2e_cells);
+        let provider_probe =
+            provider_probe::probe_provider(entry, observations, &mut e2e_cells, deadline).await;
 
         deferred_hooks += provider_probe.deferred_hooks;
         queue_depth += provider_probe.queue_depth;

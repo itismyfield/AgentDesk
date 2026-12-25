@@ -564,3 +564,81 @@ fn health_reports_a_queue_of_only_capped_inputs_as_parked_not_blocked() {
     assert_eq!(state(parked), "queue_parked");
     assert_eq!(state(waiting), "queue_blocked");
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn a_restarted_runtime_counts_its_stored_turn_until_it_settles() {
+    use crate::services::discord::health::channel_has_active_turn;
+    use crate::services::discord::runtime_bootstrap::test_fixture::StoredRuntime;
+    use crate::services::turn_orchestrator::native_settlement::{
+        AttemptId, Command, Frame, FrameHash, SettlementEvent, Ticket,
+    };
+
+    for provider in [ProviderKind::Claude, ProviderKind::Codex] {
+        let root = crate::config::TestRuntimeRootGuard::new();
+        let stored = StoredRuntime::at(root.path());
+        let mut shared = discord::make_shared_data_for_tests();
+        Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
+        stored.attach(&shared);
+        let running = channel(6_871_320_000, 1);
+        let attempt = AttemptId {
+            namespace: format!("{}/{}", provider.as_str(), shared.token_hash),
+            key: running.to_string(),
+        };
+        let plan = SettlementEvent::Plan {
+            attempt: attempt.clone(),
+            ticket: Ticket {
+                input: running.get(),
+                generation: 1,
+            },
+            frame: Frame {
+                hash: FrameHash::Sha256([1; 32]),
+                offset: 0,
+            },
+            attribution: None,
+        };
+        let settle = SettlementEvent::Attempt {
+            attempt,
+            command: Command::MarkNotSent,
+        };
+        for (event, turns) in [(plan, 1), (settle, 0)] {
+            {
+                let owners = shared.restart.native_channel_owners.get().unwrap();
+                let owner = owners.channel(running.get()).await.unwrap();
+                let mut store = owner.lock().await;
+                let epoch = store.settlement().epoch();
+                store.apply(epoch, event).unwrap();
+                store.wait_commit().unwrap();
+            }
+            shared = stored.restart(shared);
+            let registry = HealthRegistry::new();
+            registry
+                .register(provider.as_str().to_string(), shared.clone())
+                .await;
+            let (json, _) = detail(&registry).await;
+            assert_eq!(
+                provider_entry(&json, provider.as_str())["active_turns"],
+                turns
+            );
+            assert_eq!(
+                channel_has_active_turn(&registry, provider.as_str(), running).await,
+                turns == 1
+            );
+            if turns == 1 {
+                let file = root
+                    .path()
+                    .join("runtime/native-settlement")
+                    .join(format!("{}~{}", provider.as_str(), shared.token_hash))
+                    .join(format!("{running}.json"));
+                let hidden = file.with_extension("hidden");
+                std::fs::rename(&file, &hidden).unwrap();
+                let (json, _) = detail(&registry).await;
+                let guarded = channel_has_active_turn(&registry, provider.as_str(), running).await;
+                std::fs::rename(&hidden, &file).unwrap();
+                let complete =
+                    provider_entry(&json, provider.as_str())["runtime_state_complete"].as_bool();
+                assert_eq!((complete, guarded), (Some(false), true));
+            }
+        }
+    }
+}

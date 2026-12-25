@@ -192,7 +192,13 @@ impl QueueService {
                     .with_context("channel_id", channel_id)
             })?;
             #[cfg(unix)]
-            let (session_info, selected) = http_force::select(pool, channel_id, force).await?;
+            let (session_info, selected) = http_force::select(pool, channel_id).await?;
+            #[cfg(unix)]
+            let herdr_row = selected
+                .as_ref()
+                .is_some_and(http_force::Selected::runs_herdr);
+            #[cfg(not(unix))]
+            let herdr_row = false;
             #[cfg(not(unix))]
             let session_info =
                 crate::services::session_forwarding::load_cancel_turn_session(pool, channel_id)
@@ -287,7 +293,7 @@ impl QueueService {
                 tmux_name: tmux_name.clone(),
             };
             #[cfg(unix)]
-            {
+            if force {
                 let forced = http_force::herdr_force(health_registry, pool, channel_id, selected);
                 if let Some(answer) = forced.await {
                     return answer;
@@ -297,6 +303,16 @@ impl QueueService {
                 herdr_live_turn_stop(force, health_registry, &target, session_key.as_deref());
             if let Some(stopped) = herdr.await {
                 return Ok(stopped);
+            }
+            if !force
+                && herdr_row
+                && matches!(
+                    target.provider,
+                    Some(ProviderKind::Claude | ProviderKind::Codex)
+                )
+            {
+                return Err(conflict("no matching Herdr holder turn")
+                    .with_context("session_key", session_key.as_deref()));
             }
             // Capture identifies discarded sources for durable reporting; it does not restore them.
             let queue_capture =
@@ -355,7 +371,7 @@ impl QueueService {
             ),
         );
 
-            if let Some(session_key) = session_key.as_deref() {
+            if let Some(session_key) = session_key.as_deref().filter(|_| !herdr_row) {
                 if let Some(pool) = self.pg_pool.as_ref()
                     && let Err(error) = sqlx::query(
                         "UPDATE sessions
@@ -549,7 +565,7 @@ async fn herdr_live_turn_stop<R: QueueCancelPort>(
         "[queue-api] cancel took the Herdr holder stop"
     );
     let fields = json!({
-        "ok": true,
+        "ok": stopping,
         "channel_id": channel.to_string(),
         "session_key": session_key,
         "turn_status": if stopping { "stopping" } else { "refused" },
