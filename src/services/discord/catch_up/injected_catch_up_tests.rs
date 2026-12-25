@@ -195,7 +195,7 @@ async fn phase1_preserves_queued_inputs_when_live_intake_fills_last_slot() {
         assert!(accepted.enqueued);
     }
     let mut scan = try_channel_scan(&shared, channel, None).unwrap();
-    let mut progress = recovery::Checkpoint {
+    let mut progress = recovery::Scan {
         scan_checkpoint: Some(anchor),
         ..Default::default()
     };
@@ -210,7 +210,7 @@ async fn phase1_preserves_queued_inputs_when_live_intake_fills_last_slot() {
             consumed_retry: None,
         },
         page.iter(),
-        recovery::Phase::Checkpoint(&mut progress),
+        &mut progress,
     ));
     assert!(futures::poll!(recovery_pass.as_mut()).is_pending());
     let live = entry(MAX_INTERVENTIONS_PER_CHANNEL - 1);
