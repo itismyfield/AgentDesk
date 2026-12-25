@@ -7,7 +7,6 @@
   "src/services/claude/herdr_turn/first_input.rs": 2,
   "src/services/claude/herdr_turn/hold_record.rs": 6,
   "src/services/claude_tui/hook_server.rs": 3,
-  "src/services/claude_tui/host_input/busy/herdr.rs": 2,
   "src/services/claude_tui/session.rs": 1,
   "src/services/cluster/intake_router_hook/owner_record/event.rs": 1,
   "src/services/cluster/intake_routing_config.rs": 9,
