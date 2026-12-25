@@ -163,6 +163,26 @@ class CrateCfgTest(unittest.TestCase):
         self.assertEqual(status, 1, output)
         self.assertIn("PRODUCTION_CFG_NEW", output)
 
+    def test_both_checks_share_one_walk_and_either_violation_fails(self):
+        self.write(gate.BASELINE, "")
+        self.write(gate.PRODUCTION_BASELINE, "{\n\n}\n")
+        self.commit_base()
+        for path, source, expected in (
+            (ATTACH_PATH, "", None),
+            (ATTACH_PATH, "#[cfg(test)] fn probe() {}", f"CFG_TEST_IN_CRATE {ATTACH_PATH}:1"),
+            ("src/root_only.rs", "#[cfg(not(test))] fn live() {}", "PRODUCTION_CFG_NEW src/root_only.rs:1"),
+        ):
+            with self.subTest(path=path, source=source):
+                self.write(path, source)
+                argv = ["gate", "--root", str(self.root), "--base-ref", "HEAD", "--both"]
+                with patch.object(sys, "argv", argv), redirect_stdout(StringIO()) as output, patch.object(
+                    gate, "crate_sources", wraps=gate.crate_sources
+                ) as walks:
+                    self.assertEqual(gate.main(), int(expected is not None), output.getvalue())
+                walks.assert_called_once()
+                self.assertIn(expected or "PRODUCTION_CFG_SUMMARY", output.getvalue())
+            self.write(path, "")
+
     def test_production_cfg_requires_the_same_platform_assignment(self):
         for predicate, expected in (
             ('all(not(test), not(feature = "test-support"))', 1),
