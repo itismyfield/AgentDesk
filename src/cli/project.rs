@@ -84,7 +84,7 @@ enum ItemCommand {
         text: Option<String>,
         #[arg(long, requires = "reason", value_parser = str::parse::<Value>)]
         #[arg(
-            help = "JSON: {kind: after, at}, {kind: item_released, uid}, {kind: deployment, run_id} or {kind: decision, request_id, option}; without it the operator is asked instead"
+            help = "JSON: {kind: after, at}, {kind: item_released, uid}, {kind: deployment, run_id}, {kind: decision, request_id, option} or {kind: owner_device} (active owner session); without it the operator is asked instead"
         )]
         condition: Option<Value>,
         #[arg(long, help = "Remove the hold")]

@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use super::dashboard_users::{OWNER, seat_owner};
@@ -295,6 +295,7 @@ pub async fn redeem(
     (token_hash, secure): (&str, bool),
 ) -> Result<Redemption, sqlx::Error> {
     let owner = owner.to_string();
+    let mut tx = pool.begin().await?;
     let issued = sqlx::query_as(
         "WITH consumed AS (
              UPDATE user_session_pairings p SET state = 'consumed'
@@ -316,9 +317,16 @@ pub async fn redeem(
     .bind(&owner)
     .bind(token_hash)
     .bind(secure)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await?;
+    tx.commit().await?;
     if let Some(user) = issued {
+        if let Err(error) = sqlx::query("SELECT pg_notify('adk_project_engine', '')")
+            .execute(pool)
+            .await
+        {
+            tracing::warn!(%error, "paired session saved; project engine wakeup failed");
+        }
         return Ok(Redemption::Issued(user));
     }
     let Some(held) = pairing(pool, pairing_id, binding_hash).await? else {
@@ -353,13 +361,31 @@ pub struct UserSession {
     pub renewal_due: bool,
 }
 
+macro_rules! live_session {
+    () => {
+        "s.revoked_at IS NULL AND s.expires_at > NOW()"
+    };
+}
+
+pub(crate) async fn owner_device_connected(conn: &mut PgConnection) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(concat!(
+        "SELECT EXISTS (SELECT 1 FROM user_sessions s JOIN dashboard_users u ON u.id = s.user_id
+         WHERE u.role = 'owner' AND ",
+        live_session!(),
+        ")"
+    ))
+    .fetch_one(conn)
+    .await
+}
+
 pub async fn session(pool: &PgPool, token_hash: &str) -> Result<Option<UserSession>, sqlx::Error> {
-    sqlx::query_as(
+    sqlx::query_as(concat!(
         "SELECT s.user_id, u.name, u.role, u.color, s.discord_user_id, s.secure, s.expires_at,
                 s.renewed_at <= NOW() - INTERVAL '24 hours' AS renewal_due
          FROM user_sessions s JOIN dashboard_users u ON u.id = s.user_id
-         WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > NOW()",
-    )
+         WHERE s.token_hash = $1 AND ",
+        live_session!()
+    ))
     .bind(token_hash)
     .fetch_optional(pool)
     .await
