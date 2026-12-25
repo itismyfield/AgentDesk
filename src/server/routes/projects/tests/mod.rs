@@ -461,9 +461,9 @@ async fn a_landing_that_never_started_still_obeys_the_pause_and_the_rules_pg() {
         let stages = body["pipeline"]["stages"].as_array_mut();
         stages.unwrap().truncate(2);
     };
-    world.shaped("read", world::headless(), checked).await;
-    world.add("read", "read", "초안").await;
-    let steps = world.steps("read", "read").await;
+    world.shaped("probe", world::headless(), checked).await;
+    world.add("probe", "probe", "초안").await;
+    let steps = world.steps("probe", "probe").await;
     assert_eq!(steps, ["make passed", "check passed"]);
     world.called("land-wait", 1).await;
 
