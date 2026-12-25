@@ -749,13 +749,6 @@ pub fn save_all_last_message_ids(provider: &str, ids: &std::collections::HashMap
 /// `errno` value for ENOSPC on both Linux and macOS.
 const ENOSPC: i32 = 28;
 
-/// Wrap an `io::Error` into a `String` while flagging ENOSPC out-of-band.
-///
-/// `runtime_store::atomic_write` is called from many sites that just want a
-/// `Result<(), String>` so we keep the existing error shape, but we also
-/// stamp `disk_monitor::record_enospc_now` whenever the underlying error is
-/// "no space left on device". The monitoring tick then shows a banner even
-/// though the per-call site stays oblivious (#1203 follow-up).
 fn classify_io_error(prefix: &str, error: std::io::Error) -> String {
     if error.raw_os_error() == Some(ENOSPC) {
         crate::services::disk_monitor::record_enospc_now();
