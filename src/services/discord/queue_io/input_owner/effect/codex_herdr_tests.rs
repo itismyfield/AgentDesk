@@ -359,7 +359,17 @@ fn owner_ready_refusal_pins_the_physical_pane_and_sends_nothing() {
             Err("the physical lease is taken".into())
         }),
         Arc::new(|_| Ok(())),
-        || leaf(pane.frame()),
+        || {
+            let nonce = pane.nonce();
+            let owner = ("codex", pane.logical.as_str(), nonce.as_str(), "7");
+            crate::services::tui_input::human_frame::history::v2::in_attempt(
+                owner,
+                &pane.rollout,
+                0,
+                &pane.frame(),
+                || leaf(pane.frame()),
+            )
+        },
     );
     assert_eq!(
         completion,

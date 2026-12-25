@@ -211,10 +211,7 @@ impl Registry {
         cache: &mut Cache,
         pending: &mut PendingPublication,
     ) -> Result<bool, String> {
-        use crate::services::discord::runtime_store::{
-            AtomicWriteContext,
-            durable_publish::{FlushStatus, critical_publish_status},
-        };
+        use crate::services::discord::runtime_store::durable_publish::{self, FlushStatus};
         let Some(kept) = cache.kept.as_mut() else {
             return Err("history cache missing".into());
         };
@@ -246,10 +243,13 @@ impl Registry {
             }
         };
         let candidate = blake3::hash(raw.as_bytes());
-        let published = critical_publish_status(
+        #[cfg(windows)]
+        let published = durable_publish::publish_write_through(&self.path, &raw);
+        #[cfg(not(windows))]
+        let published = durable_publish::critical_publish_status(
             &self.path,
             &raw,
-            AtomicWriteContext::new("injected_frames_v2"),
+            crate::services::discord::runtime_store::AtomicWriteContext::new("injected_frames_v2"),
         );
         if matches!(
             published,

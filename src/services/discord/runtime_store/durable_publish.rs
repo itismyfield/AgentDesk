@@ -110,7 +110,7 @@ fn publish_durable_with(
     path: &Path,
     write: impl FnOnce(&mut fs::File) -> io::Result<()>,
 ) -> Result<Published, PrePublishError> {
-    write_and_rename(path, write)?;
+    write_and_rename(path, write, |from, to| fs::rename(from, to))?;
     Ok(Published {
         flush_status: flush_published(root, path),
     })
@@ -152,6 +152,7 @@ fn file_step<T>(
 fn write_and_rename(
     path: &Path,
     write: impl FnOnce(&mut fs::File) -> io::Result<()>,
+    replace: fn(&Path, &Path) -> io::Result<()>,
 ) -> Result<(), PrePublishError> {
     let failed = |stage, prefix| {
         move |error| PrePublishError {
@@ -173,7 +174,7 @@ fn write_and_rename(
         .map_err(failed(PrePublishStage::FileSync, "sync_all"))?;
     #[cfg(any(test, feature = "test-support"))]
     super::rename_fault::before(path, &tmp);
-    let renamed = fs::rename(&tmp, path);
+    let renamed = replace(&tmp, path);
     #[cfg(any(test, feature = "test-support"))]
     super::rename_fault::after(path, &renamed);
     renamed.map_err(failed(PrePublishStage::Rename, "rename"))
@@ -215,6 +216,17 @@ pub(crate) fn rename_write_through(from: &Path, to: &Path) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+#[cfg(windows)]
+pub(crate) fn publish_write_through(path: &Path, data: &str) -> Result<FlushStatus, String> {
+    write_and_rename(
+        path,
+        |file| file.write_all(data.as_bytes()),
+        rename_write_through,
+    )
+    .map_err(|error| error.message)?;
+    Ok(FlushStatus::UnflushedPlatform)
 }
 
 fn flush_published(root: &Path, path: &Path) -> FlushStatus {
