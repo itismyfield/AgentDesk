@@ -608,13 +608,19 @@ async fn a_channel_leaving_supervision_ends_its_worker_and_its_typing() {
 #[cfg(unix)]
 #[tokio::test]
 async fn recorded_acp_presence_follows_only_the_current_destination() {
+    use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
+    use crate::db::dispatched_sessions::hosted_execution::test_support::owner;
+    use crate::services::agy_acp::plan::RecordedStdio;
     use crate::services::agy_acp::relay::{
-        launch::{RecordedObserver, prompt_recorded, recorded_tests::TestRelay},
+        launch::{RecordedObserver, RecordedRequest, RelayLaunch, prompt_recorded, serve},
         output::RecordedPrompt,
     };
     use crate::services::discord::turn_presence::supervisor::turn_busy;
+    use crate::services::herdr_launch::HerdrLaunchEndpoint;
     use crate::services::provider::CancelToken;
+    use crate::services::session_host::ServerWitness;
     use crate::services::tui_o::ownership::OwnershipGate;
+    use crate::services::tui_o::store::agy_delivery::TurnKey;
     use crate::test_support::wait::{WAIT_CAP, await_within};
     use tokio::sync::Notify;
 
@@ -634,6 +640,7 @@ async fn recorded_acp_presence_follows_only_the_current_destination() {
         }
     }
 
+    let _runtime = crate::config::TestRuntimeRootGuard::new();
     let parent = 6_208_081;
     let child = parent + 1;
     let transcript = parent + 2;
@@ -643,11 +650,24 @@ async fn recorded_acp_presence_follows_only_the_current_destination() {
     supervisor.presence(transcript);
     tick_settled(&supervisor, transcript).await;
     let busy = |id: u64| turn_busy(Some(&id.to_string()));
-    let start = |channel: u64| {
-        let root = tempfile::tempdir_in("/tmp").unwrap();
-        let mut plan = TestRelay::plan();
-        plan.owner.channel_id = channel.to_string();
-        plan.logical_channel = parent;
+    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let start = |channel: u64, reason: &str| {
+        let mut owner = owner(&channel.to_string());
+        owner.provider = "antigravity".into();
+        owner.runtime_root = root.path().display().to_string();
+        let plan = RecordedStdio {
+            logical_channel: parent,
+            endpoint: HerdrLaunchEndpoint {
+                execution_node: owner.owner_node.clone(),
+                config_key: "fixture".into(),
+                socket_addr: root.path().join("absent").display().to_string(),
+                herdr_session: "fixture".into(),
+            },
+            owner,
+            identity: SessionIdentityKind::DiscordChannel,
+            execution_nonce: uuid::Uuid::new_v4(),
+            witness: ServerWitness::for_test(1),
+        };
         let agent = crate::services::agy_acp::Launch {
             program: "python3".into(),
             resolution: None,
@@ -668,61 +688,87 @@ for line in sys.stdin:
     elif frame.get("id") == "p" and frame["result"]["outcome"]["optionId"] == "once":
         send(method="session/update", params=dict(sessionId=sid, update=dict(sessionUpdate="agent_message_chunk", content=dict(type="text", text="running"))))
     elif method == "session/cancel":
-        send(id=3, result=dict(stopReason="cancelled"))
+        send(id=3, result=dict(stopReason=sys.argv[1]))
     else:
         raise AssertionError(frame)
-"#.into()],
+"#.into(), reason.into()],
             cwd: root.path().into(),
             env: vec![],
             unset_env: vec![],
         };
-        let mut relay = TestRelay::start_approved(root.path(), &agent, plan);
-        let cancel = CancelToken::new();
-        relay.key.nonce = cancel.turn_nonce().unwrap().parse().unwrap();
+        let launch = RelayLaunch::prepare(
+            &root.path().join("ar"),
+            plan,
+            &agent,
+            "fixture".into(),
+            std::path::Path::new("/bin/false"),
+        )
+        .unwrap();
+        let spec = launch.dir().parent().unwrap().join("spec.json");
+        let running = tokio::spawn(async move { serve(&spec, |_, _| {}).await });
         (
-            root,
-            relay,
-            cancel,
-            Progress(std::sync::Arc::new(Notify::new())),
+            launch,
+            running,
+            CancelToken::new(),
+            Progress(std::sync::Arc::default()),
         )
     };
     let gate = OwnershipGate::default();
     let authority = (&gate, gate.acquired());
-    let (_parent_root, a, stop_a, mut seen_a) = start(parent);
-    let (_child_root, b, stop_b, mut seen_b) = start(child);
+    let (a, task_a, stop_a, mut seen_a) = start(parent, "end_turn");
+    let (b, task_b, stop_b, mut seen_b) = start(child, "cancelled");
+    let (c, task_c, stop_c, mut seen_c) = start(parent, "refusal");
+    let request = |channel: u64, token: &CancelToken| TurnKey {
+        destination: channel.try_into().unwrap(),
+        id: 19u64.try_into().unwrap(),
+        nonce: token.turn_nonce().unwrap().parse().unwrap(),
+    };
+    let run = async |launch: &RelayLaunch, token: &CancelToken, seen: &mut Progress| {
+        let input = RecordedRequest {
+            key: request(launch.header().destination, token),
+            prompt: "original",
+            system: None,
+            model: None,
+            effort: None,
+            resume: None,
+            cancel: Some(token),
+            budget: WAIT_CAP,
+        };
+        prompt_recorded(launch, input, authority, seen)
+            .await
+            .unwrap();
+    };
     let running_a = seen_a.0.clone();
     let running_b = seen_b.0.clone();
+    let running_c = seen_c.0.clone();
     assert_eq!(busy(child), None);
-    let drive = async {
-        running_a.notified().await;
-        running_b.notified().await;
-        assert_eq!(busy(child), Some(true));
-        assert_eq!(status(child).unwrap()["reason"], "working");
-        stop_b.publish_cancel("explicit_stop");
-    };
-    let child_turn = async {
-        tokio::join!(
-            prompt_recorded(&b.launch, b.request(Some(&stop_b)), authority, &mut seen_b),
-            drive
-        )
-        .0
-        .unwrap();
-        assert_eq!(busy(child), Some(false));
-        assert_eq!(status(child).unwrap()["reason"], "idle");
-        assert_eq!(busy(parent), Some(true));
-        assert_eq!(busy(transcript), Some(true));
-        assert_eq!(b.accepted("session/cancel"), 1);
-        assert_eq!(b.accepted("session/prompt"), 1);
-        stop_a.publish_cancel("explicit_stop");
-    };
     await_within(
         async {
-            tokio::join!(
-                prompt_recorded(&a.launch, a.request(Some(&stop_a)), authority, &mut seen_a),
-                child_turn
-            )
-            .0
-            .unwrap();
+            let first = run(&a, &stop_a, &mut seen_a);
+            tokio::pin!(first);
+            tokio::select! {
+                () = &mut first => panic!("parent stopped before cancellation"),
+                () = running_a.notified() => {}
+            }
+            tokio::join!(run(&b, &stop_b, &mut seen_b), async {
+                running_b.notified().await;
+                assert_eq!(busy(child), Some(true));
+                assert_eq!(status(child).unwrap()["reason"], "working");
+                stop_b.publish_cancel("explicit_stop");
+            });
+            assert_eq!(busy(child), Some(false));
+            assert_eq!(status(child).unwrap()["reason"], "idle");
+            assert_eq!(busy(parent), Some(true));
+            assert_eq!(busy(transcript), Some(true));
+            tokio::join!(run(&c, &stop_c, &mut seen_c), async {
+                running_c.notified().await;
+                stop_a.publish_cancel("explicit_stop");
+                first.await;
+                assert_eq!(busy(parent), Some(true));
+                stop_c.publish_cancel("explicit_stop");
+            });
+            assert_eq!(status(parent).unwrap()["reason"], "error");
+            assert_eq!(busy(parent), Some(false));
         },
         WAIT_CAP,
     )
@@ -730,4 +776,7 @@ for line in sys.stdin:
     gate.lost();
     assert_eq!(status(child), None);
     assert_eq!(busy(parent), None);
+    for task in [task_a, task_b, task_c] {
+        task.abort();
+    }
 }

@@ -183,8 +183,10 @@ fn query<T>(channel: u64, read: impl FnOnce(&Presence) -> T) -> Option<T> {
         let presence = lock(&PRESENCE).get(&channel)?.clone();
         return Some(read(&lock(&presence)));
     }
-    let state = adk_runtime::services::agy_acp::relay::launch::recorded_state(channel)?;
+    let (state, since) = adk_runtime::services::agy_acp::relay::launch::recorded_state(channel)?;
     let mut presence = Presence::new();
+    presence.activity_since = since;
+    presence.observed_at = Some(since);
     (presence.activity, presence.reason) = match state {
         Working => (Activity::Busy, "working"),
         Blocked => (Activity::Busy, "permission_pending"),
