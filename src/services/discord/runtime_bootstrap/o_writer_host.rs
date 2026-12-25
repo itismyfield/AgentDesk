@@ -437,14 +437,6 @@ mod pane_confirmation {
     }
 }
 
-pub(in crate::services::discord) fn shadow_of(provider: &ProviderKind) -> Option<ShadowProvider> {
-    match provider.as_str() {
-        "claude" => Some(ShadowProvider::Claude),
-        "codex" => Some(ShadowProvider::Codex),
-        _ => None,
-    }
-}
-
 fn parts(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -537,7 +529,7 @@ pub(super) fn spawn(
         }
         return;
     }
-    let Some(shadow) = shadow_of(provider) else {
+    let Some(shadow) = ShadowProvider::parse(provider.as_str()) else {
         return;
     };
     install_thread_lookup(shared, provider);
@@ -807,7 +799,7 @@ pub(super) fn spawn_execution(
     provider: &ProviderKind,
     config: Option<&TuiOConfig>,
 ) {
-    let Some(shadow) = shadow_of(provider) else {
+    let Some(shadow) = ShadowProvider::parse(provider.as_str()) else {
         return;
     };
     install_thread_lookup(shared, provider);
@@ -835,7 +827,7 @@ pub(super) async fn resume_gateway(
     provider: &ProviderKind,
     config: Option<&TuiOConfig>,
 ) {
-    let Some(shadow) = shadow_of(provider) else {
+    let Some(shadow) = ShadowProvider::parse(provider.as_str()) else {
         return;
     };
     let Some(owned) = gateway_candidates(shared, provider).await else {

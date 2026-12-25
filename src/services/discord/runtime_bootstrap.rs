@@ -22,7 +22,7 @@ mod intake_delivery_sweep;
 #[cfg(unix)]
 #[path = "herdr_terminate/missing_marker_tests.rs"]
 mod missing_marker_tests;
-pub(super) mod o_writer_host;
+mod o_writer_host;
 mod orphan_recovery;
 mod owner_cleanup;
 pub(super) mod owner_execution;
