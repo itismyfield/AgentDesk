@@ -7,8 +7,8 @@ import {
 
 // ── Skill Ranking ──
 
-import type { SkillRankingResponse } from "./generated/dashboardResponses";
-export type { SkillRankingOverallRow, SkillRankingByAgentRow, SkillRankingResponse } from "./generated/dashboardResponses";
+import type { AgentTimeSplitResponse, LatencyRangeResponse, SkillRankingResponse, ToolActivityResponse } from "./generated/dashboardResponses";
+export type { AgentTimeSplitResponse, LatencyRangeResponse, SkillRankingOverallRow, SkillRankingByAgentRow, SkillRankingResponse, ToolActivityResponse } from "./generated/dashboardResponses";
 
 const SKILL_ANALYTICS_TIMEOUT_MS = 60_000;
 
@@ -33,3 +33,14 @@ export function getCachedSkillRanking(
   );
 }
 
+export function getAgentLatencyRange(agentId: string): Promise<LatencyRangeResponse> {
+  return request(`/api/telemetry/latency-range?window=24h&agent_id=${encodeURIComponent(agentId)}`, { suppressErrorToast: true }, "LatencyRangeResponse");
+}
+
+export function getAgentTimeSplit(agentId: string): Promise<AgentTimeSplitResponse> {
+  return request(`/api/agents/${encodeURIComponent(agentId)}/time-split?window=24h`, { suppressErrorToast: true }, "AgentTimeSplitResponse");
+}
+
+export function getAgentToolActivity(agentId: string): Promise<ToolActivityResponse> {
+  return request(`/api/agents/${encodeURIComponent(agentId)}/tool-activity?days=14&kind=tool`, { suppressErrorToast: true }, "ToolActivityResponse");
+}
