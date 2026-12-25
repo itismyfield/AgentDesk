@@ -12,6 +12,7 @@ pub enum ShutdownChange {
 #[derive(Default)]
 pub struct GrantGate {
     terminal: Mutex<bool>,
+    stopped: AtomicBool,
     changes: watch::Sender<()>,
 }
 
@@ -24,6 +25,24 @@ impl GrantGate {
         *terminal |= change == ShutdownChange::Terminal;
         store();
         self.changes.send_replace(());
+    }
+
+    pub fn set_stopped(&self, stopped: bool) -> bool {
+        let _publishing = self.terminal.lock().unwrap_or_else(|e| e.into_inner());
+        let changed = self.stopped.swap(stopped, Ordering::SeqCst) != stopped;
+        if changed {
+            self.changes.send_replace(());
+        }
+        changed
+    }
+
+    pub fn stopped(&self) -> bool {
+        self.stopped.load(Ordering::SeqCst)
+    }
+
+    pub fn unless_stopped<T>(&self, f: impl FnOnce() -> T) -> Option<T> {
+        let _publishing = self.terminal.lock().unwrap_or_else(|e| e.into_inner());
+        (!self.stopped()).then(f)
     }
 }
 
@@ -42,7 +61,11 @@ impl GrantFence {
     }
 
     pub fn closed(&self) -> bool {
-        self.shutting_down.load(Ordering::SeqCst)
+        self.stopped() || self.shutting_down.load(Ordering::SeqCst)
+    }
+
+    pub fn stopped(&self) -> bool {
+        self.gate.stopped()
     }
 
     pub fn while_running<T>(&self, f: impl FnOnce() -> T) -> Option<T> {

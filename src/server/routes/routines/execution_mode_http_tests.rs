@@ -1093,6 +1093,21 @@ async fn routine_schedule_notifies_and_deadline_ignores_claimed_rows_pg() {
     .await
     .unwrap();
     let placement_store = &store;
+    let held = store
+        .claim_placed_due_runs(1, |(_, agent, ..)| async move {
+            if agent.is_none() {
+                return Ok(false);
+            }
+            crate::db::global_stop::stop(placement_store.pool(), None).await?;
+            Ok(true)
+        })
+        .await
+        .unwrap();
+    assert!(
+        held.is_empty(),
+        "global stop during placement must prevent the claim"
+    );
+    crate::db::global_stop::resume(&pool).await.unwrap();
     let claimed = store
         .claim_placed_due_runs(1, |(id, agent, ..)| async move {
             Ok(agent.is_some()
@@ -1810,6 +1825,33 @@ async fn automations_isolate_requesters_and_stop_leaves_nothing_live_pg() {
     let claimed = store.claim_due_runs(10).await.unwrap().into_iter();
     let claimed: std::collections::BTreeSet<_> = claimed.map(|run| run.routine_id).collect();
     assert_eq!(claimed, set(&[watch_b.as_str(), &unknown]));
+
+    shared.settings.write().await.owner_user_id = Some(user_a);
+    let control = "/api/automations/control";
+    let from_turn = async |action: &str, expected: &Value| {
+        let body = json!({"scope":"all", "action":action, "caller_channel_id":"8540001"});
+        let (status, answer) = call("POST", control, body).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+        assert_eq!(answer["error"], "global_stop_local_operator_only");
+        let (_, listed) = call("GET", "/api/automations", Value::Null).await;
+        assert_eq!(&listed["global_stop"], expected);
+    };
+    from_turn("stop", &Value::Null).await;
+    let (status, stopped) = call("POST", control, json!({"scope":"all", "action":"stop"})).await;
+    assert_eq!(status, StatusCode::OK, "{stopped}");
+    assert!(stopped["global_stop"].is_object());
+    from_turn("resume", &stopped["global_stop"]).await;
+    for extra in [
+        json!({"id":"turn:8540001:11"}),
+        json!({"requester_user_id":user_a.to_string()}),
+    ] {
+        let mut body = extra;
+        body["action"] = json!("stop");
+        body["scope"] = json!("all");
+        body["caller_channel_id"] = json!("8540001");
+        let (status, answer) = call("POST", control, body).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+    }
     pool.close().await;
     db.drop().await;
 }
@@ -1859,6 +1901,204 @@ impl StopFixture {
         self.pool.close().await;
         self.db.drop().await;
     }
+}
+
+struct StopNode {
+    shared: Arc<crate::services::discord::SharedData>,
+    app: Router,
+    turn: Arc<crate::services::provider::CancelToken>,
+    interrupts: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl StopNode {
+    async fn boot(f: &StopFixture, api_opens_late: bool) -> Self {
+        use crate::services::discord::health::HealthRegistry;
+        use crate::services::discord::internal_api::with_scoped_for_tests;
+        use crate::services::provider::ProviderKind;
+        use crate::services::turn_orchestrator::QueuePersistenceContext;
+        use crate::services::turn_orchestrator::queued_head::root_test_support::human;
+        use adk_discord::services::discord::global_stop::follow;
+        use axum::middleware::{Next, from_fn};
+        use poise::serenity_prelude::{ChannelId, MessageId, UserId};
+        use std::sync::atomic::Ordering::SeqCst;
+
+        let pool = Some(f.pool.clone());
+        let shared = crate::services::discord::make_shared_data_for_tests_with_storage(pool);
+        shared.restart.reconcile_done.store(true, SeqCst);
+        let registry = HealthRegistry::new();
+        registry.register("claude".into(), shared.clone()).await;
+        let mut state = f.state.clone();
+        state.health_registry = Some(Arc::new(registry));
+
+        let turn = Arc::new(crate::services::provider::CancelToken::new());
+        if api_opens_late {
+            sqlx::query(
+                r#"INSERT INTO sessions (session_key, provider, identity_kind, discord_token_hash,
+                      status, hosted_execution, instance_id, channel_id, thread_channel_id)
+                 SELECT id, provider, 'discord_channel', token, status, '{"state":"bound"}', node, parent, child
+                   FROM (VALUES
+                     ('local', 'claude', $1, 'turn_active', 'routine-instance', '8540001', '8540011'),
+                     ('remote', 'claude', $1, 'disconnected', 'other', '8540002', NULL),
+                     ('other-bot', 'claude', 'other', 'turn_active', 'routine-instance', '8540003', NULL),
+                     ('other-provider', 'codex', $1, 'turn_active', 'routine-instance', '8540004', NULL)
+                   ) AS s(id, provider, token, status, node, parent, child)"#,
+            )
+            .bind(&shared.token_hash)
+            .execute(&f.pool)
+            .await
+            .unwrap();
+        } else {
+            let mailbox = shared
+                .queue_fixture_parts()
+                .0
+                .handle(ChannelId::new(8_540_001));
+            let started = mailbox.try_start_turn(turn.clone(), UserId::new(1), MessageId::new(11));
+            assert!(started.await);
+            let persistence = QueuePersistenceContext::new(&ProviderKind::Claude, "", None);
+            let waiting = vec![human(31, 1, "waits through the stop")];
+            mailbox.replace_queue(waiting, persistence).await;
+        }
+
+        let interrupts: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let seen = interrupts.clone();
+        let count = move |request: Request<Body>, next: Next| {
+            let path = request.uri().path();
+            if request.method() == "POST" && path.ends_with("/cancel") {
+                seen.lock().unwrap().push(path.to_owned());
+            }
+            next.run(request)
+        };
+        let app = conditional_router(state).layer(from_fn(count));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let service = app
+            .clone()
+            .into_make_service_with_connect_info::<SocketAddr>();
+        tokio::spawn(async move {
+            if api_opens_late {
+                drop(listener.accept().await);
+            }
+            axum::serve(listener, service).await.unwrap()
+        });
+        tokio::spawn(with_scoped_for_tests(port, None, follow(&shared)));
+        Self {
+            shared,
+            app,
+            turn,
+            interrupts,
+        }
+    }
+
+    async fn until(&self, what: &str, holds: impl Fn(&Self) -> bool) {
+        let read = async || holds(self).then_some(()).ok_or_else(|| what.to_owned());
+        crate::test_support::wait::poll_within(read, WAIT_CAP, what)
+            .await
+            .unwrap();
+    }
+
+    fn holds_starts(&self) -> bool {
+        self.shared.restart.input_grants.stopped()
+    }
+
+    fn was_interrupted(&self) -> bool {
+        self.turn
+            .cancelled
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_global_stop_holds_every_node_until_resume_and_leaves_paused_routines_paused_pg() {
+    let f = StopFixture::new().await;
+    let store = super::helpers::routine_store(&f.state).unwrap();
+    let node = StopNode::boot(&f, false).await;
+    node.until("an unmarked boot opens", |node| !node.holds_starts())
+        .await;
+    let call = async |method: &str, path: &str, peer: &str, body: Value| {
+        let (status, _, answer) =
+            conditional_request(&node.app, method, path, peer, &body.to_string()).await;
+        (status, answer)
+    };
+    let local = "127.0.0.1:1";
+    let register = async |fields: Value| {
+        let mut body = json!({
+            "script_ref": "daily.js", "schedule": "@every 3600s",
+            "next_due_at": "2000-01-01T00:00:00Z",
+        });
+        for (key, value) in fields.as_object().unwrap() {
+            body[key] = value.clone();
+        }
+        let (status, created) = call("POST", "/api/routines", local, body).await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        created["routine"]["id"].as_str().unwrap().to_string()
+    };
+    let routine = register(json!({})).await;
+    let watch = register(json!({
+        "script_ref": "builtin/watch-web", "execution_mode": "channel", "agent_id": "agent-a",
+        "wake_on_check": true, "requester_channel_id": "8540001",
+        "check_input": {"url": "https://example.com/", "expect": {"status": 200}},
+    }))
+    .await;
+    let off = register(json!({})).await;
+    let path = format!("/api/routines/{off}/pause");
+    let (status, body) = call("POST", &path, local, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let control =
+        async |peer: &str, body: Value| call("POST", "/api/automations/control", peer, body).await;
+    let stop = json!({"action": "stop", "scope": "all", "reason": "점검"});
+    let (status, body) = control("100.64.0.1:1", stop.clone()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let (_, listed) = call("GET", "/api/automations", local, Value::Null).await;
+    assert_eq!(listed["global_stop"], Value::Null, "{listed}");
+
+    let (status, stopped) = control(local, stop).await;
+    assert_eq!(status, StatusCode::OK, "{stopped}");
+    assert_eq!(stopped["global_stop"]["reason"], "점검", "{stopped}");
+    node.until("the running turn stops", StopNode::was_interrupted)
+        .await;
+    let again = json!({"action": "stop", "scope": "all", "reason": "다시"});
+    let (_, again) = control(local, again).await;
+    assert_eq!(again["global_stop"], stopped["global_stop"]);
+    let (_, listed) = call("GET", "/api/automations", local, Value::Null).await;
+    assert_eq!(listed["global_stop"], stopped["global_stop"], "{listed}");
+    let items = listed["items"].as_array().unwrap();
+    let kept = |item: &&Value| item["id"] == "input:8540001:31";
+    assert_eq!(items.iter().filter(kept).count(), 1, "{listed}");
+    assert!(store.claim_due_runs(10).await.unwrap().is_empty());
+
+    let _hosts = crate::config::session_hosts::force_for_test(Some("routine-instance"), &[]);
+    let restarted = StopNode::boot(&f, true).await;
+    restarted
+        .until("a boot delivers the stop to the recovered thread", |node| {
+            node.interrupts
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|path| path == "/api/turns/8540011/cancel")
+        })
+        .await;
+    assert!(node.holds_starts() && restarted.holds_starts());
+    assert!(store.claim_due_runs(10).await.unwrap().is_empty());
+
+    let resume = json!({"action": "resume", "scope": "all"});
+    let (status, resumed) = control(local, resume).await;
+    assert_eq!(status, StatusCode::OK, "{resumed}");
+    assert_eq!(resumed["global_stop"], Value::Null, "{resumed}");
+    for (node, target) in [(&node, "8540001"), (&restarted, "8540011")] {
+        node.until("resume opens", |node| !node.holds_starts())
+            .await;
+        let interrupts = node.interrupts.lock().unwrap();
+        assert_eq!(*interrupts, [format!("/api/turns/{target}/cancel")]);
+    }
+    let claimed = store.claim_due_runs(10).await.unwrap().into_iter();
+    let claimed: std::collections::BTreeSet<_> = claimed.map(|run| run.routine_id).collect();
+    assert_eq!(claimed, [routine, watch].into());
+    assert!(store.claim_due_runs(10).await.unwrap().is_empty());
+    let rows = rows(&f.pool).await;
+    let off = rows.iter().find(|row| row["id"] == off).unwrap();
+    assert_eq!(off["status"], "paused");
+    f.finish().await;
 }
 
 struct OneInput(std::sync::Mutex<Option<crate::services::automation::list::LiveInput>>);

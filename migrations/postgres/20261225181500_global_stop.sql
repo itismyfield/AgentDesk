@@ -1,0 +1,5 @@
+CREATE TABLE global_stop (
+    id BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (id),
+    stopped_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    reason TEXT
+);
