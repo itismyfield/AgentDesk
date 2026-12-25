@@ -78,7 +78,8 @@ TakeFirst ==
   /\ v2 # <<>>
   /\ inflight' = Head(v2)
   /\ v2' = Tail(v2)
-  /\ UNCHANGED <<arrived, v1, owner, journal, accepted, turn, charged, failed, parked, crashes>>
+  /\ charged' = 0
+  /\ UNCHANGED <<arrived, v1, owner, journal, accepted, turn, failed, parked, crashes>>
 
 SendTaken ==
   /\ inflight # 0
