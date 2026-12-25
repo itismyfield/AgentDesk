@@ -1,7 +1,11 @@
 use super::runtime_resolve::resolve_direct_channel_runtime;
 use super::{ChannelId, HealthRegistry, ProviderKind};
-use crate::services::discord::commands::ClearCommand;
+use crate::services::discord::commands::{
+    ClearCommand, ProviderSettingsExt,
+    channel_settings::{ChannelSetting, SettingResult, Target},
+};
 use crate::services::discord::settings::{SettingsChannel, resolve_role_binding};
+use std::sync::Arc;
 
 #[derive(Debug, serde::Serialize)]
 pub(crate) struct ChannelClearOutcome {
@@ -63,16 +67,50 @@ impl HealthRegistry {
         actor: &str,
         reason: String,
     ) -> Result<ChannelClearOutcome, ChannelClearError> {
+        let (http, shared) = self.channel_runtime(channel_id, provider).await?;
+        Ok(Self::clear_resolved_target(&http, &shared, channel_id, actor, reason).await)
+    }
+
+    async fn channel_runtime(
+        &self,
+        channel_id: ChannelId,
+        provider: Option<&str>,
+    ) -> Result<(Arc<poise::serenity_prelude::Http>, Arc<super::SharedData>), ChannelClearError>
+    {
         let provider = match provider {
             Some(name) => ProviderKind::from_str(name),
             None => resolve_role_binding(&SettingsChannel::of(channel_id, None))
                 .and_then(|binding| binding.provider),
         }
         .ok_or(ChannelClearError::ProviderUnknown)?;
-        let (http, shared) = resolve_direct_channel_runtime(self, channel_id, &provider)
+        resolve_direct_channel_runtime(self, channel_id, &provider)
             .await
-            .map_err(ChannelClearError::Runtime)?;
-        Ok(Self::clear_resolved_target(&http, &shared, channel_id, actor, reason).await)
+            .map_err(ChannelClearError::Runtime)
+    }
+
+    pub(crate) async fn channel_settings(
+        &self,
+        channel: ChannelId,
+        setting: ChannelSetting,
+    ) -> Result<(ProviderKind, SettingResult), ChannelClearError> {
+        let (_, shared) = self.channel_runtime(channel, None).await?;
+        let provider = shared.settings_provider(channel, &shared.provider).await;
+        if provider != shared.provider {
+            return Err(ChannelClearError::Runtime(
+                "channel provider mismatch".into(),
+            ));
+        }
+        let token =
+            shared.http.cached_bot_token.get().ok_or_else(|| {
+                ChannelClearError::Runtime("channel credentials unavailable".into())
+            })?;
+        let target = Target {
+            shared: &shared,
+            token,
+            channel,
+        };
+        let result = target.apply(setting).await;
+        Ok((provider, result))
     }
 
     pub(super) async fn clear_resolved_target(
