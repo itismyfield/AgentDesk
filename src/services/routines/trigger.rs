@@ -157,9 +157,9 @@ fn isolated_command(program: &Path, cwd: &Path) -> Result<Command, &'static str>
     }
     #[cfg(unix)]
     {
-        let user =
-            crate::utils::home_path::effective_login_user().ok_or("login_user_unavailable")?;
-        command.env("USER", &user).env("LOGNAME", &user);
+        let identity =
+            crate::utils::home_path::env_first_login_identity().ok_or("login_user_unavailable")?;
+        command.envs(identity);
     }
     Ok(command)
 }
@@ -170,21 +170,38 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::{isolated_command, run_check};
+    use crate::config::{TestEnvVarGuard, test_env_lock};
+    use crate::services::routines::RoutineScriptLoader;
 
     #[test]
-    fn a_routine_check_receives_the_effective_login_identity() {
+    fn a_routine_check_receives_the_server_login_identity_or_the_os_one() {
+        let _lock = test_env_lock::acquire_shared_test_env_lock();
+        let _user = TestEnvVarGuard::capture_after_shared_test_env_lock("USER");
+        let _logname = TestEnvVarGuard::capture_after_shared_test_env_lock("LOGNAME");
         let cwd = tempfile::tempdir().unwrap();
-        let mut command = isolated_command(std::path::Path::new("/bin/sh"), cwd.path()).unwrap();
-        let status = command
-            .args([
-                "-c",
-                r#"test "$USER" = "$(/usr/bin/id -un)" && test "$LOGNAME" = "$USER""#,
-            ])
-            .status()
-            .unwrap();
-        assert!(status.success());
+        let os_user = r#"os=$(/usr/bin/id -un); test "$USER" = "$os" && test "$LOGNAME" = "$os""#;
+        let server = r#"test "$USER" = server-user && test "$LOGNAME" = server-logname"#;
+        for (identity, check) in [
+            (Some(("server-user", "server-logname")), server),
+            (None, os_user),
+        ] {
+            unsafe {
+                match identity {
+                    Some((user, logname)) => {
+                        std::env::set_var("USER", user);
+                        std::env::set_var("LOGNAME", logname);
+                    }
+                    None => {
+                        std::env::remove_var("USER");
+                        std::env::remove_var("LOGNAME");
+                    }
+                }
+            }
+            let shell = std::path::Path::new("/bin/sh");
+            let mut command = isolated_command(shell, cwd.path()).unwrap();
+            assert!(command.args(["-c", check]).status().unwrap().success());
+        }
     }
-    use crate::services::routines::RoutineScriptLoader;
 
     #[test]
     fn check_returns_within_the_drain_window_when_a_descendant_holds_stdout() {

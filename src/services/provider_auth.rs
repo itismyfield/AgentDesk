@@ -202,19 +202,16 @@ fn detect_json_token_source(path: &str, keys: &[&str]) -> Option<String> {
 }
 
 fn claude_keychain_command() -> Option<std::process::Command> {
-    let user = crate::utils::home_path::effective_login_user()?;
+    let user = crate::utils::home_path::env_first_login_user()?;
     let mut command = std::process::Command::new("/usr/bin/security");
-    command
-        .args([
-            "find-generic-password",
-            "-s",
-            "Claude Code-credentials",
-            "-a",
-            &user,
-            "-w",
-        ])
-        .env("USER", &user)
-        .env("LOGNAME", &user);
+    command.args([
+        "find-generic-password",
+        "-s",
+        "Claude Code-credentials",
+        "-a",
+        &user,
+        "-w",
+    ]);
     Some(command)
 }
 
@@ -304,31 +301,59 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn claude_keychain_lookup_selects_only_the_effective_login_account() {
-        let command = claude_keychain_command().unwrap();
-        let user = crate::utils::home_path::effective_login_user().unwrap();
-        let args = command.get_args().collect::<Vec<_>>();
-        assert!(
-            args.windows(2)
-                .any(|pair| pair[0] == "-a" && pair[1] == user.as_str())
-        );
-        let mut fake = std::process::Command::new("/bin/sh");
-        fake.args([
-            "-c",
-            r#"
-            selected=unknown
+    fn claude_keychain_lookup_reads_the_user_env_account_or_the_os_one() {
+        use crate::config::{TestEnvVarGuard, test_env_lock};
+        use std::process::Command;
+
+        const FAKE_SECURITY: &str = r#"
+            account= print=no
             while [ "$#" -gt 0 ]; do
-                if [ "$1" = -a ]; then shift; selected="$1"; fi
+                case "$1" in
+                    -a) shift; account="$1" ;;
+                    -w) print=yes ;;
+                esac
                 shift
             done
-            test "$selected" = "$EXPECTED_LOGIN"
-        "#,
-            "fake-security",
-        ])
-        .args(command.get_args())
-        .env_clear()
-        .env("EXPECTED_LOGIN", user);
-        assert!(fake.status().unwrap().success());
+            [ "$print" = yes ] || { echo 'keychain: "metadata"'; exit 0; }
+            [ -n "$account" ] || { echo; exit 0; }
+            [ "$account" = "$LOGIN" ] || exit 44
+            printf '{"claudeAiOauth":{"accessToken":"%s"}}' synthetic-fixture
+        "#;
+        let _lock = test_env_lock::acquire_shared_test_env_lock();
+        let home = tempfile::tempdir().unwrap();
+        let _home = TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", home.path());
+        let _user = TestEnvVarGuard::capture_after_shared_test_env_lock("USER");
+        let spec = ProviderAuthSpec {
+            credential_paths: &[],
+            env_keys: &[],
+            auth_check_argv: None,
+        };
+        let id = Command::new("/usr/bin/id").arg("-un").output().unwrap();
+        let os_user = String::from_utf8(id.stdout).unwrap().trim().to_owned();
+        let env_user = format!("not-{os_user}");
+        for (env, login) in [
+            (Some(env_user.as_str()), &env_user),
+            (Some(""), &os_user),
+            (None, &os_user),
+        ] {
+            unsafe {
+                match env {
+                    Some(user) => std::env::set_var("USER", user),
+                    None => std::env::remove_var("USER"),
+                }
+            }
+            let present = readiness_credential_present("claude", &spec, |command| {
+                let output = Command::new("/bin/sh")
+                    .args(["-c", FAKE_SECURITY, "fake-security"])
+                    .args(command.get_args())
+                    .env_clear()
+                    .env("LOGIN", login)
+                    .output()
+                    .unwrap();
+                Ok(output.status.success().then_some(output.stdout))
+            });
+            assert_eq!(present, Ok(true), "USER={env:?}");
+        }
     }
 
     #[test]

@@ -50,7 +50,6 @@ async fn an_item_moves_from_making_to_verifying_on_its_own_pg() {
         (&lane[0]["mode"], &given["model"], &given["effort"]),
         (&json!("run"), &json!("claude-opus-5-6"), &json!("max"))
     );
-    assert_eq!(lane[0]["login_identity"], true);
     let env = lane[0]["env"].as_array().unwrap();
     assert!(env.contains(&json!("USER")) && env.contains(&json!("LOGNAME")));
     let inherited = lane[0]["env"].as_array().unwrap().iter();

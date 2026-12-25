@@ -470,11 +470,6 @@ def main() -> None:
     for run in job["runs"]:
         name = f"{job['tool']}-{run['item']['id']}"
         call = {**job, "runs": [run], "together": len(job["runs"]), "env": sorted(os.environ)}
-        if os.name == "posix":
-            import pwd
-
-            login = pwd.getpwuid(os.geteuid()).pw_name
-            call["login_identity"] = all(os.environ.get(key) == login for key in ("USER", "LOGNAME"))
         with (HERE / f"{name}.calls").open("a", encoding="utf-8") as calls:
             calls.write(json.dumps(call) + "\n")
         while (HERE / f"{name}.hold").exists():
