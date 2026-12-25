@@ -80,6 +80,7 @@ pub(super) async fn run_target(
         state.health_registry.as_deref(),
         placement.agent_id.as_deref(),
         placement.execution_mode.as_deref(),
+        &placement.choice,
     )
     .await?;
     Ok(match target {
