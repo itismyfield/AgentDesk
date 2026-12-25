@@ -2406,6 +2406,7 @@ async fn an_ended_input_offers_no_receipt_and_never_holds_the_next_one_pg() {
     let channel = 84_680_047;
     let frames = root.join("runtime/moved.json");
     let target = effect_target(&root);
+    bound_herdr_session(&shared, channel, &target).await;
     let (f, ended, owner) = effect_fixture(&shared, &frames, channel, false, target).await;
     let row = |id: &str, text: &str| {
         format!(
