@@ -94,8 +94,7 @@ class ReleasePackagingTests(unittest.TestCase):
         self.assertEqual(packaging.git(other.root, "show", f"HEAD:{asset}"), original)
 
     def ignore_private_files(self):
-        (self.root / ".git/info/exclude").write_text(
-            "/agentdesk.yaml\n/routines/operator-local.yaml\n/dashboard/dist/\n")
+        (self.root / ".git/info/exclude").write_text("/agentdesk.yaml\n/routines/operator-local.yaml\n/dashboard/dist/\n")
 
     def binary(self, system):
         path = Path(self.temp.name) / f"binary-{system}"
@@ -210,17 +209,16 @@ class ReleasePackagingTests(unittest.TestCase):
                    "--commit", packaging.git(self.root, "rev-parse", "HEAD").strip(), "--version", "1.2.3"]
         for target, system in [("x86_64-pc-windows-msvc", "windows"), ("x86_64-unknown-linux-gnu", "linux")]:
             archive = packaging.package(self.root, self.binary(system), target, self.output)
-            command.extend(["--target", target])
+            command += ["--target", target]
         checksums = self.output / "checksums.txt"
-        expected = checksums.read_bytes()
+        intact, expected = archive.read_bytes(), checksums.read_bytes()
         checksums.unlink()
-        intact = archive.read_bytes()
-        for content, code, published in [(intact + b"corrupt", 1, None), (intact, 0, expected)]:
+        for content, outcome in [(intact + b"corrupt", (1, True, None)), (intact, (0, False, expected))]:
             archive.write_bytes(content)
             result = subprocess.run(command, capture_output=True, text=True, check=False)
-            self.assertEqual(result.returncode, code, result.stderr)
-            self.assertEqual(f"archive checksum mismatch: {archive.name}" in result.stderr, code == 1, result.stderr)
-            self.assertEqual(checksums.read_bytes() if checksums.exists() else None, published)
+            actual = (result.returncode, f"archive checksum mismatch: {archive.name}" in result.stderr,
+                      checksums.read_bytes() if checksums.exists() else None)
+            self.assertEqual(actual, outcome, result.stderr)
 
     def test_dashboard_exclusion_is_explicit_and_missing_dashboard_fails(self):
         binary = self.binary("windows")
