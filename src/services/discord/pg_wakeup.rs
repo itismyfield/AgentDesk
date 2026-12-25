@@ -109,7 +109,12 @@ impl Hub {
             let Some(signal) = signal.upgrade() else {
                 return false;
             };
-            if key.is_none_or(|key| key == candidate) {
+            if key.is_none_or(|key| {
+                key == candidate
+                    || (key.0 == "queue-release"
+                        && candidate.0.starts_with("queue-release:")
+                        && (key.1.is_empty() || key.1 == candidate.1))
+            }) {
                 signal.pulse();
             }
             true
@@ -244,6 +249,10 @@ pub fn subscribe_intake(pool: &PgPool, target: &str, provider: &str) -> Subscrip
     let hub = hub(pool);
     let signal = hub.intake_signal(target, provider);
     Subscription::new(hub, SubscriptionSource::Intake(signal))
+}
+
+pub fn subscribe_queue_release(pool: &PgPool, provider: &str, channel: &str) -> Subscription {
+    subscribe_intake(pool, &format!("queue-release:{provider}"), channel)
 }
 
 pub fn subscribe_dashboard(

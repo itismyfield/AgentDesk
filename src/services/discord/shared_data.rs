@@ -286,9 +286,7 @@ pub fn make_shared_data_for_tests_with_ports(
     let tmux_relay_coords = Arc::new(dashmap::DashMap::new());
     let mut prepared_bot_state = None;
     let engine_runtime = EngineRuntime::new(ProviderKind::Claude, 9, pg_pool, Vec::new(), || {
-        let core = tokio::sync::Mutex::new(CoreState {
-            sessions: std::collections::HashMap::new(),
-        });
+        let core = tokio::sync::Mutex::new(CoreState::default());
         let mailboxes = ChannelMailboxRegistry::default();
         let settings = tokio::sync::RwLock::new(DiscordBotSettings::default());
         let api_timestamps = dashmap::DashMap::new();
@@ -324,6 +322,7 @@ pub fn make_shared_data_for_tests_with_ports(
             deferred_hook_backlog: std::sync::atomic::AtomicUsize::new(0),
             deferred_hook_channels: dashmap::DashMap::new(),
             queue_transition_waiters: Default::default(),
+            queue_release_waits: Default::default(),
             recovery_started_at: std::time::Instant::now(),
             recovery_duration_ms: std::sync::atomic::AtomicU64::new(0),
             global_active: Arc::new(std::sync::atomic::AtomicUsize::new(0)),

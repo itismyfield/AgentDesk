@@ -1,10 +1,15 @@
 use super::*;
 use crate::services::discord::queue_dispatch::busy_followup_retry::defer_unstarted_turn;
+use crate::services::discord::queue_io::QueueReleaseWatch;
+#[cfg(unix)]
+use crate::services::discord::queue_io::{
+    kick_after_transition, schedule_deferred_idle_queue_kickoff_immediate,
+};
 use crate::services::discord::router::intake_dispatch::replay_admission::{
     self as admission, StartStop,
 };
 #[cfg(unix)]
-use crate::services::tui_o::writer::agy_delivery::SettledInput;
+use crate::services::tui_o::writer::agy_delivery::{SettledInput, custody_open};
 
 type Checked = Result<(), Result<IntakeExecution, Error>>;
 
@@ -29,9 +34,10 @@ pub(super) fn check<'a>(
             turn.source_message_ids.iter().copied(),
             &turn.user_text,
         );
+        let release = QueueReleaseWatch::observe(shared, provider, ChannelId::new(turn.channel_id));
         match admission::legacy_start(pool, &input).await {
             Ok(()) => Ok(()),
-            Err(refused) => Err(stop(shared, provider, turn, cancel_token, refused).await),
+            Err(refused) => Err(stop(shared, provider, turn, cancel_token, refused, release).await),
         }
     })
 }
@@ -44,6 +50,7 @@ async fn stop(
     turn: &ExecutionContext,
     cancel_token: &Arc<CancelToken>,
     stop: StartStop,
+    release: QueueReleaseWatch,
 ) -> Result<IntakeExecution, Error> {
     let (requeue, reason) = match &stop {
         StartStop::Consumed => (false, "replay_start_consumed"),
@@ -62,9 +69,12 @@ async fn stop(
         IntakeExecution::ConsumedProtected
     };
     let requeue_here = requeue && turn.intake_outbox_id.is_none();
-    if defer_unstarted_turn(shared, provider, turn, cancel_token, requeue_here, reason).await
-        || !requeue_here
-    {
+    let requeued =
+        defer_unstarted_turn(shared, provider, turn, cancel_token, requeue_here, reason).await;
+    if requeued {
+        release.arm(None, reason);
+    }
+    if requeued || !requeue_here {
         return Ok(outcome);
     }
     Err(format!(
@@ -95,6 +105,10 @@ impl<T: Into<String>> From<T> for SetupError {
 }
 
 #[cfg(unix)]
+pub(in crate::services::discord::router::message_handler) const TRANSITION_BUSY: &str =
+    "agy recorded channel transition busy";
+
+#[cfg(unix)]
 fn setup_failure_reason(error: &str) -> &'static str {
     match error {
         "agy delivery journal unavailable" => "전달 기록 판독 실패",
@@ -105,7 +119,7 @@ fn setup_failure_reason(error: &str) -> &'static str {
         "setup_incomplete" => "세션 초기화 미완료",
         "agy recorded turn awaits custody recovery" => "세션 준비 시간 초과",
         "agy recorded execution is still unsettled" => "앞 실행 기록이 정리되지 않음",
-        "agy recorded channel transition busy" => "채널 세션 전환 진행 중",
+        TRANSITION_BUSY => "채널 세션 전환 진행 중",
         "agy recorded writer is not ready" => "세션 출력 준비 안 됨",
         _ => "실행 준비 중 내부 오류",
     }
@@ -195,17 +209,29 @@ pub(in crate::services::discord::router::message_handler) async fn hand_back_set
         ),
     };
     tracing::warn!(channel, %error, reason, charged = decision.is_some(), "agy setup unsettled; input returns to mailbox retry");
-    if !defer_unstarted_turn(
-        shared,
-        &provider,
-        state,
-        cancel,
-        true,
-        "agy_setup_unsettled",
-    )
-    .await
-    {
+    let held = ChannelId::new(channel);
+    let hold = "agy_setup_unsettled";
+    let release = QueueReleaseWatch::observe(shared, &provider, held);
+    if !defer_unstarted_turn(shared, &provider, state, cancel, true, hold).await {
         return Err(format!("agy setup handback; channel {channel} refused the requeue").into());
+    }
+    match &error {
+        SetupError::PreviousTurnOpen if !custody_open(channel) => {
+            schedule_deferred_idle_queue_kickoff_immediate(
+                shared.clone(),
+                provider.clone(),
+                held,
+                hold,
+            );
+        }
+        SetupError::Failed(detail) if detail == TRANSITION_BUSY => {
+            kick_after_transition(shared, &provider, held, held, hold);
+        }
+        SetupError::Failed(_) if !matches!(&decision, Some(Ok(spent)) if spent.capped) => {
+            release.retry_after(retry::BUSY_RETRY_INTERVAL, hold);
+        }
+        SetupError::Failed(_) => {}
+        _ => release.arm(None, hold),
     }
     let outcome = match state.intake_outbox_id {
         Some(_) => IntakeExecution::Executed,

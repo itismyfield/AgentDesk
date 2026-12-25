@@ -167,7 +167,6 @@ pub(super) fn spawn_retries(
 pub(super) struct SettleReport {
     pub(super) settled: bool,
     pub(super) kick: Option<IdleQueueKickoffChannelOutcome>,
-    pub(super) backstop: bool,
 }
 
 pub(super) async fn settle_once(
@@ -202,8 +201,6 @@ pub(super) async fn settle_once(
     let kick = kick(shared, provider, channel, reason);
     let outcome = kick.await;
     report.kick = Some(outcome);
-    let arm = super::super::queue_io::arm_event_backstop_after_no_start_if_queue_nonempty;
-    report.backstop = arm(shared, provider, channel, outcome, reason).await;
     report.settled = true;
     report
 }

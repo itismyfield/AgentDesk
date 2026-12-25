@@ -66,9 +66,7 @@ pub(super) fn run_bot_build_shared_data(
     let mut prepared_bot_state = None;
     let engine_runtime =
         EngineRuntime::new(provider.clone(), api_port, pg_pool, initial_skills, || {
-            let core = Mutex::new(CoreState {
-                sessions: HashMap::new(),
-            });
+            let core = Mutex::new(CoreState::default());
             let mailboxes = ChannelMailboxRegistry::default();
             let settings = tokio::sync::RwLock::new(bot_settings);
             let api_timestamps = dashmap::DashMap::new();
@@ -102,6 +100,7 @@ pub(super) fn run_bot_build_shared_data(
             deferred_hook_backlog: std::sync::atomic::AtomicUsize::new(0),
             deferred_hook_channels: dashmap::DashMap::new(),
             queue_transition_waiters: Default::default(),
+            queue_release_waits: Default::default(),
             recovery_started_at: std::time::Instant::now(),
             recovery_duration_ms: std::sync::atomic::AtomicU64::new(0),
             global_active,

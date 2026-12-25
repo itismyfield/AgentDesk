@@ -329,9 +329,7 @@ pub mod services {
         };
         use mailbox_ops::idle_queue_channel_has_kickable_backlog;
         use mailbox_ops::idle_queue_snapshot_has_kickable_backlog;
-        use mailbox_ops::idle_queue_snapshot_has_pending_or_marker_backlog;
         use mailbox_ops::idle_queue_take_next_soft_if_ready;
-        pub(in crate::services::discord) use mailbox_ops::mailbox_abandon_pending_dispatch;
         #[cfg(any(test, feature = "test-support"))]
         pub use mailbox_ops::mailbox_enqueue_intervention;
         use mailbox_ops::mailbox_snapshot;
@@ -358,8 +356,7 @@ pub mod services {
         #[cfg(all(any(test, feature = "test-support"), unix))]
         pub use queue_io::input_owner::claude_handoff::observe_busy as observe_owned_claude_busy_for_test;
         pub(in crate::services::discord) use queue_io::{
-            arm_slow_idle_queue_backstop_if_queue_nonempty, schedule_deferred_idle_queue_kickoff,
-            schedule_deferred_idle_queue_kickoff_immediate,
+            schedule_deferred_idle_queue_kickoff, schedule_deferred_idle_queue_kickoff_immediate,
         };
         pub(crate) use receipt_settle::settle_v2_drops;
         use serenity::{ChannelId, MessageId, UserId};

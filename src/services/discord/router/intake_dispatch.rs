@@ -160,6 +160,7 @@ pub(crate) enum IntakeAdmission {
     ReplayDeferred(replay_admission::ReplayDefer),
     DeferredOpenRoute {
         target_instance_id: String,
+        wake_at: Option<tokio::time::Instant>,
         prepared_uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,
     },
     Blocked {
@@ -437,8 +438,6 @@ fn defer_with_all_sources<'a>(
     Box::pin(defer_live_submission(deps, submission, true))
 }
 
-/// Queues a live input behind the slow backstop, with every absorbed source when asked; true once
-/// the queue durably holds it.
 pub(in crate::services::discord::router) async fn defer_live_submission(
     deps: &IntakeDeps<'_>,
     submission: IntakeSubmission,
@@ -503,23 +502,12 @@ async fn enqueue_live_submission(
         && (request.source_message_ids.is_empty()
             || request.source_message_ids.as_slice() == [request.user_msg_id]);
     let intervention = intervention.with_verified_human_origin(verified_single);
-    let outcome = super::super::queue_io::with_post_enqueue_idle_queue_kick_suppressed(
-        super::super::queue_io::mailbox_enqueue_live_intervention(
-            deps.shared,
-            &submission.provider,
-            channel_id,
-            intervention,
-            custody,
-        ),
-    )
-    .await;
-    // The in-memory enqueue may still have succeeded when durable persistence
-    // reports an error. Always arm the lost-wakeup net when backlog exists.
-    super::super::arm_slow_idle_queue_backstop_if_queue_nonempty(
+    let outcome = super::super::queue_io::mailbox_enqueue_live_intervention(
         deps.shared,
         &submission.provider,
         channel_id,
-        "intake_open_route_deferred",
+        intervention,
+        custody,
     )
     .await;
     Some(outcome)

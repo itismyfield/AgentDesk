@@ -518,6 +518,9 @@ pub(super) async fn handle_text_message(
         ).await;
         use crate::services::discord::previous_provider_session;
         let expired_provider_session = if !session_was_cleared {
+            let release = owner.is_none().then(|| crate::services::discord::queue_io::QueueReleaseWatch::observe(
+                shared, &provider, channel_id,
+            ));
             let expires = Box::pin(previous_provider_session::expire_before_resume(
                 shared, &provider, channel_id,
                 previous_provider_session::ExpiryTarget {
@@ -546,14 +549,18 @@ pub(super) async fn handle_text_message(
                     drop(intake_runtime_transition);
                     #[cfg(not(unix))]
                     let _ = (reason, taken_upload_count);
-                    super::super::intake_dispatch::hand_back_race_lost(_queued_drain, &mut pending_uploads)?;
-                    return race_loss::handle_race_loss_enqueue(
+                    let release = super::super::intake_dispatch::hand_back_race_lost(_queued_drain, &mut pending_uploads, release)?;
+                    race_loss::handle_race_loss_enqueue(
                         http, shared, token, &provider, channel_id,
                         request_owner, user_msg_id, user_text, &reply_context,
                         has_reply_boundary, merge_consecutive, &pending_uploads,
                         preserve_on_cancel, verified_single_human_origin, race_loss::QueuedIntakeCause::ExpiryDeferred,
                         route,
-                    ).await.map(|_| IntakeExecution::Executed);
+                    ).await?;
+                    if let Some(release) = release {
+                        release.arm(None, "session_expiry_released");
+                    }
+                    return Ok(IntakeExecution::Executed);
                 }
             }
         } else {
@@ -643,7 +650,7 @@ pub(super) async fn handle_text_message(
         // A refused claim owns no start attempt; publish only its durable queue view.
         if !started {
             super::super::intake_dispatch::hand_back_race_lost(
-                _queued_drain && owner.is_none(), &mut pending_uploads,
+                _queued_drain && owner.is_none(), &mut pending_uploads, None,
             )?;
             return race_loss::handle_race_loss_enqueue(
                 http,
@@ -743,7 +750,13 @@ pub(super) async fn handle_text_message(
         let materialized_uploads = match super::input_payload::prepare_uploads(&pending_uploads, shared.pg_pool.as_ref()).await {
             Ok(uploads) => uploads,
             Err(error) => {
-                if crate::services::discord::mailbox_finish::unwind_unstarted_turn(shared, channel_id, &cancel_token).await {
+                use crate::services::discord::mailbox_finish::{release_unstarted_turn, unwind_unstarted_turn};
+                let unwound = if _queued_drain && owner.is_none() {
+                    release_unstarted_turn(shared, channel_id, &cancel_token).await.is_some()
+                } else {
+                    unwind_unstarted_turn(shared, channel_id, &cancel_token).await
+                };
+                if unwound {
                     shared.turn_start_times.remove_if(&channel_id, |_, at| *at == claim_started);
                 }
                 crate::services::discord::turn_view_reconciler::note_intake_turn_cleared_current_if_attempt_matches(

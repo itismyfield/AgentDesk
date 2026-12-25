@@ -57,8 +57,17 @@ impl ChannelMailboxHandle {
         persistence: QueuePersistenceContext,
         primary_message_id: Option<MessageId>,
         head_condition: TakeHeadCondition,
+        wake: impl FnOnce() + Send + Sync + 'static,
     ) -> Result<TakeNextSoftResult, MailboxRefusal> {
+        let sender = self.sender.downgrade();
+        let on_drop = Box::new(move |lease| {
+            if let Some(mailbox) = sender.upgrade() {
+                let _ = mailbox.send(ChannelMailboxMsg::DispatchDropped(lease, sender));
+            }
+        });
         self.request_verdict(|reply| ChannelMailboxMsg::TakeNextSoft {
+            on_drop,
+            wake: Box::new(wake),
             persistence,
             primary_message_id,
             head_condition,

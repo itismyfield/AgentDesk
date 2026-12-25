@@ -105,6 +105,7 @@ pub struct CancelToken {
     pub(crate) prompt_capture: std::sync::OnceLock<std::sync::Arc<session_prompt::Capture>>,
     child_pid: Mutex<Option<CapturedProcess>>,
     child_pid_generation: AtomicU64,
+    child_exited: tokio::sync::watch::Sender<u64>,
     cancel_source: Mutex<Option<String>>,
     cancel_source_kind: Mutex<Option<CancelSource>>,
     /// Serializes cancellation attribution and completion publication.
@@ -167,6 +168,7 @@ impl CancelToken {
             prompt_capture: std::sync::OnceLock::new(),
             child_pid: Mutex::new(None),
             child_pid_generation: AtomicU64::new(0),
+            child_exited: tokio::sync::watch::Sender::new(0),
             cancel_source: Mutex::new(None),
             cancel_source_kind: Mutex::new(None),
             cancellation_publication: Mutex::new(()),
@@ -234,12 +236,32 @@ impl CancelToken {
                 .is_some_and(|target| target.pid == child.id())
         {
             *published = None;
+            self.note_child_exit(generation);
         }
         Ok(status)
     }
 
     pub(crate) fn child_reap_generation(&self) -> u64 {
         self.child_pid_generation.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn note_child_exit(&self, generation: u64) {
+        self.child_exited.send_if_modified(|latest| {
+            if generation <= *latest {
+                return false;
+            }
+            *latest = generation;
+            true
+        });
+    }
+
+    pub fn child_exit_watch(&self) -> Option<(u64, tokio::sync::watch::Receiver<u64>)> {
+        let generation = self.child_reap_generation();
+        (generation != 0).then(|| (generation, self.child_exited.subscribe()))
+    }
+
+    pub fn child_exit_matches(&self, generation: u64) -> bool {
+        self.child_reap_generation() == generation && *self.child_exited.borrow() == generation
     }
 
     #[cfg(any(test, feature = "test-support"))]

@@ -76,7 +76,7 @@ impl StopReply {
                         "/stop",
                     )
                     .await;
-                    after_native_publish(shared, provider, channel, None).await;
+                    after_native_publish(shared, provider, channel, stop.token()).await;
                 }
                 #[cfg(unix)]
                 CommandStop::Herdr(_) => {
@@ -198,31 +198,20 @@ fn holder_reply(answer: &serde_json::Value) -> String {
 }
 
 /// Preserve the existing recovery and queue consequences after a confirmed native publish.
-pub(in crate::services::discord) async fn after_native_publish(
+async fn after_native_publish(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
-    text_source: Option<&'static str>,
+    expected: &Arc<CancelToken>,
 ) {
-    if let Some(source) = text_source {
-        complete_text_stop(shared, provider, channel, source, true);
-        return;
-    }
-    let release = super::super::zombie_foreground_release::release_zombie_foreground_turn(
-        shared, provider, channel, "/stop",
+    let release = super::super::zombie_foreground_release::release_cancelled_child_turn(
+        shared,
+        provider,
+        channel,
+        "/stop",
+        Some(expected),
     )
     .await;
-    if release.verdict
-        == Some(super::super::zombie_foreground_release::ZombieForegroundVerdict::HoldTuiNotIdle)
-    {
-        super::super::queue_io::arm_slow_idle_queue_backstop_if_queue_nonempty(
-            shared,
-            provider,
-            channel,
-            "slash_stop_held_release",
-        )
-        .await;
-    }
     log_info_event!(
         "discord_cancel_signal_sent",
         channel_id = channel.get(),
