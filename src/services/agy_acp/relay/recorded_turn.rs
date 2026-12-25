@@ -1893,9 +1893,12 @@ done"#,
     async fn only_a_new_session_reports_the_recent_pairs_it_was_given() {
         const OLD: &str = "01234567-1234-4123-8123-0123456789ab";
         const FRESH: &str = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
-        for (resume, planned, reported) in
-            [(None, Some(3), 3), (None, None, 0), (Some(OLD), Some(3), 0)]
-        {
+        for (resume, planned, stop, reported) in [
+            (None, Some(3), "end_turn", 3),
+            (None, Some(3), "refusal", 3),
+            (None, None, "end_turn", 0),
+            (Some(OLD), Some(3), "end_turn", 0),
+        ] {
             let root = tempfile::tempdir_in("/tmp").unwrap();
             let relay = TestRelay::scripted(
                 root.path(),
@@ -1909,11 +1912,11 @@ while IFS= read -r frame; do
     *'"method":"session/new"'*)
       printf '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"%s"}}\n' "$1" ;;
     *'"method":"session/prompt"'*)
-      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"answer"}}}}\n' "$1"
-      printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}' ;;
+      [ "$2" = refusal ] || printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"answer"}}}}\n' "$1"
+      printf '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"%s"}}\n' "$2" ;;
   esac
 done"#,
-                [resume.unwrap_or(FRESH).to_owned()],
+                [resume.unwrap_or(FRESH).to_owned(), stop.to_owned()],
             );
             let cancel = CancelToken::new();
             crate::services::provider::session_prompt::arm(
@@ -3110,6 +3113,12 @@ for frame in s.makefile("rb"):
             let (mut relay, mut peer) = Peer::start(root.path()).await;
             let gate = OwnershipGate::default();
             let epoch = gate.acquired();
+            let cancel = CancelToken::new();
+            crate::services::provider::session_prompt::arm(
+                &cancel, None, &crate::services::provider::ProviderKind::Antigravity,
+                relay.key.destination.get(), "fixture-turn", vec![],
+            );
+            cancel.plan_recent_pairs(3);
             let (tool, answered) = (Notify::new(), Notify::new());
             let mut obs = Seen(|p:&output::RecordedPrompt| {
                 if p.output.tools.contains_key("timer") { tool.notify_one(); }
@@ -3117,7 +3126,7 @@ for frame in s.makefile("rb"):
             });
             let source = (relay.launch.dir(), relay.launch.header(), relay.key);
             let steering = tokio::select! {
-                done = prompt_recorded(&relay.launch, relay.request(None), (&gate,epoch), &mut obs) =>
+                done = prompt_recorded(&relay.launch, relay.request(Some(&cancel)), (&gate,epoch), &mut obs) =>
                     panic!("lost the open steering turn before restart: {done:?}"),
                 id = async {
                     let f = peer.prompt(true).await;
@@ -3165,7 +3174,8 @@ for frame in s.makefile("rb"):
             let recovered = snapshot(&relay,key);
             assert_eq!(recovered.output.body,expected_body);
             assert!(matches!(recovered.terminal, Some((_,output::RecordedTerminal::Stop(output::StopReason::EndTurn)))));
-            assert_eq!(snapshot(&relay,relay.key).output.body, "parent answer");
+            let parent = snapshot(&relay,relay.key);
+            assert_eq!((parent.output.body.as_str(), parent.recovery_pairs), ("parent answer", 3));
             assert!(matches!(relay.launch.inspect_resident_setup(Some(SESSION)).await, Err(PromptFailure::TimerWoken)));
             assert_eq!(relay.accepted("session/prompt"),2);
             crate::services::tui_o::writer::agy_delivery::recovery_tests::check_timer_settlement(

@@ -946,10 +946,9 @@ pub(crate) mod recovery_tests {
             );
         }
         let messages = port.messages.lock().unwrap();
-        let [body, footer] = messages.as_slice() else {
-            panic!("expected one answer and one footer");
-        };
-        assert_eq!(body.content, "answer");
+        let (footer, body) = messages.split_last().unwrap();
+        assert_eq!(body.len(), usize::from(plan.done_body().is_some()));
+        assert!(body.iter().all(|message| message.content == "answer"));
         assert_eq!(
             footer.content.matches("최근 대화").count(),
             usize::from(pairs > 0)
