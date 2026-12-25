@@ -323,12 +323,9 @@ async fn clear_channel_session_state_with_audit(
         let deadline =
             tokio::time::Instant::now() + adk_runtime::services::discord_http::REQUEST_LIMIT;
         let settle = clear_teardown::settle_agy_before_clear(shared, channel_id, deadline);
-        if let Err(error) = tokio::time::timeout_at(deadline, settle)
-            .await
-            .map_err(|error| error.to_string())
-            .and_then(|result| result)
-        {
-            report.fail("agy_delivery_clear", &error);
+        let settled = tokio::time::timeout_at(deadline, settle).await;
+        if !matches!(settled, Ok(Ok(()))) {
+            report.fail("agy_delivery_clear", &format!("{settled:?}"));
             return Ok(report);
         }
     }

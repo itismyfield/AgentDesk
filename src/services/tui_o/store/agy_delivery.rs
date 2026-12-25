@@ -479,8 +479,7 @@ impl<'a> Journal<'a> {
         crate::services::herdr_launch::clear_epoch::admit_recorded(
             plan.key.destination.get(),
             || Self::open_at(Backing::Recorded { failed: false }, &dir, plan, None),
-        )
-        .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::WouldBlock))?
+        )?
     }
 
     fn open_at(
@@ -553,8 +552,7 @@ impl<'a> Journal<'a> {
                     only_new,
                 )
             },
-        )
-        .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::WouldBlock))?
+        )?
     }
 
     #[cfg(unix)]

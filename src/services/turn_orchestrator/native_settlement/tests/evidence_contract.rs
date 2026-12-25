@@ -108,6 +108,17 @@ pub(super) mod fixtures {
         sources: &'static [u64],
         follower: Option<u64>,
     ) -> Reserved {
+        reserve_frame_at(root, channel, nonce, sources, follower, "run").await
+    }
+
+    pub async fn reserve_frame_at(
+        root: &Root,
+        channel: u64,
+        nonce: &'static str,
+        sources: &'static [u64],
+        follower: Option<u64>,
+        execution: &'static str,
+    ) -> Reserved {
         use crate::services::turn_orchestrator::queued_head::v2_types::PreparedPayload;
         use serde_json::json;
         use sha2::{Digest, Sha256};
@@ -134,7 +145,7 @@ pub(super) mod fixtures {
             }
             let attempt = serde_json::from_value(json!({
                 "nonce":nonce,"provider":"claude","source":{"kind":"pre_source"},
-                "target":{"host":"herdr","owner":format!("p4b-{channel}"),"root":"/test","execution_nonce":"run"}
+                "target":{"host":"herdr","owner":format!("p4b-{channel}"),"root":"/test","execution_nonce":execution}
             })).unwrap();
             let key = if nonce == "first" || nonce == "held" {
                 owner.reserve_unit(attempt, |i| Some(("a".into(), i.text.clone())))?
@@ -958,7 +969,7 @@ async fn native_receipt_hold_warns_only_when_a_keyed_input_ends_unreceipted() {
     crate::logging::test_capture::pin_callsite_interest();
     let (_dir, root, _) = owned_root();
     let _env = crate::config::set_agentdesk_root_for_test(&root.1);
-    let cases: [(&str, u64, &'static [u64], usize); 5] = [
+    let cases: [(&str, u64, &'static [u64], usize); 11] = [
         ("received", 905470, &[940_000_000_905_470], 0),
         (
             "synthetic_received",
@@ -969,6 +980,12 @@ async fn native_receipt_hold_warns_only_when_a_keyed_input_ends_unreceipted() {
         ("settled", 905471, &[940_000_000_905_471], 1),
         ("ended", 905472, &[940_000_000_905_472], 1),
         ("restart", 905473, &[940_000_000_905_473], 0),
+        ("clear_joined", 905475, &[940_000_000_905_475], 0),
+        ("clear_exact", 905476, &[940_000_000_905_476], 0),
+        ("clear_next", 905477, &[940_000_000_905_477], 1),
+        ("clear_unended", 905478, &[940_000_000_905_478], 1),
+        ("clear_superseded", 905479, &[940_000_000_905_479], 1),
+        ("clear_transferred", 905480, &[940_000_000_905_480], 1),
     ];
     for (case, channel, messages, expected) in cases {
         let message = messages[0];
@@ -980,14 +997,177 @@ async fn native_receipt_hold_warns_only_when_a_keyed_input_ends_unreceipted() {
             .with_writer(log.reopen().unwrap())
             .finish();
         let _subscriber = tracing::subscriber::set_default(subscriber);
-        let (mailbox, key, item) = reserve_sources(&root, channel, "held", messages).await;
         let mut store = open_native(&root, channel);
         let epoch = store.settlement().epoch();
-        store
-            .with_first_key(epoch, &mailbox, &key, &item, |_, _, _| ())
-            .await
-            .unwrap();
+        let parent = if case.starts_with("clear_") {
+            let (mailbox, key, item) =
+                reserve_sources(&root, channel, "clear-parent", &[940_000_000_905_469]).await;
+            store
+                .with_first_key(epoch, &mailbox, &key, &item, |_, _, _| ())
+                .await
+                .unwrap();
+            let attempt = native_id("clear-parent");
+            let attr = store
+                .settlement()
+                .attempt(&attempt)
+                .unwrap()
+                .attribution
+                .as_ref()
+                .unwrap();
+            Some(ClearEpisode {
+                attempt,
+                episode: attr.owning_episode.clone().unwrap(),
+                target: attr.key.attempt.target.clone(),
+            })
+        } else {
+            None
+        };
+        let execution = if case == "clear_next" {
+            "run-next"
+        } else {
+            "run"
+        };
+        let (mailbox, key, item) =
+            fixtures::reserve_frame_at(&root, channel, "held", messages, None, execution).await;
+        if case != "clear_next" {
+            store
+                .with_first_key(epoch, &mailbox, &key, &item, |_, _, _| ())
+                .await
+                .unwrap();
+        }
+        if let Some(parent) = parent {
+            let exact_host = matches!(case, "clear_exact" | "clear_superseded");
+            let host = exact_host.then(|| {
+                use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedState};
+                let mut execution = HostedExecution::pending(
+                    serde_json::from_value(json!({
+                        "provider":"claude", "discord_token_hash":"p4b", "channel_id":channel.to_string(),
+                        "logical_key":parent.target.owner, "owner_node":"test", "runtime_root":"/test"
+                    })).unwrap(),
+                    parent.target.execution_nonce.clone(),
+                    serde_json::from_value(json!({
+                        "runtime_root":"/test", "channel":channel.to_string(), "provider":"claude",
+                        "logical_key":parent.target.owner, "execution_nonce":parent.target.execution_nonce,
+                        "initial_source":null, "baseline_event_seq":null
+                    })).unwrap(),
+                );
+                execution.state = HostedState::Retired;
+                execution.location = Some(serde_json::from_value(json!({
+                    "host":"herdr", "execution_node":"test", "endpoint_config_key":"test",
+                    "socket_addr":parent.target.root, "named_session":"test", "pane_id":"test"
+                })).unwrap());
+                assert!(execution.is_consistent());
+                ClearHostTarget { locator: "test".into(), row: 1, execution }
+            });
+            let selector = host
+                .as_ref()
+                .map_or(SelectorExpectation::VerifiedAbsent, |host| {
+                    SelectorExpectation::Captured(json!({
+                        "session_row_id":host.row, "provider":"claude", "discord_token_hash":"p4b",
+                        "channel_id":channel.to_string(), "clear_generation":0,
+                        "row":{"selector":null,"raw_selector":null,"recorded_at":null,
+                            "hosted_execution":host.execution,"resume_fence":null}
+                    }))
+                });
+            let fence = ClearFence {
+                request: uuid::Uuid::new_v4(),
+                epoch,
+                revision: store.settlement().revision(),
+                episode: Some(parent.clone()),
+                targets: ClearTargets::default(),
+                selector,
+                queue: None,
+                host: host.clone(),
+            };
+            store
+                .commit_clear(ClearEvent::Fence(Box::new(fence)))
+                .await
+                .unwrap();
+            store
+                .publish_effect(
+                    parent.attempt.clone(),
+                    CommitControl(Control::Cancelled { row: None }),
+                    EffectCapture {
+                        joined: Vec::new(),
+                        origins: Vec::new(),
+                        row: None,
+                        proof: None,
+                        confirmed_at: chrono::Utc::now(),
+                        reason: EffectReason::Outcome,
+                    },
+                )
+                .await
+                .unwrap();
+            let permit = store.settlement().clear_permit().unwrap();
+            let selector = if case == "clear_superseded" {
+                SelectorResult::Superseded
+            } else if exact_host {
+                SelectorResult::Reset
+            } else {
+                SelectorResult::VerifiedAbsent
+            };
+            for ack in [
+                ClearAck::Cancelled,
+                ClearAck::Removed(ClearTargets::default()),
+                ClearAck::Selector(selector),
+            ] {
+                store
+                    .commit_clear(ClearEvent::Ack(permit, ack))
+                    .await
+                    .unwrap();
+            }
+            if case != "clear_unended" {
+                let result = if case == "clear_superseded" {
+                    ClearHostResult::Superseded
+                } else if let Some(host) = host {
+                    ClearHostResult::ExactEnd(Box::new(host))
+                } else {
+                    ClearHostResult::Ended(Box::new(parent))
+                };
+                store
+                    .commit_clear(ClearEvent::Ack(permit, ClearAck::Host(result)))
+                    .await
+                    .unwrap();
+                assert!(store.settlement().clear_fence().unwrap().confirmed());
+                drop(store);
+                store = open_native(&root, channel);
+            }
+            let clear = store.settlement().clear_fence().unwrap();
+            assert_eq!(clear.confirmed(), case != "clear_unended");
+            assert_eq!(
+                clear
+                    .fence()
+                    .episode
+                    .as_ref()
+                    .unwrap()
+                    .target
+                    .execution_nonce,
+                "run"
+            );
+            assert_eq!(
+                clear.fence().episode.as_ref().unwrap().target == key.attempt.target,
+                case != "clear_next"
+            );
+        }
+        if case == "clear_next" {
+            let epoch = store.settlement().epoch();
+            store
+                .with_first_key(epoch, &mailbox, &key, &item, |_, _, _| ())
+                .await
+                .unwrap();
+        }
         let attempt = native_id("held");
+        assert!(
+            store
+                .settlement()
+                .attempt(&attempt)
+                .unwrap()
+                .attribution
+                .as_ref()
+                .unwrap()
+                .owning_episode
+                .is_none()
+        );
         assert!(matches!(
             store.settlement().attempt(&attempt).unwrap().phase,
             AttemptPhase::Keyed { .. }
@@ -1020,7 +1200,9 @@ async fn native_receipt_hold_warns_only_when_a_keyed_input_ends_unreceipted() {
         let early = std::fs::read_to_string(log.path()).unwrap();
         assert!(
             early.lines().any(|line| {
-                line.contains("DEBUG") && line.contains("native membership receipt held")
+                line.contains("DEBUG")
+                    && line.contains("native membership receipt held")
+                    && line.contains("no_exact_row")
             }),
             "{case}: {early}"
         );
@@ -1081,14 +1263,15 @@ async fn native_receipt_hold_warns_only_when_a_keyed_input_ends_unreceipted() {
             };
             let command = match case {
                 "received" | "synthetic_received" => executed(9),
-                "settled" => CommitOutcome(Outcome {
+                "settled" | "clear_transferred" => CommitOutcome(Outcome {
                     disposition: Disposition::Transferred,
                     range: Some([9, metadata.len()]),
                 }),
-                "ended" => CommitControl(Control::Cancelled { row: None }),
+                "ended" | "clear_joined" | "clear_exact" | "clear_next" | "clear_unended"
+                | "clear_superseded" => CommitControl(Control::Cancelled { row: None }),
                 _ => unreachable!(),
             };
-            if case == "ended" {
+            if matches!(&command, CommitControl(Control::Cancelled { .. })) {
                 store
                     .publish_effect(attempt.clone(), command, capture)
                     .await
@@ -1119,11 +1302,33 @@ async fn native_receipt_hold_warns_only_when_a_keyed_input_ends_unreceipted() {
         if expected == 1 {
             assert!(warnings[0].contains(&format!("user_msg_id={message}")));
             assert!(warnings[0].contains(&format!("channel_id={channel}")));
-            assert!(warnings[0].contains(if case == "ended" {
-                "status=Cancelled"
-            } else {
-                "status=Transferred"
-            }));
+            assert!(
+                warnings[0].contains(if matches!(case, "settled" | "clear_transferred") {
+                    "status=Transferred"
+                } else {
+                    "status=Cancelled"
+                })
+            );
+        }
+        let debug_cancellations: Vec<_> = content
+            .lines()
+            .filter(|line| {
+                line.contains("DEBUG")
+                    && line.contains("native membership receipt held")
+                    && line.contains("status=Cancelled")
+            })
+            .collect();
+        let parent = case.starts_with("clear_").then_some(940_000_000_905_469);
+        let joined = matches!(case, "clear_joined" | "clear_exact").then_some(message);
+        let debug_inputs: Vec<_> = parent.into_iter().chain(joined).collect();
+        assert_eq!(
+            debug_cancellations.len(),
+            debug_inputs.len(),
+            "{case}: {content}"
+        );
+        for (line, input) in debug_cancellations.iter().zip(debug_inputs) {
+            assert!(line.contains(&format!("user_msg_id={input}")));
+            assert!(line.contains(&format!("channel_id={channel}")));
         }
         receipt_note::held(channel, (None, 2), "snapshot", &"no message");
         let content = std::fs::read_to_string(log.path()).unwrap();

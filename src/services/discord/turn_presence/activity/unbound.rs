@@ -11,7 +11,7 @@ use crate::services::provider::ProviderKind;
 use crate::services::provider_hosting::channel_effective_tui_request;
 use crate::services::session_host::{
     HostKindMarker, HostWitness, SessionTargetEvidence, session_record_witness,
-    thread_host::{self, PolicyHost, reattach_route},
+    thread_host::{self, PolicyHost},
 };
 use crate::services::tui_o::{
     shadow::ShadowProvider,
@@ -136,7 +136,6 @@ struct HostReads<'a> {
     exact_key: &'a str,
     exact: &'a HostedLookup,
     canonical: &'a HostedLookup,
-    legacy_absence: bool,
     ended_legacy: bool,
     evidence: Result<SessionTargetEvidence, String>,
     marker: HostKindMarker,
@@ -198,7 +197,7 @@ fn host_scope_result(reads: HostReads<'_>) -> Scope {
     {
         return hold("key_witness_mismatch");
     }
-    if reads.exact != reads.canonical && !reads.legacy_absence {
+    if reads.exact != reads.canonical {
         return hold("exact_canonical_mismatch");
     }
     evidence.session_key = Some(key.clone());
@@ -470,17 +469,6 @@ fn registered_tui(config: &Config, channel: u64, provider: &ProviderKind) -> boo
             name == provider.as_str() && channel_effective_tui_request(config, binding, &name)
         })
 }
-fn local_registration(
-    config: &Config,
-    channel: u64,
-    registration: u64,
-    provider: &ProviderKind,
-) -> bool {
-    registered_tui(config, registration, provider)
-        && [channel, registration]
-            .iter()
-            .all(|channel| reattach_route(*channel).is_none())
-}
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod dormancy_hook_test_support;
@@ -489,7 +477,6 @@ pub mod dormancy_hook_test_support;
 mod tests;
 
 mod binding_metadata;
-pub mod cross_runtime_owners;
 pub mod herdr_bound;
 pub(super) mod hold_leaf;
 pub mod live;

@@ -443,19 +443,15 @@ pub(super) fn restart_drain_legacy(
     persistence: &QueuePersistenceContext,
 ) -> RestartDrainResult {
     state.last_persistence = Some(persistence.clone());
-    let read_only_v2 = pending_queue_file_path(
-        &persistence.provider,
-        &persistence.token_hash,
-        channel_id,
-    )
-    .and_then(|path| std::fs::read_to_string(path).ok())
-    .is_some_and(|content| {
-        matches!(
-            super::queued_head::compat::inspect(&content),
-            Ok(super::queued_head::compat::SnapshotRead::ReadOnlyV2(v2))
-                if !super::queued_head::compat::ownerless_v2_writable(&persistence.provider, &v2)
-        )
-    });
+    let read_only_v2 =
+        pending_queue_file_path(&persistence.provider, &persistence.token_hash, channel_id)
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .is_some_and(|content| {
+                matches!(
+                    super::queued_head::compat::inspect(&content),
+                    Ok(super::queued_head::compat::SnapshotRead::ReadOnlyV2(_))
+                )
+            });
     // Only a parsed V2 snapshot skips legacy writes; read/parse failures still take the checked
     // legacy path. Any legacy backlog must remain a restart failure rather than be lost on exit.
     let persistence_error = if read_only_v2 {

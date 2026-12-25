@@ -59,11 +59,6 @@ pub fn load_pending_queues_checked(
                 }
                 items
             }
-            SnapshotRead::ReadOnlyV2(snapshot)
-                if compat::ownerless_v2_writable(provider, &snapshot) =>
-            {
-                snapshot.items
-            }
             SnapshotRead::ReadOnlyV2(snapshot) => {
                 if snapshot.holds_input() {
                     recovery.quarantined.push((
@@ -87,10 +82,9 @@ pub fn load_pending_queues_checked(
 
 #[cfg(unix)]
 fn recover_v2(provider: &ProviderKind, snapshot: &SnapshotRead) -> bool {
-    !compat::ownerless(provider)
-        && (snapshot.v2_holds_input()
-            || snapshot.v2_owes_delay_notice()
-            || (*provider == ProviderKind::Claude && snapshot.v2_owes_source_ack()))
+    snapshot.v2_holds_input()
+        || snapshot.v2_owes_delay_notice()
+        || (*provider == ProviderKind::Claude && snapshot.v2_owes_source_ack())
 }
 
 pub fn boot_queue_channels(

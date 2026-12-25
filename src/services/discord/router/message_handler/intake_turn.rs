@@ -570,9 +570,8 @@ pub(super) async fn handle_text_message(
         )
         .await;
         #[cfg(unix)]
-        let recorded_candidate = owner.is_none().then(|| {
-            agy_recorded::candidate(shared, &provider, (channel_id, user_msg_id))
-        }).flatten();
+        let recorded_candidate =
+            agy_recorded::candidate(shared, &provider, (channel_id, user_msg_id));
         #[cfg(unix)]
         let recorded_selected = recorded_candidate.is_some();
         #[cfg(not(unix))]
@@ -648,7 +647,7 @@ pub(super) async fn handle_text_message(
                 });
             }
         };
-        if let Err(stopped) = replay_start::check(shared, &provider, &prepared.turn, &cancel_token).await {
+        if let Err(stopped) = replay_start::check(shared, &provider, &prepared.turn, &cancel_token, &mut start.owner).await {
             if recorded_selected {
                 clear_view("replay_start").await;
             }
@@ -658,9 +657,18 @@ pub(super) async fn handle_text_message(
             Ok(running) => running,
             #[cfg(unix)]
             Err(refused) => {
-                let deferred = replay_start::defer_unsettled_setup(
-                    http, shared, &refused.turn, &cancel_token, refused.elapsed, refused.error,
-                ).await;
+                let SetupRefused { turn, elapsed, error, owner } = refused;
+                let deferred = match owner {
+                    Some(owner) => {
+                        replay_start::settle_owner_setup(
+                            http, shared, &turn, &cancel_token, owner, error,
+                        ).await;
+                        Ok(IntakeExecution::Deferred)
+                    }
+                    None => replay_start::defer_unsettled_setup(
+                        http, shared, &turn, &cancel_token, elapsed, error,
+                    ).await,
+                };
                 if recorded_selected {
                     clear_view("agy_recorded_preflight").await;
                 }
@@ -931,6 +939,7 @@ pub(super) struct SetupRefused {
     pub turn: ExecutionContext,
     pub elapsed: std::time::Duration,
     pub error: SetupError,
+    pub owner: Option<OwnerTurn>,
 }
 #[cfg(not(unix))]
 pub(super) enum SetupRefused {}
@@ -939,6 +948,7 @@ pub(super) enum SetupRefused {}
 pub(super) struct RecordedTurn {
     channel: ChannelId,
     handoff: agy_recorded::Handoff,
+    owner: Option<OwnerTurn>,
     uploads: materialize::MaterializedUploads,
     shared: Arc<SharedData>,
 }
@@ -950,7 +960,7 @@ impl RecordedTurn {
         entry: agy_recorded::Start,
     ) -> Result<IntakeExecution, HeadlessTurnStartError> {
         let _uploads = self.uploads;
-        let result = Box::pin(self.handoff.run(self.shared, entry)).await;
+        let result = Box::pin(self.handoff.run(self.shared, entry, self.owner)).await;
         if let Err(error) = &result {
             tracing::warn!(channel_id = self.channel.get(), %error, "agy recorded turn did not settle");
         }
@@ -1264,6 +1274,7 @@ impl TurnStart<'_> {
                         turn,
                         elapsed: attempted.elapsed(),
                         error,
+                        owner,
                     });
                 }
             }
@@ -1294,6 +1305,7 @@ impl TurnStart<'_> {
             return Ok(Running::Recorded(Box::new(RecordedTurn {
                 channel,
                 handoff,
+                owner,
                 uploads,
                 shared: shared.clone(),
             })));

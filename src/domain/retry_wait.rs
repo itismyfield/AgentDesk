@@ -10,6 +10,7 @@ pub enum RetryCause {
     OwnLaunchTimeout { nonce: String },
     RootRecoveryHeld,
     IdleUnobserved,
+    AcpSetup,
 }
 
 impl RetryCause {
@@ -20,7 +21,7 @@ impl RetryCause {
             Self::PendingUnstarted { nonce } => Some((nonce, "unstarted")),
             Self::PendingUnproven { nonce } => Some((nonce, "unproven")),
             Self::OwnLaunchTimeout { nonce } => Some((nonce, "own_timeout")),
-            Self::RootRecoveryHeld | Self::IdleUnobserved => None,
+            Self::RootRecoveryHeld | Self::IdleUnobserved | Self::AcpSetup => None,
         }
     }
 
