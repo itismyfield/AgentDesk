@@ -156,3 +156,116 @@ async fn a_retry_debt_below_the_migration_floor_is_excluded_and_never_posted() {
     assert_eq!(writer.retry_local_for_test(Utc::now()).await, Step::Done);
     assert_eq!(harness.port.posts(), [fresh.payload]);
 }
+
+struct PostgresManaged;
+
+impl<W> crate::services::tui_o::repost::runner::RepostHook<W> for PostgresManaged {
+    fn turn<'a>(
+        &'a mut self,
+        _: &'a mut W,
+    ) -> crate::services::tui_o::repost::runner::Turned<'a, ()> {
+        Box::pin(async {})
+    }
+
+    fn original(
+        &mut self,
+        _: u64,
+        _: crate::services::tui_o::store::ledger::PieceRecord,
+    ) -> crate::services::tui_o::repost::runner::Turned<
+        '_,
+        crate::services::tui_o::repost::admission::OriginalGate,
+    > {
+        Box::pin(async { crate::services::tui_o::repost::admission::OriginalGate::SendPgManaged })
+    }
+
+    fn receipts(
+        &mut self,
+    ) -> crate::services::tui_o::repost::runner::Turned<
+        '_,
+        crate::services::tui_o::repost::projection::ReceiptOverlay,
+    > {
+        Box::pin(async { crate::services::tui_o::repost::projection::ReceiptOverlay::Disabled })
+    }
+}
+
+#[tokio::test]
+async fn an_unsent_managed_answer_stays_first_in_the_queue_with_its_reply() {
+    use crate::services::tui_o::writer::reply_anchor::ReplyRef;
+
+    let harness = Harness::new();
+    harness.gate.acquired();
+    (harness.port.replies.lock().unwrap()).extend([Reply::NotSent, Reply::Created]);
+    let Derived::Piece(mut answer) = piece("answer", "answer") else {
+        unreachable!()
+    };
+    answer.reply = Some(ReplyRef::Fixed(4242));
+    let answer = Derived::Piece(answer);
+    let managed = || {
+        harness
+            .writer()
+            .with_repost(Some(Box::new(PostgresManaged)))
+    };
+    let mut writer = managed();
+    for _ in 0..3 {
+        assert_eq!(writer.deliver(&answer).await, Step::LeaseBusy);
+        assert!(!writer.is_stopped());
+        assert_eq!(harness.port.posts().len(), 1);
+    }
+    drop(writer);
+
+    age_ledger_past_resend_wait(&harness);
+
+    let mut writer = managed();
+    for _ in 0..2 {
+        assert_eq!(writer.deliver(&answer).await, Step::Done);
+        assert_eq!(
+            outcome(&mut writer, "answer"),
+            Some(PieceOutcome::Posted(1000))
+        );
+    }
+    assert_eq!(harness.port.posts(), ["answer", "answer"]);
+    assert_eq!(harness.port.history.lock().unwrap().len(), 1);
+    assert_eq!(
+        *harness.port.reply_to.lock().unwrap(),
+        [Some(4242), Some(4242)]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unsent_local_retry_keeps_the_single_counted_retry_across_restarts() {
+    let _guard = crate::config::TestRuntimeRootGuard::new();
+    let mut posts = Vec::new();
+    for notice in [false, true] {
+        let harness = Harness::new();
+        harness.gate.acquired();
+        harness.port.say(BOT + 1, "readable");
+        (harness.port.replies.lock().unwrap()).extend([
+            Reply::Unsent,
+            Reply::NotSent,
+            Reply::Unsent,
+            Reply::Unsent,
+        ]);
+        let (_binding, item) = if notice {
+            let (binding, input) = super::input_notice_transport::materialized_notice_in(
+                &harness, "input", "input", true,
+            );
+            (Some(binding), Derived::Piece(input))
+        } else {
+            (None, piece("answer", "answer"))
+        };
+        assert_eq!(harness.writer().deliver(&item).await, Step::Done);
+        for _ in 0..4 {
+            let mut writer = harness.writer();
+            let later = Utc::now() + chrono::Duration::days(1);
+            assert_eq!(writer.retry_local_for_test(later).await, Step::Done);
+            assert!(!writer.is_stopped());
+            assert_eq!(writer.store().ledger().violation(), None);
+        }
+        posts.push(harness.port.posts().len());
+    }
+    assert_eq!(
+        posts,
+        [3, 3],
+        "one POST, one that never left and one counted retry, for a body and an input notice"
+    );
+}

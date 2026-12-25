@@ -1,7 +1,7 @@
 //! Selects independent notice retries without putting their debt in the Body barrier.
 
 use super::super::pieces::PieceWork;
-use super::{LedgerState, LocalRetryMark, Pending};
+use super::{LedgerState, Pending};
 use crate::services::tui_o::shadow::UnitKind;
 
 pub(super) fn is_notice(piece: &PieceWork) -> bool {
@@ -20,14 +20,7 @@ pub(super) fn after_first<'a>(
         .filter_map(move |serial| super::pending_at(ledger, serial))
 }
 
-pub(super) fn for_notice(
-    ledger: &LedgerState,
-    piece: &PieceWork,
-    mark: Option<&LocalRetryMark>,
-) -> Option<Pending> {
-    let serial = match mark {
-        Some(LocalRetryMark::Attempt { root_serial }) => *root_serial,
-        _ => ledger.latest_piece(&piece.unit_key, piece.index)?.0,
-    };
+pub(super) fn for_notice(ledger: &LedgerState, piece: &PieceWork) -> Option<Pending> {
+    let (serial, _) = ledger.latest_piece(&piece.unit_key, piece.index)?;
     super::pending_at(ledger, serial)
 }

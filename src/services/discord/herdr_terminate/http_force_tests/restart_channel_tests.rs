@@ -3,6 +3,7 @@ use crate::services::discord::commands::{SayProbe, restart_channel_probed_for_te
 use crate::services::discord::commands::{
     probe_restart_seed_admitted_for_tests, probe_restart_seed_for_tests, restart_channel_for_tests,
 };
+use crate::services::discord::previous_provider_session;
 use crate::services::discord::queue_io::cancel_backstop_test_support as wake_probe;
 
 use crate::services::discord::queue_io::input_owner::restart_gate;
@@ -911,7 +912,7 @@ async fn clear_before_seed(
     ));
     let replies = text_clear(&node).await;
     assert!(
-        matches!(replies.as_slice(), [reply] if reply.contains("대기 메시지 0건을 비웠어요.")),
+        matches!(replies.as_slice(), [reply] if reply.contains("세션을 초기화했어요.") && !reply.contains("대기 메시지")),
         "{replies:?}"
     );
     assert_eq!(
@@ -1304,6 +1305,8 @@ fn resume_closes_herdr_and_pins_the_exact_previous_or_named_source_pg() {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             let bytes = format!("{}\n", json!({"type":"user","sessionId":sid,"cwd":cwd}));
             std::fs::write(&path, &bytes).unwrap();
+            std::fs::File::open(&path).unwrap()
+                .set_modified(std::time::SystemTime::now() - Duration::from_secs(3 * 86_400)).unwrap();
             let meta = std::fs::metadata(&path).unwrap();
             let source = events::SourceId {
                 session_id: sid.into(), path, dev: meta.dev(), ino: meta.ino(),
@@ -1407,6 +1410,27 @@ fn resume_closes_herdr_and_pins_the_exact_previous_or_named_source_pg() {
         assert_eq!(named.target_session_id, SELECTOR);
         assert_eq!(named.target_cwd, current.to_str().unwrap());
         assert_eq!(node.effects(&rig).await.closes(), 1);
+        let transition = node.shared.session_transition_locks.acquire(channel()).await.unwrap();
+        let (mut session, mut memento, mut reason) = (Some(SELECTOR.to_owned()), true, "resume");
+        let restarted_fresh = previous_provider_session::expire_before_resume(
+            &node.shared,
+            &ProviderKind::Claude,
+            channel(),
+            previous_provider_session::ExpiryTarget {
+                mode: crate::services::turn_host::ExecutionMode::Interactive,
+                cwd: &named.target_cwd,
+                key: Some(&node.key),
+                logical: Some(logical),
+                transition: &transition,
+                current: None,
+                queued: None,
+            },
+            (&mut session, &mut memento, &mut reason),
+        )
+        .await;
+        assert_eq!(restarted_fresh, Ok(false), "a picked three-day-old conversation keeps its session");
+        assert_eq!(session.as_deref(), Some(SELECTOR));
+        drop(transition);
         assert!(!tmux.take_calls().iter().any(|call| call.starts_with("kill-session")));
         assert!(mock.unhandled.lock().unwrap().is_empty());
         server.abort();
@@ -1519,6 +1543,11 @@ fn resume_agy_channel(test: &str, unhosted: bool) {
             .await
             .unwrap();
 
+        let offered = crate::services::discord::commands::session_choices(
+            &node.shared, &provider, channel(), "", std::time::Instant::now() + WAIT,
+        )
+        .await;
+        assert_eq!(offered, Some(vec![("기록된 대화 · own".into(), conversation.to_string())]));
         let resumed = resume(ResumePreviousOptions::default()).await.unwrap();
         let other = Some("01234567-1234-4123-8123-0123456789ab".into());
         assert!(resume(ResumePreviousOptions { session_id: other, cwd: None }).await.is_err());

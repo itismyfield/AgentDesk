@@ -83,7 +83,7 @@ async fn worker_loop(
     snapshot_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     retention_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
-    let mut last_pressure_log = Instant::now() - crate::db::postgres::BACKPRESSURE_LOG_THROTTLE;
+    let mut last_pressure_log: Option<Instant> = None;
 
     loop {
         tokio::select! {
@@ -130,7 +130,7 @@ async fn worker_loop(
 
 fn deferrable_flush_should_yield(
     runtime: &Arc<ObservabilityRuntime>,
-    last_pressure_log: &mut Instant,
+    last_pressure_log: &mut Option<Instant>,
     what: &str,
 ) -> bool {
     let handles = storage_handles(runtime);
@@ -140,9 +140,11 @@ fn deferrable_flush_should_yield(
     if !crate::db::postgres::background_should_yield(pool) {
         return false;
     }
-    if last_pressure_log.elapsed() >= crate::db::postgres::BACKPRESSURE_LOG_THROTTLE {
+    if last_pressure_log
+        .is_none_or(|at| at.elapsed() >= crate::db::postgres::BACKPRESSURE_LOG_THROTTLE)
+    {
         tracing::debug!("[observability] yielding {what} flush to foreground under pool pressure");
-        *last_pressure_log = Instant::now();
+        *last_pressure_log = Some(Instant::now());
     }
     true
 }

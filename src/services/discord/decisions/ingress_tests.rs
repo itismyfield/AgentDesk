@@ -6,8 +6,7 @@ use crate::db::test_postgres_db::TestPostgresDb;
 /// Makes the guard's last read old enough to be read again.
 fn age(forums: &Forums) {
     let mut read = forums.0.lock().unwrap();
-    let old = Instant::now().checked_sub(REFRESH * 2).unwrap();
-    read.as_mut().unwrap().0 = old;
+    read.as_mut().unwrap().0 = Instant::now();
 }
 
 /// Only a ready or configured forum is guarded; one recorded later is known at the next read,
