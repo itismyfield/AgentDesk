@@ -736,7 +736,7 @@ async fn ci_evidence(
            AND r.executor->>'type' = 'tool' AND r.verdict->'report'->>'status' = 'ok'
            AND jsonb_typeof(r.verdict->'report'->'measures'->'required_failed') = 'number'
            AND r.verdict->'report'->'measures'->'required_failed' > '0'::jsonb
-           AND r.settled_at BETWEEN $4 - INTERVAL '24 hours' AND $4
+           AND r.settled_at BETWEEN $4::TIMESTAMPTZ - INTERVAL '24 hours' AND $4
            AND t.test = ANY($3) ORDER BY t.test, r.settled_at DESC",
     )
     .bind(repo)
