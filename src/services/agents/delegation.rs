@@ -963,7 +963,7 @@ fn clip(text: &str, limit: usize) -> (String, bool) {
     (cut, clipped)
 }
 
-pub(crate) fn request_title(prompt: &str) -> String {
+pub fn request_title(prompt: &str) -> String {
     let masked = crate::domain::tool_text::redact_sensitive_for_placeholder(prompt);
     let masked = without_secrets(&masked);
     let first_line = masked.trim().lines().next().unwrap_or_default();
