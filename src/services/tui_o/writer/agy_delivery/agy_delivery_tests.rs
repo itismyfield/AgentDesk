@@ -638,8 +638,8 @@ async fn agy_repeated_image_reads_post_once_across_delivery_restart() {
     live.capture(root, &output, None).unwrap();
     live.drain_all(&wire, &Delivery).await.unwrap();
     let posted = contents(&wire);
-    assert_eq!(posted.len(), 3);
-    assert!(posted[0].contains('✓') && posted[2].contains('✓'));
+    assert_eq!(posted.len(), 2);
+    assert!(posted[0].contains("Read ×2") && posted[0].contains('✓'));
     assert!(posted[1].contains(".png"));
     assert_eq!(*wire.attachments.lock().unwrap(), [png.to_vec()]);
 }
@@ -749,9 +749,9 @@ async fn agy_unconfirmed_image_does_not_hold_the_rest_of_the_turn() {
     assert_eq!(
         ends,
         [
-            ("refused", true, 2, 1, 1, 1),
+            ("refused", true, 1, 1, 1, 1),
             ("lost", true, 0, 1, 1, 1),
-            ("interrupted", true, 2, 1, 1, 1),
+            ("interrupted", true, 1, 1, 1, 1),
         ]
     );
 }
@@ -885,12 +885,20 @@ async fn acp_display_switches_survive_replay_and_post_only_finished_thoughts() {
     let pending = observe();
     assert_eq!(pending.len(), 1);
     assert!(pending[0].1.ends_with('?'));
+    output.tools.insert("second".into(), tool());
+    output.activity.push((0, Activity::Tool("second".into())));
+    live.capture(root, &output, None).unwrap();
+    live.drain_all(&wire, &Delivery).await.unwrap();
+    let grouped = observe();
+    assert_eq!(grouped.len(), 1);
+    assert_eq!(grouped[0].0, pending[0].0);
+    assert_eq!(grouped[0].1.matches('?').count(), 2);
     drop(live);
 
     ToolCardSwitch::Thinking.set(root, 7, true, 456).unwrap();
     ToolCardSwitch::Tool.set(root, 7, false, 456).unwrap();
     let mut live = LiveReplay::open_recorded(root, &gate, epoch, lease, execution, None).unwrap();
-    output.tools.get_mut("visible").unwrap().status = Some("completed".into());
+    output.tools.get_mut("second").unwrap().status = Some("completed".into());
     output.tools.insert("hidden".into(), tool());
     output.activity.extend([
         (0, Activity::Tool("hidden".into())),
@@ -901,6 +909,7 @@ async fn acp_display_switches_survive_replay_and_post_only_finished_thoughts() {
     let completed = observe();
     assert_eq!(completed.len(), 1);
     assert_eq!(completed[0].0, pending[0].0);
+    assert_eq!(completed[0].1.lines().count(), 2);
     assert!(completed[0].1.ends_with('✓'));
 
     ToolCardSwitch::Tool.set(root, 7, true, 456).unwrap();
@@ -919,7 +928,7 @@ async fn acp_display_switches_survive_replay_and_post_only_finished_thoughts() {
     assert_eq!(published.len(), 2);
     assert_eq!(published[0], completed[0]);
     assert_eq!(published[1].1, "-# 💭 생각\ndisplay summary");
-    assert_eq!(wire.edits.load(Ordering::Relaxed), 1);
+    assert_eq!(wire.edits.load(Ordering::Relaxed), 2);
     drop(config);
 }
 
@@ -943,6 +952,7 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
     let port = Wire::default();
     let effects = Effects::default();
     let revision = |text: &str| RenderedActivity {
+        tool_end: None,
         ordinal: 0,
         piece: 0,
         body_offset: 0,
@@ -1107,6 +1117,7 @@ async fn clear_discards_only_unposted_changes_of_the_retired_execution() {
     let execution = Uuid::new_v4();
     let successor = Uuid::new_v4();
     let card = |ordinal, text: &str| RenderedActivity {
+        tool_end: None,
         ordinal,
         piece: 0,
         body_offset: 0,
@@ -1262,6 +1273,7 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
         .unwrap();
         live.queue(
             crate::services::agy_acp::relay::output::RenderedActivity {
+                tool_end: None,
                 ordinal: 0,
                 piece: 0,
                 body_offset: 0,
@@ -1293,6 +1305,7 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
         .unwrap();
         live.queue(
             crate::services::agy_acp::relay::output::RenderedActivity {
+                tool_end: None,
                 ordinal: 0,
                 piece: 0,
                 body_offset: 0,
@@ -1556,6 +1569,7 @@ async fn one_boot_pass_closes_an_orphan_before_the_pool_takes_back_its_connectio
     .unwrap()
     .queue(
         crate::services::agy_acp::relay::output::RenderedActivity {
+            tool_end: None,
             ordinal: 0,
             piece: 0,
             body_offset: 0,
@@ -3378,6 +3392,7 @@ async fn lost_activity_card_is_posted_again_once_after_history_proves_it_absent(
     let mut live =
         LiveReplay::reserve_recorded(root.path(), &gate, epoch, lease, source, None).unwrap();
     let card = |ordinal, payload: &str| RenderedActivity {
+        tool_end: None,
         ordinal,
         piece: 0,
         body_offset: 0,

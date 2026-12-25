@@ -175,6 +175,8 @@ pub(crate) struct Card {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<CardImage>,
     pub ordinal: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_end: Option<usize>,
     pub piece: usize,
     pub body_offset: usize,
     pub payload: String,

@@ -16,7 +16,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::{Entry, Record};
-use crate::domain::tool_summary::{class, text as safe_text, tool_key};
+use crate::domain::tool_summary::{class, shell_comment_split, text as safe_text, tool_key};
 use crate::services::agy_acp::{
     dialect::Dialect,
     model::ModelOptions,
@@ -25,7 +25,7 @@ use crate::services::agy_acp::{
     wire::{self, SessionUpdate},
 };
 pub use crate::services::agy_acp::{model::SelectedModel, wire::StopReason};
-use crate::services::tui_o::writer::{render_activity_thought, render_activity_tool};
+use crate::services::tui_o::writer::{ActivityTools, render_activity_thought};
 use crate::services::turn_summary_line::{self, Footer, Model, Outcome, quota::Quota};
 
 #[derive(Debug, Deserialize)]
@@ -138,6 +138,29 @@ impl Tool {
         }
     }
 
+    fn merge_agy(&mut self, raw: &Value) {
+        if let Some(summary) = raw["toolSummary"].as_str().filter(|s| !s.trim().is_empty()) {
+            self.input
+                .insert("toolSummary".into(), wire::bounded(summary).into());
+        }
+        if let Some(start) = raw["StartLine"].as_u64().filter(|n| *n > 0) {
+            self.input.insert("offset".into(), start.into());
+        }
+        if let Some(end) = raw["EndLine"].as_u64() {
+            self.input.insert("EndLine".into(), end.into());
+        }
+        let edit = |v: &Value| json!({"old_string":v["Target"],"new_string":v["Replacement"]});
+        if let Some(edits) = raw["Edits"].as_array().filter(|a| !a.is_empty()) {
+            self.input
+                .insert("edits".into(), edits.iter().map(edit).collect());
+        }
+        for (source, key) in [("Target", "old_string"), ("Replacement", "new_string")] {
+            if let Some(text) = raw[source].as_str() {
+                self.input.insert(key.into(), text.into());
+            }
+        }
+    }
+
     fn merge(&mut self, call: ToolCall<'_>, update: &Value) {
         let native = native_command_with_exit(
             &ToolCall {
@@ -198,7 +221,15 @@ impl Tool {
         })
     }
 
-    fn card(&self, name: &str) -> String {
+    pub(crate) fn visible(&self) -> bool {
+        !(self.name.is_none() && self.steps_only
+            || self
+                .card_name()
+                .is_some_and(|name| tool_key(name) == "update_steps"))
+    }
+
+    fn card(&self, cards: &mut ActivityTools) {
+        let name = self.card_name().unwrap_or_default();
         let location = self.locations.first().filter(|_| self.locations.len() == 1);
         let mut input = json!({
             "ServerName": self.mcp_server,
@@ -214,6 +245,23 @@ impl Tool {
         });
         if let Some(fields) = input.as_object_mut() {
             fields.extend(self.input.clone());
+            if let Some(end) = fields.remove("EndLine").and_then(|v| v.as_u64())
+                && let Some(start) = fields.get("offset").and_then(Value::as_u64)
+                && start > 0
+                && end >= start
+            {
+                fields.insert("limit".into(), (end - start + 1).into());
+            }
+            if let Some(summary) = fields.remove("toolSummary")
+                && class(name) == "Bash"
+                && self
+                    .command
+                    .as_deref()
+                    .and_then(shell_comment_split)
+                    .is_none()
+            {
+                fields.insert("description".into(), summary);
+            }
         }
         let status = match self.status.as_deref() {
             Some("completed") => '✓',
@@ -221,7 +269,7 @@ impl Tool {
             Some("cancelled" | "canceled") => '·',
             _ => '?',
         };
-        render_activity_tool(name, &input.to_string(), self.cwd.as_deref(), status)
+        cards.push(name, &input.to_string(), self.cwd.as_deref(), status);
     }
 }
 
@@ -236,6 +284,7 @@ pub enum Activity {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RenderedActivity {
     pub ordinal: usize,
+    pub tool_end: Option<usize>,
     pub piece: usize,
     pub body_offset: usize,
     pub payload: String,
@@ -387,6 +436,7 @@ impl TurnOutput {
         &self,
         finished: bool,
         posted: &BTreeSet<usize>,
+        join: impl Fn(usize, usize) -> bool,
         speech: impl Fn(usize, usize, &str) -> Vec<RenderedActivity>,
     ) -> Vec<RenderedActivity> {
         let say = |ordinal: usize, mut start: usize, end: usize| {
@@ -426,6 +476,7 @@ impl TurnOutput {
             if ordinal >= end {
                 break;
             }
+            let mut tool_end = None;
             let payloads = match item {
                 Activity::Thought(text) => {
                     let mut block = text.clone();
@@ -441,22 +492,40 @@ impl TurnOutput {
                 Activity::Message => Vec::new(),
                 Activity::Plan => vec![self.plan.clone()],
                 Activity::Tool(id) => {
-                    let Some(tool) = self.tools.get(id) else {
+                    let Some(tool) = self.tools.get(id).filter(|t| t.visible()) else {
                         continue;
                     };
-                    match tool.card_name() {
-                        _ if tool.name.is_none() && tool.steps_only => continue,
-                        Some(name) if tool_key(name) == "update_steps" => continue,
-                        None if !finished && tool.title.as_deref().is_none_or(str::is_empty) => {
-                            return rendered;
-                        }
-                        name => vec![tool.card(name.unwrap_or_default())],
+                    let pending = |t: &Tool| {
+                        !finished
+                            && t.card_name().is_none()
+                            && t.title.as_deref().is_none_or(str::is_empty)
+                    };
+                    if pending(tool) {
+                        return rendered;
                     }
+                    let mut cards = ActivityTools::default();
+                    tool.card(&mut cards);
+                    while self.dialect == Dialect::Agy
+                        && !cards.full()
+                        && let Some(&(next, (offset, Activity::Tool(id)))) = activity.peek()
+                        && offset == body_offset
+                    {
+                        if let Some(tool) = self.tools.get(id).filter(|t| t.visible()) {
+                            if pending(tool) || !join(ordinal, next) {
+                                break;
+                            }
+                            tool.card(&mut cards);
+                            tool_end = Some(next);
+                        }
+                        activity.next();
+                    }
+                    vec![cards.render()]
                 }
             };
             rendered.extend(payloads.into_iter().enumerate().map(|(piece, payload)| {
                 RenderedActivity {
                     ordinal,
+                    tool_end,
                     piece,
                     body_offset: *body_offset,
                     payload,
@@ -583,6 +652,7 @@ impl TurnOutput {
                     tool.merge(call, data);
                     tool.merge_stream(&stream, data);
                 } else {
+                    tool.merge_agy(call.raw_input);
                     tool.merge(call, data);
                     if !history {
                         tool.record_status();
