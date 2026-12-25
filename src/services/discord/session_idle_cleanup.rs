@@ -627,7 +627,7 @@ async fn idle_agy_selector(
 }
 
 #[cfg(unix)]
-pub(super) fn agy_delivery_idle(shared: &SharedData, channel: ChannelId) -> bool {
+pub fn agy_delivery_idle(shared: &SharedData, channel: ChannelId) -> bool {
     crate::services::agy_acp::recorded_steering::active(channel.get()).is_none()
         && !crate::services::tui_o::writer::agy_delivery::custody_open(channel.get())
         && !shared.delivery_lease(channel).is_held()
