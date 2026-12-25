@@ -33,6 +33,7 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
             );
             boot_catch_up(
                 &http_for_tmux,
+                &ctx_for_kickoff.cache,
                 &shared_for_tmux2,
                 &provider_for_restore,
                 register_candidates,
