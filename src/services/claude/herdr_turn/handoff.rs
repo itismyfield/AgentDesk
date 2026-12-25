@@ -316,7 +316,7 @@ pub(super) fn launch_planned(
 ) -> Result<Attached, String> {
     let host = ports.launch_host().ok_or("herdr turn: no launch host")?;
     let turn = &HerdrTurn {
-        force_fresh: turn.force_fresh || child.is_some(),
+        force_fresh: turn.force_fresh || child.as_ref().is_some_and(|(plan, _)| !plan.resumes()),
         ..turn.clone()
     };
     launch_on(turn, runtime, ports, child, &|launch, prepare, resume| {

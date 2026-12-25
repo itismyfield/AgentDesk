@@ -65,18 +65,13 @@ pub(super) fn resolve_thread_role_binding(
     channel_name: Option<&str>,
     thread_parent: Option<&(ChannelId, Option<String>)>,
 ) -> ResolvedThreadRoleBinding {
-    let direct = settings::resolve_role_binding(channel_id, channel_name);
-    if direct.is_some() {
-        return ResolvedThreadRoleBinding::direct(direct);
-    }
-    let inherited =
-        inheritable_thread_parent(thread_parent).and_then(|(parent_id, parent_name)| {
-            settings::resolve_role_binding(*parent_id, parent_name.as_deref())
-                .map(|binding| (binding, *parent_id))
-        });
+    let settings = settings::SettingsChannel::under(channel_id, channel_name, thread_parent);
+    let role_binding = settings::resolve_role_binding(&settings);
     ResolvedThreadRoleBinding {
-        role_binding: inherited.as_ref().map(|(binding, _)| binding.clone()),
-        inherited_parent: inherited.map(|(_, parent)| parent),
+        inherited_parent: settings
+            .inherited_parent()
+            .filter(|_| role_binding.is_some()),
+        role_binding,
     }
 }
 pub(super) fn resolve_thread_workspace(
