@@ -398,8 +398,10 @@ async fn boot_recovery_releases_prioritized_channel_before_slow_peer_finishes() 
             continue_scan.await.unwrap();
         }),
     ));
+    let gateway = serenity::cache::Cache::new();
     let recovery = discord::catch_up::boot_catch_up_with_api(
         &http,
+        &gateway,
         &fx.shared,
         &fx.provider,
         register_candidates,

@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock};
 
-use poise::serenity_prelude::ChannelId;
+use poise::serenity_prelude::{ChannelId, cache::Cache};
 
 use super::api::CatchUpDiscordApi;
 use super::clock::{CatchUpClock, SYSTEM_CLOCK};
@@ -14,6 +14,7 @@ pub(in crate::services::discord) type RegisterCandidates =
 // Retry inputs and the clock share the sweep's lifetime.
 pub(super) struct CatchUpDeps<'a, A: CatchUpDiscordApi + ?Sized> {
     pub(super) boot: Option<RegisterCandidates>,
+    pub(super) gateway: Option<&'a Cache>,
     pub(super) api: &'a A,
     pub(super) shared: &'a Arc<SharedData>,
     pub(super) provider: &'a ProviderKind,
@@ -30,6 +31,7 @@ impl<'a, A: CatchUpDiscordApi + ?Sized> CatchUpDeps<'a, A> {
     pub(super) fn new(api: &'a A, shared: &'a Arc<SharedData>, provider: &'a ProviderKind) -> Self {
         Self {
             boot: None,
+            gateway: None,
             api,
             shared,
             provider,
@@ -53,6 +55,12 @@ impl<'a, A: CatchUpDiscordApi + ?Sized> CatchUpDeps<'a, A> {
     ) -> Self {
         self.pending_retry_channels = pending_retry_channels;
         self
+    }
+
+    pub(super) fn retry_owed(&self, channel: ChannelId) -> bool {
+        self.retry_checkpoints.contains_key(&channel)
+            || self.shared.catch_up_retry_pending.contains_key(&channel)
+            || self.shared.catch_up_scan_in_progress.contains_key(&channel)
     }
 
     #[cfg(test)]
