@@ -106,19 +106,17 @@ fn prompt_secretary_answers(role: &str, provider: &str) -> Result<(), String> {
     let path = crate::services::agent_prompt::resolve_agent_prompt_path(role, Some(provider))
         .ok_or("cannot determine runtime root")?;
     let saved = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let Some((_, mut answers)) = secretary::read(&saved) else {
+    let Some((_, answers)) = secretary::read(&saved) else {
         println!("  {role}: 직접 고친 비서 응대 설정은 그대로 둡니다.");
         return Ok(());
     };
     println!("\n  {role}: 비서가 답하는 방식 (Enter: [ ] 안의 값 그대로, -: 비우기)");
-    for ([_, label, example, ..], answer) in secretary::FORMAT.questions.iter().zip(&mut answers) {
-        match prompt_line(&format!("    {label} (예: {example}) [{answer}]: ")).as_str() {
-            "" => {}
-            "-" => answer.clear(),
-            input => *answer = input.to_owned(),
-        }
-    }
-    secretary::save(&path, &secretary::render(&answers))
+    let questions = secretary::QUESTIONS.iter().zip(&answers);
+    let changes = questions.map(|([_, label, example, ..], answer)| {
+        let input = prompt_line(&format!("    {label} (예: {example}) [{answer}]: "));
+        (!input.is_empty()).then(|| if input == "-" { String::new() } else { input })
+    });
+    secretary::save(&path, &saved, &changes.collect::<Vec<_>>())
 }
 
 fn prompt_yes_no(msg: &str, default: bool) -> bool {
@@ -1088,8 +1086,8 @@ mod tests {
             };
             let before = assembled();
             assert!(before.contains("- role: assistant"), "{before}");
-            let answers = answers.map(str::to_owned);
-            secretary::save(&path, &secretary::render(&answers)).unwrap();
+            let answers = answers.map(|answer| Some(answer.to_owned()));
+            secretary::save(&path, "", &answers).unwrap();
             let after = assembled();
             assert_eq!(after == before, lines.is_empty());
             assert!(after.contains(&lines.join("\n")), "{after}");

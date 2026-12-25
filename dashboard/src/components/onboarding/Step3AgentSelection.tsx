@@ -5,8 +5,7 @@ import { Select } from "../../kit/free/select-clean";
 import { Cap, cn } from "../common/KitPrimitives";
 import type { AgentDef, AgentKind } from "../onboardingDraft";
 import { SELECT_TOKEN_CLASS } from "../settings/SettingsPrimitives";
-import { readSecretaryAnswers, writeSecretaryAnswers } from "./secretaryAnswers";
-import { questions } from "./secretaryAnswers.json";
+import questions from "./secretaryAnswers.json";
 import { TEMPLATES } from "./templates";
 import {
   ChecklistPanel,
@@ -55,22 +54,22 @@ interface Step3AgentSelectionProps {
 }
 
 type SecretaryAnswerFieldsProps = Pick<Step3AgentSelectionProps, "borderInput" | "inputStyle" | "tr"> &
-  { agent: AgentDef; setPrompt: (id: string, prompt: string) => void };
+  { agent: AgentDef; change: (id: string, next: Partial<AgentDef>) => void };
 
-function SecretaryAnswerFields({ agent, borderInput, inputStyle, setPrompt, tr }: SecretaryAnswerFieldsProps) {
-  const answers = readSecretaryAnswers(agent.prompt)?.answers;
+function SecretaryAnswerFields({ agent, borderInput, change, inputStyle, tr }: SecretaryAnswerFieldsProps) {
+  const answers = agent.secretaryAnswers;
   return (
     <fieldset disabled={!answers} className="m-0 grid min-w-0 grid-cols-1 gap-2 border-0 p-0 pb-4 sm:grid-cols-2">
       <legend className="mb-2 p-0"><Cap>{answers
         ? tr("비서가 답하는 방식이에요. 비워 둬도 돼요.", "How the secretary responds. You can leave these empty.")
-        : tr("시스템 프롬프트에서 직접 고친 구역이라 여기서는 바꿀 수 없어요.", "This section was edited by hand in the system prompt, so it cannot be changed here.")}</Cap></legend>
+        : tr("저장한 답을 읽지 못해 지금은 바꿀 수 없어요. 종류를 다시 골라 보고, 역할 프롬프트에서 직접 고친 구역이면 그곳에서 바꿔 주세요.", "The saved answers could not be read, so they cannot be changed now. Choose the kind again, or edit the role prompt if you changed this section by hand.")}</Cap></legend>
       {questions.map(([open, ko, exampleKo, en, exampleEn], index) => (
         <label key={open} className="flex min-w-0 flex-col gap-1">
           <Cap>{tr(ko, en)}</Cap>
           <input type="text" className={inputStyle} style={{ borderColor: borderInput }}
             placeholder={tr(`예: ${exampleKo}`, `e.g. ${exampleEn}`)} value={answers?.[index] ?? ""}
-            onChange={(event) => setPrompt(agent.id, writeSecretaryAnswers(agent.prompt,
-              answers?.map((answer, at) => (at === index ? event.target.value : answer))))} />
+            onChange={(event) => change(agent.id, { secretaryAnswers:
+              answers?.map((answer, at) => (at === index ? event.target.value : answer)) })} />
         </label>
       ))}
     </fieldset>
@@ -111,8 +110,8 @@ export function Step3AgentSelection({
   tr,
 }: Step3AgentSelectionProps) {
   const promptId = useId();
-  const setPrompt = (id: string, prompt: string) =>
-    setAgents((current) => current.map((candidate) => (candidate.id === id ? { ...candidate, prompt } : candidate)));
+  const change = (id: string, next: Partial<AgentDef>) =>
+    setAgents((current) => current.map((candidate) => (candidate.id === id ? { ...candidate, ...next } : candidate)));
   const customFields = [
     [tr("에이전트 이름", "Agent name"), customName, setCustomName],
     [tr("한 줄 설명", "Brief description"), customDesc, setCustomDesc],
@@ -183,7 +182,7 @@ export function Step3AgentSelection({
                     />
                   </div>
                   {agent.kind === "secretary" && (
-                    <SecretaryAnswerFields {...{ agent, borderInput, inputStyle, setPrompt, tr }} />
+                    <SecretaryAnswerFields {...{ agent, borderInput, change, inputStyle, tr }} />
                   )}
                   {open && (
                     <div className="flex min-w-0 flex-col gap-2 pb-4">
@@ -202,7 +201,7 @@ export function Step3AgentSelection({
                           `System prompt for ${agent.nameEn || agent.name}`,
                         )}
                         value={agent.prompt}
-                        onChange={(event) => setPrompt(agent.id, event.target.value)}
+                        onChange={(event) => change(agent.id, { prompt: event.target.value })}
                         rows={6}
                         className={cn(inputStyle, "resize-y leading-5")}
                         style={{ borderColor: borderInput }}

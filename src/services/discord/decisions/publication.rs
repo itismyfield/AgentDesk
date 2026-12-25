@@ -195,8 +195,7 @@ pub(super) async fn reconcile(
         let route = Route::ChannelArchivedPublicThreads { channel_id: forum };
         let page = Request::new(route, LightMethod::Get).params(Some(params));
         let page = admitted(http.fire::<ArchivedPublicPage>(page)).await?;
-        let archived_at =
-            |thread: &discord::GuildChannel| thread.thread_metadata?.archive_timestamp;
+        let archived_at = |t: &discord::GuildChannel| t.thread_metadata?.archive_timestamp;
         let oldest = page.threads.iter().filter_map(archived_at).min();
         threads.extend(page.threads);
         match oldest {

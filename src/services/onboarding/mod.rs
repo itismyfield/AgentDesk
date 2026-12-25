@@ -98,6 +98,9 @@ struct OnboardingDraftAgent {
     #[cfg_attr(feature = "dashboard-ts", ts(optional))]
     #[serde(skip_serializing_if = "Option::is_none")]
     kind: Option<OnboardingAgentKind>,
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    secretary_answers: Option<Vec<Option<String>>>,
 }
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
@@ -599,6 +602,7 @@ pub struct ChannelMapping {
     pub kind: Option<OnboardingAgentKind>,
     pub description: Option<String>,
     pub system_prompt: Option<String>,
+    pub secretary_answers: Option<Vec<Option<String>>>,
     pub category: Option<String>,
 }
 
@@ -621,6 +625,7 @@ struct ResolvedChannelMapping {
     kind: Option<OnboardingAgentKind>,
     description: Option<String>,
     system_prompt: Option<String>,
+    secretary_answers: Option<Vec<Option<String>>>,
     created: bool,
     resolution: ChannelResolutionKind,
 }
@@ -1116,6 +1121,7 @@ async fn resolve_channel_mapping(
             kind: mapping.kind,
             description: mapping.description.clone(),
             system_prompt: mapping.system_prompt.clone(),
+            secretary_answers: mapping.secretary_answers.clone(),
             created,
             resolution,
         };
@@ -1557,11 +1563,12 @@ fn write_agentdesk_config(
         channel.name = Some(mapping.channel_name.clone());
         channel.workspace = Some(workspace);
         channel.provider = Some(provider.to_string());
-        if let (Some(OnboardingAgentKind::Secretary), Some(prompt)) =
-            (mapping.kind, &mapping.system_prompt)
+        if let (Some(OnboardingAgentKind::Secretary), Some(answers)) =
+            (mapping.kind, &mapping.secretary_answers)
         {
             let role = role_projection_from_channel(agent, provider, &channel);
-            secretary::save(Path::new(&role.prompt_file), prompt)?;
+            let prompt = mapping.system_prompt.as_deref().unwrap_or_default();
+            secretary::save(Path::new(&role.prompt_file), prompt, answers)?;
         }
         agent.channels.insert(provider, channel);
         if ProviderKind::from_str(provider) == Some(ProviderKind::Antigravity) {
@@ -2283,6 +2290,7 @@ mod role_map_retirement_tests {
             kind: None,
             description: None,
             system_prompt: None,
+            secretary_answers: None,
             created: false,
             resolution: ChannelResolutionKind::ProvidedId,
         }];
@@ -2338,6 +2346,7 @@ mod role_map_retirement_tests {
             kind: None,
             description: None,
             system_prompt: None,
+            secretary_answers: None,
             created: false,
             resolution: ChannelResolutionKind::ProvidedId,
         }];
@@ -2400,6 +2409,7 @@ mod role_map_retirement_tests {
             kind: None,
             description: None,
             system_prompt: None,
+            secretary_answers: None,
             created: false,
             resolution: ChannelResolutionKind::ProvidedId,
         }];
@@ -2435,6 +2445,7 @@ mod role_map_retirement_tests {
                 channel_id: "73490002".to_string(),
                 description: Some("old description".to_string()),
                 system_prompt: Some("old prompt".to_string()),
+                secretary_answers: None,
                 ..channels[0].clone()
             },
             ResolvedChannelMapping {
@@ -2449,6 +2460,7 @@ mod role_map_retirement_tests {
             kind: Some(OnboardingAgentKind::Secretary),
             description: Some("new description".to_string()),
             system_prompt: Some("new prompt".to_string()),
+            secretary_answers: None,
             ..channels[0].clone()
         }];
         let reused = collect_onboarding_conflicts_pg(

@@ -1,4 +1,4 @@
-import { useCallback, useRef, type Dispatch, type SetStateAction } from "react";
+import { useCallback, type Dispatch, type SetStateAction } from "react";
 import {
   clearOnboardingDraft,
   type AgentDef,
@@ -11,7 +11,7 @@ import {
   type SelectableOnboardingGuild,
 } from "../onboardingDraft";
 import { ApiRequestError, request, requestOnboardingCompleteWithErrorBody } from "../../api/httpClient";
-import { readSecretaryAnswers, writeSecretaryAnswers } from "./secretaryAnswers";
+import questions from "./secretaryAnswers.json";
 import { TEMPLATES } from "./templates";
 import type { CompletionChecklistItem } from "./OnboardingWizardSections";
 
@@ -286,28 +286,19 @@ export function useOnboardingWizardActions({
     [setAgents],
   );
 
-  const latestKind = useRef<Record<string, AgentKind | undefined>>({});
   const chooseAgentKind = useCallback(
     async (agentId: string, kind: AgentKind | undefined) => {
-      latestKind.current[agentId] = kind;
-      let savedPrompt = "";
-      if (kind === "secretary") {
-        try {
-          const { agent } = await request(`/api/agents/${encodeURIComponent(agentId)}`, { suppressErrorToast: true }, "AgentResponse");
-          savedPrompt = agent.prompt_content ?? "";
-        } catch (error) {
-          if (latestKind.current[agentId] !== kind) return;
-          if (!(error instanceof ApiRequestError && error.status === 404)) {
-            return setError(tr("저장한 비서 응대 설정을 불러오지 못했어요. 다시 골라 주세요.", "Could not load the saved secretary settings. Choose again."));
-          }
-        }
-      }
-      if (latestKind.current[agentId] !== kind) return;
-      const saved = readSecretaryAnswers(savedPrompt);
-      setAgents((prev) => prev.map((item) => (item.id === agentId
-        ? { ...item, kind, prompt: saved ? writeSecretaryAnswers(item.prompt, saved.answers) : savedPrompt } : item)));
+      const change = (next: (agent: AgentDef) => Partial<AgentDef>) =>
+        setAgents((prev) => prev.map((item) => (item.id === agentId ? { ...item, ...next(item) } : item)));
+      change(() => ({ kind, secretaryAnswers: null }));
+      if (kind !== "secretary") return;
+      const saved = await request(`/api/agents/${encodeURIComponent(agentId)}`, { suppressErrorToast: true }, "AgentResponse").then(
+        ({ agent }) => agent.secretary_answers,
+        (error) => (error instanceof ApiRequestError && error.status === 404 ? questions.map(() => null) : null),
+      );
+      change((agent) => (agent.kind === kind ? { secretaryAnswers: agent.secretaryAnswers ?? saved } : {}));
     },
-    [setAgents, setError, tr],
+    [setAgents],
   );
 
   const generateAiPrompt = useCallback(
@@ -323,8 +314,7 @@ export function useOnboardingWizardActions({
         }), "OnboardingPromptResponse");
         if (data.prompt) {
           setAgents((prev) =>
-            prev.map((item) => (item.id === agentId
-              ? { ...item, prompt: writeSecretaryAnswers(data.prompt ?? item.prompt, readSecretaryAnswers(item.prompt)?.answers) } : item)),
+            prev.map((item) => (item.id === agentId ? { ...item, prompt: data.prompt ?? item.prompt } : item)),
           );
         }
       } catch {
@@ -368,6 +358,7 @@ export function useOnboardingWizardActions({
           description: agents.find((agent) => agent.id === assignment.agentId)?.description || null,
           system_prompt: agents.find((agent) => agent.id === assignment.agentId)?.prompt || null,
           kind: agents.find((agent) => agent.id === assignment.agentId)?.kind,
+          secretary_answers: agents.find((agent) => agent.id === assignment.agentId)?.secretaryAnswers,
         })),
       }));
       if (data.ok) {
