@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use super::plan::{Seal, Terminal};
 use super::*;
 use crate::domain::message_split::DISCORD_MSG_LIMIT;
+use crate::domain::provider_error::FailureCause;
 use crate::services::tui_o::repost::io::probe::evidence::SECOND_PASS_AFTER;
 use crate::services::tui_o::store::agy_delivery::TurnKey;
 use crate::services::tui_o::store::{Initialized, OEra, OStore, StoreConfig, fault};
@@ -1749,7 +1750,7 @@ async fn recorded_unsent_custody_releases_only_the_old_turn_and_wakes_its_next_i
         None,
     )
     .unwrap()
-    .seal_unsent()
+    .seal_unsent(FailureCause::Other)
     .unwrap();
     assert!(plan.body.is_empty());
     let plans = recovery::sealed_plans(root.path(), 7).unwrap();
@@ -1770,7 +1771,7 @@ async fn recorded_unsent_custody_releases_only_the_old_turn_and_wakes_its_next_i
     assert!(recovery::sealed_plans(root.path(), 7).unwrap().is_empty());
     assert_eq!(
         wire.messages.lock().unwrap()[0].content,
-        "-# Antigravity 실행 실패"
+        "-# ⚠️ 오류\nprovider가 응답을 완료하지 못했어요."
     );
     assert_eq!(wire.calls.load(Ordering::Relaxed), 1);
     assert!(effects.session.get().is_none());
@@ -1822,7 +1823,10 @@ async fn vacant_bound_relay_recovers_an_unsent_reservation_after_epoch_loss() {
             .unwrap();
             let controller = Controller::attach(&dir, &header).await.unwrap();
             gate.lost();
-            assert!(matches!(reservation.seal_unsent(), Err(Error::Authority)));
+            assert!(matches!(
+                reservation.seal_unsent(FailureCause::Other),
+                Err(Error::Authority)
+            ));
             drop(reservation);
             let epoch = gate.acquired();
             record_custody_scan(root.path(), [7]);
@@ -1853,7 +1857,7 @@ async fn vacant_bound_relay_recovers_an_unsent_reservation_after_epoch_loss() {
             assert_eq!(port.calls.load(Ordering::Relaxed), 1);
             assert_eq!(
                 port.messages.lock().unwrap()[0].content,
-                "-# Antigravity 실행 실패"
+                "-# ⚠️ 오류\nprovider가 응답을 완료하지 못했어요."
             );
             assert!(effects.session.get().is_none());
             assert_eq!(effects.releases.get(), 1);
@@ -2020,7 +2024,7 @@ async fn recorded_seal_without_prompt_response_replays_failed_once_and_releases(
             assert_eq!(port.calls.load(Ordering::Relaxed), 1);
             assert_eq!(
                 port.messages.lock().unwrap()[0].content,
-                "-# Antigravity 실행 실패"
+                "-# ⚠️ 오류\nprovider가 응답을 완료하지 못했어요."
             );
             assert!(matches!(
                 effects.calls.borrow().as_slice(),
@@ -3081,7 +3085,7 @@ async fn contended_journals_stay_pending_while_unlocked_turns_settle_once() {
             .iter()
             .any(|t| t.lease == sibling && !t.sealed)
     );
-    active.seal_unsent().unwrap();
+    active.seal_unsent(FailureCause::Other).unwrap();
     drop(active);
     assert!(!recover().await.unwrap());
     assert_eq!(counts(), (1, 0));
@@ -4592,6 +4596,11 @@ mod pending {
     }
 
     #[test]
+    fn rejected_login_reaches_the_channel_instead_of_a_generic_failure_pg() {
+        pending_recovery_cases(&[11], None);
+    }
+
+    #[test]
     fn session_mismatch_retires_quiet_stale_relay_and_delivers_preserved_input_pg() {
         pending_recovery_cases(&[6], None);
     }
@@ -4674,6 +4683,16 @@ printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'
 IFS= read -r stop
 "#.into()]
         };
+        if case == 11 {
+            provider.args[1] = r#"
+IFS= read -r init || exit 1
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{}}}'
+IFS= read -r request || exit 2
+printf '%s\n' '{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication required"}}'
+IFS= read -r stop
+"#
+            .into();
+        }
         if let Some((_, script)) = &sequence {
             provider.args = vec![
                 "-c".into(),
@@ -4810,7 +4829,7 @@ IFS= read -r stop
                 None,
             )
             .unwrap()
-            .seal_unsent()
+            .seal_unsent(FailureCause::Other)
             .unwrap();
             let effects = Effects::default();
             assert!(
@@ -4894,6 +4913,33 @@ IFS= read -r stop
                 assert!(card.content.contains("Bash") && card.content.contains('✓'));
                 assert_eq!(answer.content, "after-budget-answer");
                 assert!(footer.content.contains("⏱️") && footer.content.contains("초"));
+            }
+            end(&launch).await;
+            await_within(running, WAIT_CAP).await.unwrap().unwrap();
+            return;
+        }
+        if case == 11 {
+            let (launch, running) = start(prepare());
+            record_custody_scan(root, [channel]);
+            let plan = deliver(launch.clone(), first, None, false, WAIT_CAP)
+                .await
+                .unwrap();
+            let effects = Effects::default();
+            assert!(
+                finish_recorded(root, &gate, epoch, &plan, &wire, &Delivery, &effects)
+                    .await
+                    .unwrap()
+            );
+            {
+                let messages = wire.messages.lock().unwrap();
+                let [notice] = messages.as_slice() else {
+                    panic!("expected one notice, got {} messages", messages.len());
+                };
+                assert!(
+                    notice.content.contains("계정에 다시 로그인한 뒤"),
+                    "{}",
+                    notice.content
+                );
             }
             end(&launch).await;
             await_within(running, WAIT_CAP).await.unwrap().unwrap();
@@ -5152,6 +5198,7 @@ IFS= read -r stop
                 (7, HerdrCreateOutcome::Created {pane_id:"w1:p1".into()},false),
                 (8, HerdrCreateOutcome::Created {pane_id:"w1:p1".into()},false),
                 (10, HerdrCreateOutcome::Created {pane_id:"w1:p1".into()},false),
+                (11, HerdrCreateOutcome::Created {pane_id:"w1:p1".into()},false),
 
                 (0_u64, HerdrCreateOutcome::CreatedUnconfirmed {
                     pane_id: "w1:p1".into(), detail: "send reply lost".into(),
