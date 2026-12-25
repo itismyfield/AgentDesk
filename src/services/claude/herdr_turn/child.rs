@@ -153,11 +153,12 @@ impl ChildExecution for ChildReservation {
                     && context.tmux_session == self.owner.logical_key
                     && context.expected_native_session_id.as_ref() == Some(&source.session_id)
                     && context.claude_thread_writer_parent().is_some()
-                    && first_record(
-                        &source.path,
-                        &source.session_id,
-                        Some((source.dev, source.ino)),
-                    )
+                    && (context.launch_mode == "resume"
+                        || first_record(
+                            &source.path,
+                            &source.session_id,
+                            Some((source.dev, source.ino)),
+                        ))
             })
     }
 
