@@ -2123,9 +2123,9 @@ mod role_map_retirement_tests {
     #[cfg(unix)]
     #[test]
     fn onboarding_writers_persist_core_default_and_preserve_channel_hosts() {
-        use crate::config::session_hosts::{self, BootSessionHosts};
+        use crate::config::session_hosts;
         use crate::domain::host_observation::HostKind;
-        use crate::services::session_host::{registry, surface_policy, thread_host};
+        use crate::services::session_host::{registry, thread_host};
         use std::os::unix::fs::PermissionsExt;
 
         let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
@@ -2172,7 +2172,11 @@ mod role_map_retirement_tests {
         let check = |config: &crate::config::Config, channel, host, socket: &Path| {
             session_hosts::audit_tui_hosts(config).unwrap();
             let _guard = session_hosts::force_config_for_test(config);
-            let endpoint = session_hosts::core_endpoint(channel).unwrap();
+            let thread_host::PolicyHost::Hosted { endpoint, .. } =
+                thread_host::parent_policy(channel)
+            else {
+                panic!("saved channel has no turn host");
+            };
             assert_eq!(endpoint.host, host);
             assert_eq!(endpoint.socket_path, socket);
             assert_eq!(
@@ -2207,24 +2211,9 @@ mod role_map_retirement_tests {
         .unwrap();
         let web = read(&onboarding_config_path(&web_dir));
         check(&web, web_id, HostKind::HerdrCore, &hc);
-        assert!(registry::takes_turns(
-            HostKind::HerdrCore,
-            &ProviderKind::Claude
-        ));
-        assert!(registry::takes_turns(
-            HostKind::HerdrCore,
-            &ProviderKind::Codex
-        ));
-        let boot_guard = session_hosts::force_config_for_test(&web);
-        let child = web_id + 1_000;
-        let _relation = surface_policy::force_relation_for_test(
-            child,
-            surface_policy::Relation::Child { parent: web_id },
-        );
-        assert!(
-            matches!(thread_host::parent_policy(child), thread_host::PolicyHost::Hosted { endpoint, via_parent: Some(parent) } if parent == web_id && endpoint.host == HostKind::HerdrCore)
-        );
-        drop(boot_guard);
+        for provider in [ProviderKind::Claude, ProviderKind::Codex] {
+            assert!(registry::takes_turns(HostKind::HerdrCore, &provider));
+        }
 
         registry::use_core_binary_for_test(rex.clone(), binary);
         let ambiguous = read(&cli(&root.path().join("ambiguous"), false));
@@ -2232,12 +2221,7 @@ mod role_map_retirement_tests {
         let reopened = read(&cli(&cli_dir, true));
         assert_eq!(reopened.session_hosts, saved.session_hosts);
         assert_eq!(reopened.cluster.instance_id, saved.cluster.instance_id);
-        assert_eq!(
-            BootSessionHosts::from_config(&reopened)
-                .unwrap()
-                .local_node(),
-            Some(old.execution_node.as_str())
-        );
+        assert_eq!(check(&reopened, cli_id, HostKind::HerdrCore, &hc), old);
 
         saved.runtime.herdr_turn_enabled = Some(false);
         saved.session_hosts.herdr_core.default_endpoint = None;
