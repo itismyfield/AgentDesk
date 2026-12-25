@@ -44,7 +44,11 @@ pub(in crate::services::discord::router) async fn thread_starter_context(
     } else {
         "unavailable"
     });
-    message_context(&message.ok()?, &[])
+    let message = message.ok()?;
+    if message.kind == serenity::model::channel::MessageType::ThreadCreated {
+        return None;
+    }
+    message_context(&message, &[])
 }
 
 fn message_context(
