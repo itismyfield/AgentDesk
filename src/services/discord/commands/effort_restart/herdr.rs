@@ -50,7 +50,7 @@ pub(in crate::services::discord) async fn notice(
         .unwrap_or(super::super::effort_capability::DEFAULT_EFFORT)
         == level
     {
-        return format!("effort는 이미 `{level}`로 저장돼 있습니다. 바꾼 설정이 없습니다.");
+        return format!("effort 설정이 이미 `{level}`입니다. 바꾼 설정이 없습니다.");
     }
     let Some(target) = target else {
         // Nothing runs to take the old options: the next launch reads the saved level.
