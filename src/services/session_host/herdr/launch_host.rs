@@ -21,7 +21,9 @@ use super::pane_probe::{
 use super::transport::{HerdrSocketConfig, HerdrSocketTransport};
 use super::wire::LineJsonFraming;
 use crate::db::dispatched_sessions::hosted_execution::ExpectedExecution;
-use crate::services::herdr_launch::unplaced::{ChannelPane, Residue, candidate_label};
+use crate::services::herdr_launch::unplaced::{
+    ChannelPane, Residue, candidate_label, marker_nonce,
+};
 use crate::services::herdr_launch::{
     EvidenceProbe, HerdrCreateOutcome, HerdrLaunchEndpoint, HerdrLaunchHost, HerdrPlacement,
     launch_command_eligible, workspace_marker,
@@ -573,10 +575,15 @@ impl SocketHerdrLaunchHost {
         (read.map_err(|error| format!("{error:?}")), witness)
     }
 
-    pub fn launch_may_run(&self, owns: impl Fn(&str) -> bool) -> bool {
-        self.endpoints
-            .iter()
-            .any(|(_, transport)| self.runs_launch(transport, &owns).unwrap_or(true))
+    pub fn launch_may_run(
+        &self,
+        owns: impl Fn(&str) -> bool,
+        no_server: impl Fn(&Path) -> bool,
+    ) -> bool {
+        self.endpoints.iter().any(|(endpoint, transport)| {
+            self.runs_launch(transport, &owns)
+                .unwrap_or_else(|_| !no_server(endpoint.socket_path()))
+        })
     }
 
     fn runs_launch(
@@ -588,7 +595,7 @@ impl SocketHerdrLaunchHost {
             .server_witness()
             .map_err(|why| format!("{why:?}"))?;
         let snapshot = residue::snapshot_on(transport, &witness, &self.next_id)?;
-        let marked = |label: &str| Some(label.rsplit_once('#')?.1.to_owned());
+        let marked = |label: &str| marker_nonce(label).map(str::to_owned);
         for tab in snapshot.checked_tabs()? {
             let mut workspaces = snapshot.workspaces.iter().flatten();
             let workspace = workspaces.find(|held| held.workspace_id == tab.workspace_id);

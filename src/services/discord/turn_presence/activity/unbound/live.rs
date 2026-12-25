@@ -316,7 +316,10 @@ pub struct Snapshot {
 }
 async fn unrecorded_pane(provider: &ProviderKind, channel: u64) -> bool {
     #[cfg(unix)]
-    use crate::services::tui_prompt_dedupe::binding_context::execution_context;
+    use crate::services::{
+        session_host::autostart::presence::{self, Presence},
+        tui_prompt_dedupe::binding_context::execution_context,
+    };
     #[cfg(unix)]
     if let Some(host) = session_host::herdr_endpoints().launch_host() {
         let provider = provider.clone();
@@ -324,7 +327,13 @@ async fn unrecorded_pane(provider: &ProviderKind, channel: u64) -> bool {
             execution_context(provider.as_str(), nonce)
                 .is_ok_and(|context| context.channel_id == Some(channel))
         };
-        let read = move || host.launch_may_run(owns);
+        let no_server = |socket: &std::path::Path| {
+            matches!(
+                presence::classify(socket, &presence::HostOs),
+                Presence::Absent(_)
+            )
+        };
+        let read = move || host.launch_may_run(owns, no_server);
         return tokio::task::spawn_blocking(read).await.unwrap_or(true);
     }
     let _ = (provider, channel);
@@ -870,7 +879,12 @@ impl Quiet {
         let stamp = entry.stamp.clone();
         let local = tokio::task::spawn_blocking(move || stamp.local_poll_unchanged());
         let snapshot = entry.stamp.snapshot.as_deref();
-        if !local.await.unwrap_or(false) || !snapshot.is_some_and(Snapshot::policy_current) {
+        let Some(snapshot) = snapshot.filter(|snapshot| snapshot.policy_current()) else {
+            return false;
+        };
+        if !local.await.unwrap_or(false)
+            || (snapshot.pane_may_run && !unrecorded_pane(&snapshot.provider, channel).await)
+        {
             return false;
         }
         let expired = now.saturating_duration_since(entry.read_at) >= FALLBACK;
