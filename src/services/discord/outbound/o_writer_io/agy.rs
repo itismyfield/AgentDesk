@@ -605,7 +605,10 @@ pub mod projection {
                         return Err("agy mailbox release did not confirm the turn".into());
                     }
                     discord::saturating_decrement_global_active(shared);
-                    self.note_released(lease).await;
+                    let projection = AgyProjection(shared.clone());
+                    tokio::spawn(async move {
+                        projection.note_released(lease).await;
+                    });
                     Ok(())
                 }
             }
@@ -1346,16 +1349,28 @@ mod tests {
             let live = shared.mailbox_peek(channel).unwrap().snapshot().await;
             assert_eq!(live.active_user_message_id, Some(msg_b));
             assert!(Arc::ptr_eq(&live.cancel_token.unwrap(), &token_b));
-            assert_eq!(
-                shared
+            use crate::test_support::wait::{WAIT_CAP, poll_within};
+            poll_within(
+                async || {
+                    shared
+                        .turn_view_reconciler
+                        .ops()
+                        .iter()
+                        .any(|op| op.target.message_id == msg_a && op.emoji == '⏳' && !op.add)
+                        .then_some(())
+                        .ok_or_else(|| "previous hourglass still visible".to_owned())
+                },
+                WAIT_CAP,
+                "released turn reaction",
+            )
+            .await
+            .unwrap();
+            assert!(
+                !shared
                     .turn_view_reconciler
                     .ops()
                     .iter()
-                    .filter_map(|op| {
-                        (op.emoji == '⏳' && !op.add).then_some(op.target.message_id)
-                    })
-                    .collect::<Vec<_>>(),
-                [msg_a]
+                    .any(|op| op.target.message_id == msg_b && op.emoji == '⏳' && !op.add)
             );
         })
         .await;

@@ -2571,6 +2571,415 @@ mod tests {
         (outcome, notices)
     }
 
+    enum FooterOverlap {
+        Settlement { releases: bool },
+        SlowReaction,
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn clear_after_an_agy_footer_reports_the_journal_outcome_and_starts_fresh_pg() {
+        for releases in [true, false] {
+            clear_after_footer(FooterOverlap::Settlement { releases }).await;
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn slow_reactions_do_not_block_three_agy_clears_pg() {
+        for _ in 0..3 {
+            Box::pin(clear_after_footer(FooterOverlap::SlowReaction)).await;
+        }
+    }
+
+    async fn clear_after_footer(overlap: FooterOverlap) {
+        use super::super::super::intake_gate::busy_inject::payload_tests::AcpSink;
+        use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
+        use crate::services::discord::{
+            adk_session::build_adk_session_key,
+            commands::clear_channel_session_state,
+            host_defer_gate::tests::{map_channel, postgres},
+            mailbox_try_start_turn,
+        };
+        use crate::services::tui_o::writer::agy_delivery::{
+            DONE_FOOTER, Plan, QueueEvidence, recorded_resume_selector,
+        };
+
+        struct Paused<'a>(tokio::sync::Semaphore, &'a sqlx::PgPool, &'a str);
+        impl Projection for Paused<'_> {
+            async fn apply(&self, lease: TurnLease, effect: Effect) -> Result<(), String> {
+                if let Effect::SettleSession(execution, _) = effect {
+                    self.0.acquire().await.unwrap().forget();
+                    lease
+                        .settle_session(
+                            self.1,
+                            self.2,
+                            execution,
+                            Some(crate::db::turns::TurnTokenUsage {
+                                input_tokens: 12,
+                                ..Default::default()
+                            }),
+                        )
+                        .await?;
+                }
+                Ok(())
+            }
+
+            async fn wake_queue(&self, _: TurnLease) -> Result<QueueEvidence, String> {
+                Ok(QueueEvidence::CheckedEmpty)
+            }
+        }
+
+        {
+            let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+            let (db, pool) = postgres().await;
+            let channel = ChannelId::new(833_900_001);
+            let hosts = [(channel.get(), "test-node")];
+            let _hosts = crate::config::session_hosts::force_for_test(Some("test-node"), &hosts);
+            let provider = ProviderKind::Antigravity;
+            let mut shared = crate::services::discord::make_shared_data_for_tests_with_storage(
+                Some(pool.clone()),
+            );
+            Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
+            map_channel(&shared, channel, "clear-after-agy-footer").await;
+            let key = build_adk_session_key(&shared, channel, &provider, None)
+                .await
+                .unwrap();
+            let owner =
+                crate::services::turn_host::expected_owner(&provider, channel.get(), Some(&key))
+                    .unwrap();
+            let execution = uuid::Uuid::new_v4();
+            let selector = uuid::Uuid::new_v4().to_string();
+            let mut retired = test_support::record(
+                &owner,
+                &execution.simple().to_string(),
+                HostedState::Retired,
+            );
+            retired.source_ref.initial_source = Some("previous-recorded-relay".into());
+            retired.expected.as_mut().unwrap().binding_provider = owner.provider.clone();
+            retired.location.as_mut().unwrap().socket_addr =
+                root.path().join("absent.sock").display().to_string();
+            sqlx::query("INSERT INTO sessions (session_key, provider, status, identity_kind,
+                discord_token_hash, channel_id, hosted_execution, raw_provider_session_id, claude_session_id)
+                VALUES ($1,'antigravity','idle','discord_channel',$2,$3,$4,$5,$5)")
+                .bind(&key).bind(&shared.token_hash).bind(channel.to_string())
+                .bind(sqlx::types::Json(&retired)).bind(&selector).execute(&pool).await.unwrap();
+            let resume = || {
+                recorded_resume_selector(
+                    &pool,
+                    (root.path(), &shared.token_hash),
+                    (channel.get(), Some(key.as_str())),
+                )
+            };
+            assert_eq!(resume().await.as_deref(), Some(selector.as_str()));
+
+            let FooterOverlap::Settlement { releases } = overlap else {
+                Box::pin(clear_during_reaction(
+                    &shared,
+                    root.path(),
+                    channel,
+                    execution,
+                    &key,
+                ))
+                .await;
+                pool.close().await;
+                db.drop().await;
+                return;
+            };
+            let lease = TurnLease {
+                key: TurnKey {
+                    destination: channel.into(),
+                    id: NonZeroU64::new(101).unwrap(),
+                    nonce: uuid::Uuid::new_v4(),
+                },
+                revision: NonZeroU64::MIN,
+            };
+            let gate = ownership::gate(provider.as_str());
+            let epoch = gate.acquired();
+            let wire = AcpSink::default();
+            let leases = ChannelLeases::from_shared(shared.clone());
+            let projection = Paused(tokio::sync::Semaphore::new(0), &pool, &shared.token_hash);
+            let plan = Plan::sealed_answer_for_test(root.path(), lease, execution, "posted");
+            let finish = finish_recorded(
+                root.path(),
+                &gate,
+                epoch,
+                &plan,
+                &wire,
+                &leases,
+                &projection,
+            );
+            tokio::pin!(finish);
+            assert!(futures::poll!(finish.as_mut()).is_pending());
+            assert_eq!(wire.0.lock().unwrap().as_slice(), ["posted", DONE_FOOTER]);
+            let http = offline_http();
+            let clear = clear_channel_session_state(&http, &shared, &provider, channel, "!clear");
+            tokio::pin!(clear);
+            if releases {
+                let transition = shared.session_transition_locks.lock(channel);
+                tokio::select! {
+                    result = &mut clear => panic!("clear returned before settlement: {:?}", result.unwrap()),
+                    () = tokio::time::sleep(adk_test_support::test_support::wait::WAIT_CAP) => panic!("clear did not enter the channel transition"),
+                    () = async {
+                        while transition.try_lock().is_ok() {
+                            tokio::task::yield_now().await;
+                        }
+                    } => {}
+                }
+                projection.0.add_permits(1);
+                assert!(finish.await.unwrap());
+                assert_eq!(clear.await.unwrap().reply(), "세션을 초기화했어요.");
+                assert_eq!(resume().await, None);
+                let (status, tokens): (String, i64) =
+                    sqlx::query_as("SELECT status, tokens FROM sessions WHERE session_key=$1")
+                        .bind(&key)
+                        .fetch_one(&pool)
+                        .await
+                        .unwrap();
+                assert_eq!((status.as_str(), tokens), ("disconnected", 0));
+                let next = MessageId::new(102);
+                let start = || {
+                    mailbox_try_start_turn(
+                        &shared,
+                        channel,
+                        Arc::new(CancelToken::new()),
+                        serenity::UserId::new(7),
+                        next,
+                    )
+                };
+                assert!(start().await);
+                assert!(!start().await);
+            } else {
+                assert_eq!(
+                    clear.await.unwrap().reply(),
+                    "이전 Herdr 실행을 정리했어요.\n⚠️ 일부 정리를 완료하지 못했어요. 재시작 후 대기 메시지나 이전 세션이 복원될 수 있어요."
+                );
+            }
+            pool.close().await;
+            db.drop().await;
+        }
+    }
+
+    async fn clear_during_reaction(
+        shared: &Arc<SharedData>,
+        root: &std::path::Path,
+        channel: ChannelId,
+        execution: uuid::Uuid,
+        key: &str,
+    ) {
+        use super::super::super::intake_gate::busy_inject::payload_tests::AcpSink;
+        use crate::services::discord::{commands::clear_channel_session_state, mailbox_snapshot};
+        use crate::services::tui_o::writer::agy_delivery::{
+            DONE_FOOTER, Plan, record_custody_scan, recorded_resume_selector,
+        };
+        use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
+        use tokio::sync::Notify;
+
+        let original = MessageId::new(833_900_000_000_101);
+        let (_, token) = start_queued(shared, channel, &[original]).await;
+        let entered = Arc::new(Notify::new());
+        let respond = Arc::new(Notify::new());
+        let app = axum::Router::new().fallback({
+            let (entered, respond) = (entered.clone(), respond.clone());
+            move |method: axum::http::Method, uri: axum::http::Uri| {
+                let (entered, respond) = (entered.clone(), respond.clone());
+                async move {
+                    if method == axum::http::Method::PUT
+                        && uri.path().contains(&original.to_string())
+                    {
+                        entered.notify_one();
+                        respond.notified().await;
+                    }
+                    axum::http::StatusCode::NO_CONTENT
+                }
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let http = Arc::new(
+            serenity::HttpBuilder::new("fixture")
+                .proxy(format!("http://{}", listener.local_addr().unwrap()))
+                .ratelimiter_disabled(true)
+                .build(),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        shared
+            .turn_view_reconciler
+            .use_test_reaction_http(http.clone());
+        crate::services::discord::turn_finalizer::native_prepare::fixtures::activate(shared, root);
+        record_custody_scan(root, [channel.get()]);
+        let gate = ownership::gate(shared.provider.as_str());
+        let epoch = gate.acquired();
+        let wire = AcpSink::default();
+        let leases = ChannelLeases::from_shared(shared.clone());
+        let projection = AgyProjection(shared.clone());
+        let lease = TurnLease {
+            key: TurnKey {
+                destination: channel.into(),
+                id: original.into(),
+                nonce: token.turn_nonce().unwrap().parse().unwrap(),
+            },
+            revision: NonZeroU64::MIN,
+        };
+        let plan = Plan::sealed_answer_for_test(root, lease, execution, "posted");
+        let finish = finish_recorded(root, &gate, epoch, &plan, &wire, &leases, &projection);
+        let clear = async {
+            entered.notified().await;
+            assert_eq!(wire.0.lock().unwrap().as_slice(), ["posted", DONE_FOOTER]);
+            poll_within(
+                async || {
+                    mailbox_snapshot(shared, channel)
+                        .await
+                        .cancel_token
+                        .is_none()
+                        .then_some(())
+                        .ok_or_else(|| "mailbox still active".to_owned())
+                },
+                WAIT_CAP,
+                "posted turn release",
+            )
+            .await
+            .unwrap();
+            let result =
+                clear_channel_session_state(&http, shared, &shared.provider, channel, "!clear")
+                    .await
+                    .unwrap();
+            assert_eq!(result.reply(), "세션을 초기화했어요.");
+        };
+        await_within(
+            Box::pin(async {
+                let (finished, ()) = tokio::join!(finish, clear);
+                assert!(finished.unwrap());
+            }),
+            WAIT_CAP,
+        )
+        .await;
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(4)).await;
+        tokio::time::resume();
+        respond.notify_one();
+
+        let next = MessageId::new(original.get() + 1);
+        let (state, token) = start_queued(shared, channel, &[next]).await;
+        let selector = recorded_resume_selector(
+            shared.pg_pool.as_ref().unwrap(),
+            (root, &shared.token_hash),
+            (channel.get(), Some(key)),
+        )
+        .await;
+        assert_eq!(selector, None);
+        let turn = TurnKey {
+            destination: channel.into(),
+            id: next.into(),
+            nonce: token.turn_nonce().unwrap().parse().unwrap(),
+        };
+        let fresh = uuid::Uuid::new_v4();
+        await_within(
+            Box::pin(deliver_fresh_prompt(
+                root,
+                turn,
+                fresh,
+                &state.user_text,
+                &wire,
+                &projection,
+            )),
+            WAIT_CAP,
+        )
+        .await;
+        assert_eq!(
+            wire.0.lock().unwrap().as_slice(),
+            ["posted", DONE_FOOTER, "fresh answer", "-# ✅ · agy-fixture"]
+        );
+        server.abort();
+    }
+
+    async fn deliver_fresh_prompt(
+        root: &std::path::Path,
+        turn: TurnKey,
+        fresh: uuid::Uuid,
+        text: &str,
+        wire: &super::super::super::intake_gate::busy_inject::payload_tests::AcpSink,
+        projection: &AgyProjection,
+    ) {
+        use super::super::super::intake_gate::busy_inject::payload_tests::acp_child;
+        use crate::services::agy_acp::relay::{
+            Action, Controller, Direction, Header, Relay, output,
+        };
+        use crate::services::session_host::HostRecovery;
+        use crate::services::tui_o::writer::agy_delivery::{LiveReplay, recover_custody};
+        use serde_json::json;
+
+        let gate = ownership::gate(projection.0.provider.as_str());
+        let channel = turn.destination.get();
+        let dir = root.join("fresh-relay");
+        let header = Header::new(channel, fresh, "fixture".into());
+        let relay = Relay::create(&dir, header.clone()).unwrap();
+        let lease = TurnLease {
+            key: turn,
+            revision: NonZeroU64::MIN,
+        };
+        LiveReplay::reserve_for_test(
+            root,
+            &gate,
+            gate.current().epoch().unwrap(),
+            lease,
+            (fresh, &[], None),
+        );
+        let running = tokio::spawn(relay.run(acp_child(fresh, &["fresh answer"])));
+        let mut controller = Controller::attach(&dir, &header).await.unwrap();
+        let cause = controller
+            .intent(output::prompt_intent(turn))
+            .await
+            .unwrap()
+            .start;
+        let prompt = json!({"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{
+            "sessionId":fresh,"prompt":[{"type":"text","text":text}]}});
+        controller
+            .accept(Action {
+                key: output::prompt_action(turn),
+                cause,
+                members: Vec::new(),
+                direction: Direction::Request,
+                rpc_id: Some(1.into()),
+                raw: format!("{prompt}\n").into_bytes(),
+            })
+            .await
+            .unwrap();
+        let cause = controller
+            .intent(json!({"kind":"complete_fixture"}))
+            .await
+            .unwrap()
+            .start;
+        let done = json!({"jsonrpc":"2.0","method":"fixture/complete"});
+        if let Err(error) = controller
+            .accept(Action {
+                key: "fixture-complete".into(),
+                cause,
+                members: Vec::new(),
+                direction: Direction::Notification,
+                rpc_id: None,
+                raw: format!("{done}\n").into_bytes(),
+            })
+            .await
+        {
+            assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
+        }
+        running.await.unwrap().unwrap();
+        let leases = ChannelLeases::from_shared(projection.0.clone());
+        for _ in 0..2 {
+            assert!(
+                recover_custody(
+                    root,
+                    channel,
+                    (&dir, &header, Some(HostRecovery::Gone), None),
+                    &gate,
+                    wire,
+                    &leases,
+                    projection
+                )
+                .await
+                .unwrap()
+            );
+        }
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn restored_input_cleared_without_an_answer_is_reported_and_frees_the_channel() {
         use crate::services::tui_o::store::agy_delivery::running_input;
