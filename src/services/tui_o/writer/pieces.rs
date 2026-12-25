@@ -349,20 +349,19 @@ impl UnitDeriver {
         {
             *facts = classify_with_version(self.provider, value, version);
         }
-        let origin = (self.notices.enabled() && !self.child).then(|| {
-            if needs_origin(record) {
-                notice_origin()
-            } else {
-                Err("input notice candidate absent".into())
-            }
-        });
+        let origin = if self.notices.enabled() && !self.child && needs_origin(record) {
+            notice_origin()
+        } else {
+            Err("input notice candidate absent".into())
+        };
         let logical_session = || notice_origin().ok().map(|origin| origin.logical_session);
         let binding_origin = || notice_origin().ok();
         let derived =
             self.derive_parsed(record, version, (logical_session, binding_origin), parsed);
-        let derived = match origin {
-            Some(origin) => self.scope(derived, source, record, origin),
-            None => derived,
+        let derived = if self.child {
+            derived
+        } else {
+            self.scope(derived, source, record, origin)
         };
         if let Some(coords) = &mut self.owed_coords {
             for (key, index) in derived.iter().filter_map(owed_coord_key) {
