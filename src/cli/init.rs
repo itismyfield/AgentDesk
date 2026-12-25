@@ -110,11 +110,12 @@ fn prompt_secretary_answers(role: &str, provider: &str) -> Result<(), String> {
         println!("  {role}: 직접 고친 비서 응대 설정은 그대로 둡니다.");
         return Ok(());
     };
-    println!("\n  {role}: 비서가 답하는 방식 (Enter: [ ] 안의 값 그대로)");
+    println!("\n  {role}: 비서가 답하는 방식 (Enter: [ ] 안의 값 그대로, -: 비우기)");
     for ([_, label, example, ..], answer) in secretary::FORMAT.questions.iter().zip(&mut answers) {
-        let input = prompt_line(&format!("    {label} (예: {example}) [{answer}]: "));
-        if !input.is_empty() {
-            *answer = input;
+        match prompt_line(&format!("    {label} (예: {example}) [{answer}]: ")).as_str() {
+            "" => {}
+            "-" => answer.clear(),
+            input => *answer = input.to_owned(),
         }
     }
     secretary::save(&path, &secretary::render(&answers))

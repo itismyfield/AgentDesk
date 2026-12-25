@@ -9,6 +9,7 @@ use uuid::Uuid;
 use super::runtime::DecisionRuntime;
 use crate::db::decisions::discussion;
 use crate::db::decisions::requests::{self, Lifecycle, PublicationOutcome, RequestRow};
+use crate::services::discord::http::ArchivedPublicPage;
 use crate::services::discord::{DiscordBotSettings, Error, SharedData, decision_forums};
 use crate::services::tui_o::repost::io::{send_limited, wire_client};
 use crate::services::tui_o::repost::send::AttemptGuard;
@@ -193,7 +194,7 @@ pub(super) async fn reconcile(
         params.extend(before.map(|at| ("before", at.to_string())));
         let route = Route::ChannelArchivedPublicThreads { channel_id: forum };
         let page = Request::new(route, LightMethod::Get).params(Some(params));
-        let page = admitted(http.fire::<discord::ThreadsData>(page)).await?;
+        let page = admitted(http.fire::<ArchivedPublicPage>(page)).await?;
         let archived_at =
             |thread: &discord::GuildChannel| thread.thread_metadata?.archive_timestamp;
         let oldest = page.threads.iter().filter_map(archived_at).min();
@@ -229,8 +230,7 @@ pub(super) async fn reconcile(
             return Ok(());
         }
     }
-    let absent = all_read && request.closed_at.is_none();
-    if !absent || !requests::withdraw_unposted(pool, request.request_id).await? {
+    if !all_read || !requests::withdraw_unposted(pool, request.request_id).await? {
         discussion::scanned(pool, request.request_id, None).await?;
     }
     Ok(())

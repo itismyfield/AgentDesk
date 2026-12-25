@@ -1,4 +1,4 @@
-import { useCallback, type Dispatch, type SetStateAction } from "react";
+import { useCallback, useRef, type Dispatch, type SetStateAction } from "react";
 import {
   clearOnboardingDraft,
   type AgentDef,
@@ -286,22 +286,26 @@ export function useOnboardingWizardActions({
     [setAgents],
   );
 
+  const latestKind = useRef<Record<string, AgentKind | undefined>>({});
   const chooseAgentKind = useCallback(
     async (agentId: string, kind: AgentKind | undefined) => {
-      let saved = readSecretaryAnswers("");
+      latestKind.current[agentId] = kind;
+      let savedPrompt = "";
       if (kind === "secretary") {
         try {
           const { agent } = await request(`/api/agents/${encodeURIComponent(agentId)}`, { suppressErrorToast: true }, "AgentResponse");
-          saved = readSecretaryAnswers(agent.prompt_content ?? "");
-          if (!saved) setError(tr("역할 프롬프트에서 직접 고친 비서 응대 설정은 그대로 두고, 여기 적은 답은 저장하지 않아요.", "The secretary settings edited by hand in the role prompt stay as they are; answers entered here are not saved."));
+          savedPrompt = agent.prompt_content ?? "";
         } catch (error) {
+          if (latestKind.current[agentId] !== kind) return;
           if (!(error instanceof ApiRequestError && error.status === 404)) {
             return setError(tr("저장한 비서 응대 설정을 불러오지 못했어요. 다시 골라 주세요.", "Could not load the saved secretary settings. Choose again."));
           }
         }
       }
-      setAgents((prev) => prev.map((item) =>
-        item.id === agentId ? { ...item, kind, prompt: writeSecretaryAnswers(item.prompt, saved?.answers) } : item));
+      if (latestKind.current[agentId] !== kind) return;
+      const saved = readSecretaryAnswers(savedPrompt);
+      setAgents((prev) => prev.map((item) => (item.id === agentId
+        ? { ...item, kind, prompt: saved ? writeSecretaryAnswers(item.prompt, saved.answers) : savedPrompt } : item)));
     },
     [setAgents, setError, tr],
   );

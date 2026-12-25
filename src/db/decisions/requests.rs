@@ -270,8 +270,9 @@ pub async fn settle_publication(
 
 pub async fn withdraw_unposted(pool: &PgPool, request_id: Uuid) -> Result<bool, sqlx::Error> {
     let withdrawn = sqlx::query(
-        "DELETE FROM decision_publications
-         WHERE request_id = $1 AND state = 'posting' AND scanned_at IS NOT NULL",
+        "DELETE FROM decision_publications p USING decision_requests r
+         WHERE p.request_id = $1 AND r.request_id = p.request_id AND r.closed_at IS NULL
+           AND p.state = 'posting' AND p.scanned_at IS NOT NULL",
     )
     .bind(request_id)
     .execute(pool)
