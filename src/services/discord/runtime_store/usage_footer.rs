@@ -22,10 +22,8 @@ async fn inherited(pool: &PgPool, channel: u64) -> Result<Option<String>, String
 }
 
 async fn resolved(pool: &PgPool, channel: u64) -> Result<Option<String>, String> {
-    match load(pool, &key(channel)).await? {
-        Some(own) => Ok(Some(own)),
-        None => inherited(pool, channel).await,
-    }
+    let own = load(pool, &key(channel)).await?;
+    Ok(own.or(inherited(pool, channel).await?))
 }
 
 pub async fn enabled(pool: Option<&PgPool>, channel: u64) -> bool {

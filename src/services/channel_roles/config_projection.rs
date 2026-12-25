@@ -151,13 +151,16 @@ pub fn inherited_settings_parent(channel: ChannelId) -> Option<(ChannelId, Optio
         .get(&parent)
         .and_then(|identity| identity.name.clone());
     let parent = ChannelId::new(parent);
+    thread_inheritance_enabled(parent, name.as_deref()).then_some((parent, name))
+}
+
+pub fn thread_inheritance_enabled(channel_id: ChannelId, channel_name: Option<&str>) -> bool {
     crate::config::snapshot()
         .or_else(|| crate::config::runtime_config_optional().map(std::sync::Arc::new))
         .is_none_or(|config| {
-            find_channel_binding(&config, parent, name.as_deref())
+            find_channel_binding(&config, channel_id, channel_name)
                 .is_none_or(|(_, _, channel)| channel.thread_inherit)
         })
-        .then_some((parent, name))
 }
 
 pub fn remember_channel_identity(channel: &GuildChannel) {
