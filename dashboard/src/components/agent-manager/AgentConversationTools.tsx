@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { getAgentTurnRecord } from "../../api/agentActivity";
+import { getAgentTurnRecord, type LiveTurn } from "../../api/agentActivity";
 import { SectionErrorRetry, SectionLoading } from "./AgentInfoCardSections";
 import { transcriptEvents } from "./TurnTranscriptModel";
 import { buildTurnToolCalls } from "./TurnTranscriptPanel";
@@ -7,13 +7,15 @@ import { TurnToolCallList } from "./TurnToolCallList";
 
 type Tr = (ko: string, en: string) => string;
 
-export default function AgentConversationTools({ agentId, turnId, tr }: { agentId: string; turnId: string; tr: Tr }) {
+export default function AgentConversationTools({ agentId, turnId, live, tr }: { live?: LiveTurn; agentId: string; turnId: string; tr: Tr }) {
   const record = useQuery({
     queryKey: ["agent-turn-record", agentId, turnId],
     queryFn: ({ signal }) => getAgentTurnRecord(agentId, turnId, signal),
+    enabled: !live,
     staleTime: Infinity,
   });
-  if (record.data) return <TurnToolCallList calls={buildTurnToolCalls(record.data, transcriptEvents(record.data), tr)} tr={tr} />;
+  const turn = live ?? record.data;
+  if (turn) return <TurnToolCallList calls={buildTurnToolCalls(turn, transcriptEvents(turn), tr)} tr={tr} />;
   if (record.isError) {
     return (
       <SectionErrorRetry
