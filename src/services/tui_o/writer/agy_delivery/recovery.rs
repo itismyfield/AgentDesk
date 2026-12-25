@@ -7,6 +7,7 @@ use uuid::Uuid;
 use super::live::{CardChanges, LatePort, VisibleCard, finish_translations, visible_cards};
 use super::translate::{ThoughtPiece, Translations};
 use super::{Error, LiveReplay, LiveTransport, Plan, Progress, Projection, Replay, TurnLease};
+use crate::domain::provider_error::FailureCause;
 use crate::services::agy_acp::relay::{
     Header,
     launch::{RecordedObserver, recover_prompt},
@@ -225,7 +226,11 @@ pub async fn recover_custody(
                     None
                 };
                 if unsent || vacant.is_some() {
-                    plan = Some(activity.seal_unsent().map_err(failed("unsent seal held"))?);
+                    plan = Some(
+                        activity
+                            .seal_unsent(FailureCause::Other)
+                            .map_err(failed("unsent seal held"))?,
+                    );
                 }
                 drop(vacant);
             }
@@ -520,7 +525,7 @@ pub(super) fn seal_unbound(
         return Ok(());
     };
     LiveReplay::open_recorded(root, gate, epoch, lease, execution, live.origin.as_ref())
-        .and_then(|mut activity| activity.seal_unsent())
+        .and_then(|mut activity| activity.seal_unsent(FailureCause::Other))
         .map_err(failed("unbound seal held"))?;
     drop(Translations::take((lease.key, execution)));
     Ok(())

@@ -600,8 +600,9 @@ impl TurnOutput {
         rendered
     }
 
-    pub fn completed_footer_with_quota(
+    pub fn summary_footer(
         &self,
+        outcome: Outcome,
         elapsed_ms: Option<u64>,
         started: Option<DateTime<Utc>>,
         ended: Option<DateTime<Utc>>,
@@ -621,7 +622,7 @@ impl TurnOutput {
                 .map(|pct| pct.min(100) as u8)
         });
         turn_summary_line::render(
-            Outcome::Completed,
+            outcome,
             Footer {
                 elapsed_ms,
                 started,
