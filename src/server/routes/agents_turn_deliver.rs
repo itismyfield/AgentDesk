@@ -20,6 +20,7 @@ use crate::services::discord::health::{
     preflight_human_input,
 };
 use crate::services::imsg_reply;
+use crate::services::session_forwarding::AuditCaller;
 
 pub(super) mod agy_input;
 mod audit;
@@ -281,7 +282,8 @@ pub async fn deliver_turn_input(
         channel_name_hint,
     };
     imsg_reply::audit_receipts::flush_originless(pool).await;
-    let audit = audit::DeliveryAudit::new(pool, registry, &target, caller.auth_strength());
+    let caller = AuditCaller::direct(caller == HumanInputCaller::ServerToken, &headers);
+    let audit = audit::DeliveryAudit::new(pool, registry, &target, caller);
     if let Some((gate, origin)) = agy {
         return agy_input::deliver(
             &audit,
@@ -732,7 +734,7 @@ mod tests {
         .unwrap();
         let callers = [
             ("started", "api:server-admin"),
-            ("queued", "api:unauthenticated"),
+            ("queued", "api:unverified:turn-deliver-claimed-agent"),
             ("queued", "api:server-admin"),
         ];
         assert_eq!(rows.len(), callers.len());
@@ -758,7 +760,7 @@ mod tests {
                 ),
                 (entity.0, entity.1, "inject", caller)
             );
-            if caller == "api:unauthenticated" {
+            if caller != "api:server-admin" {
                 expected["auth_strength"] = json!("none");
             }
             let audit_id = detail.as_object_mut().unwrap().remove("audit_id").unwrap();

@@ -348,13 +348,7 @@ fn channel_templates_preserve_context_and_echo() {
             full,
             "channel #{{channel_id}}",
         ),
-        (
-            ProviderKind::Codex,
-            None,
-            false,
-            PromptProfiles::headless(DispatchProfile::Full),
-            "headless channel 7378904 (no bound channel name)",
-        ),
+        (ProviderKind::Codex, None, false, full, "channel 7378904"),
         (
             ProviderKind::Antigravity,
             Some("general"),
@@ -476,7 +470,7 @@ fn assert_rule_snapshots(root: &Path, channel: ChannelId) {
     .unwrap();
     let shared = crate::runtime_layout::shared_prompt_path(root);
     fs::create_dir_all(shared.parent().unwrap()).unwrap();
-    fs::write(shared, "<!-- profile: full -->\nSynthetic shared for full.\n<!-- /profile -->\n<!-- profile: headless -->\nSynthetic shared for headless.\n<!-- /profile -->").unwrap();
+    fs::write(shared, "<!-- profile: full -->\nSynthetic shared for full.\n<!-- /profile -->\n<!-- profile: review-lite -->\nSynthetic shared for review.\n<!-- /profile -->").unwrap();
     let full = PromptProfiles::foreground(DispatchProfile::Full);
     let foreground = "shared_agent_rules role_binding_contract longterm_memory_contract";
     for (provider, name, thread, profile, snapshot) in [
@@ -498,7 +492,7 @@ fn assert_rule_snapshots(root: &Path, channel: ChannelId) {
             ProviderKind::Codex,
             None,
             false,
-            PromptProfiles::headless(DispatchProfile::ReviewLite),
+            PromptProfiles::foreground(DispatchProfile::ReviewLite),
             "review_rules shared_agent_rules role_binding_contract",
         ),
         (ProviderKind::Codex, Some("topic"), true, full, foreground),
@@ -567,9 +561,7 @@ fn assert_rule_snapshots(root: &Path, channel: ChannelId) {
             snapshot != "lite_channel_rules"
         );
         assert_eq!(
-            built
-                .system_prompt
-                .contains("Synthetic shared for headless."),
+            built.system_prompt.contains("Synthetic shared for review."),
             name.is_none()
         );
         println!(
@@ -663,10 +655,9 @@ fn moved_base_template_matches_pre_move_body() {
     let user = UserRecord::new(UserId::new(18), "one");
     let user = std::slice::from_ref(&user);
     let file_example = ("mod.rs:2700", "mod.rs");
-    for (name, direct, headless, participants, context, listed, intended) in [
+    for (name, direct, participants, context, listed, intended) in [
         (
             Some("general"),
-            false,
             false,
             user,
             "Discord context: channel #general (ID: 7) (category: team)",
@@ -675,17 +666,7 @@ fn moved_base_template_matches_pre_move_body() {
         ),
         (
             None,
-            false,
             true,
-            &[],
-            "Discord context: headless channel 7 (no bound channel name)",
-            "- none recorded yet",
-            &[file_example],
-        ),
-        (
-            None,
-            true,
-            false,
             user,
             "Discord context: DM",
             "- one (ID: 18) [DM requester]",
@@ -693,7 +674,6 @@ fn moved_base_template_matches_pre_move_body() {
         ),
         (
             None,
-            false,
             false,
             &[],
             "Discord context: DM",
@@ -726,7 +706,6 @@ fn moved_base_template_matches_pre_move_body() {
             current_path: "/fixture",
             id: ChannelId::new(7),
             profile: "full",
-            headless,
             docs: false,
         }
         .render(false)
