@@ -34,7 +34,6 @@ pub(super) fn hook_observation_target(event: &HookEvent) -> Option<String> {
     Some(target.unwrap_or_else(|| event.session_id.trim().to_string()))
 }
 
-/// Hook prompts and observed-prompt relay share one loop; tests pass their own hooks and relay.
 pub(super) fn spawn_tui_prompt_relay_observer(
     provider_name: String,
     hook_rx: tokio::sync::broadcast::Receiver<HookEvent>,
@@ -59,8 +58,6 @@ pub(super) fn spawn_tui_prompt_relay_observer_inner(
         "tui_prompt_relay_observer",
         provider = %provider_name
     );
-    // Subscribe before spawning so callers can publish immediately after this
-    // function returns without racing the observer task's first poll.
     let mut observed_rx = subscribe_observed_prompts();
     super::super::task_supervisor::spawn_observed("tui_prompt_relay_observer", async move {
         loop {
@@ -102,7 +99,6 @@ pub(super) fn spawn_tui_prompt_relay_observer_inner(
                                     prompt_id.as_deref(),
                                     &event.payload,
                                 );
-                                // Codex hooks name the native turn the input opens or steers.
                                 let native_turn = (event.provider == "codex")
                                     .then(|| event.payload.get("turn_id").and_then(|turn| turn.as_str()))
                                     .flatten();

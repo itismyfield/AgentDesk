@@ -91,7 +91,6 @@ impl Managed {
         managed
     }
 
-    /// As `start`, leaving the channel's stored session row to the caller.
     async fn launch(
         shared: &Arc<SharedData>,
         provider: &ProviderKind,
@@ -334,8 +333,6 @@ async fn clearing_a_nonhosted_selector_without_end_authority_preserves_occupancy
 
 const HERDR_NEVER_ATTACHED_CHANNEL: u64 = 1_479_671_305_092_000_000;
 
-// A clear ends a never-attached Pending with recorded evidence when the switch is on; with it off
-// nothing is closed or retired and the end is unconfirmed, yet the queue is still dropped.
 #[test]
 fn a_herdr_clear_ends_a_never_attached_pending_with_recorded_evidence_pg() {
     use crate::services::discord::krx_session_host_test_host::herdr_termination_rig as herdr;
@@ -394,8 +391,6 @@ fn a_herdr_clear_ends_a_never_attached_pending_with_recorded_evidence_pg() {
     });
 }
 
-// A held thread under a Herdr parent ends only its stored Herdr row (Pending to terminate; an
-// unreadable or legacy row with a failed probe just warns): fenced, its process and tmux untouched.
 #[tokio::test]
 async fn a_held_herdr_threads_clear_ends_its_stored_row_not_a_guessed_tmux_pg() {
     use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};

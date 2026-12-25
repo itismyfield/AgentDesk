@@ -3713,6 +3713,12 @@
         "required": false,
         "type": "string"
       },
+      "check_input": {
+        "description": "Check condition, at most 2 KiB. watch-web takes {url, expect: {contains: text} | {status: code} | {changed: true}}; watch-build takes {repo, run_id}; watch-mail takes {from_contains, subject_contains}. changed, watch-build and watch-mail require one_shot",
+        "location": "body",
+        "required": false,
+        "type": "object"
+      },
       "discord_thread_id": {
         "description": "Optional Discord log thread id, not the input target for agent actions",
         "location": "body",
@@ -3721,6 +3727,12 @@
       },
       "execution_mode": {
         "description": "thread, channel, or script; an omitted mode uses a new thread for agent actions. headless returns 422",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "expires_at": {
+        "description": "RFC3339 time after which the routine ends without a run",
         "location": "body",
         "required": false,
         "type": "string"
@@ -3742,6 +3754,12 @@
         "location": "body",
         "required": false,
         "type": "string"
+      },
+      "one_shot": {
+        "description": "End after one run. Set it for a one-time reminder with next_due_at and no schedule: stopping it then removes it, while a recurring routine is only paused. Requires agent_id and execution_mode channel or thread",
+        "location": "body",
+        "required": false,
+        "type": "boolean"
       },
       "post_prompt": {
         "description": "Post the agent prompt in Discord when true (default), or only a start notice when false; null returns 422",
@@ -3772,6 +3790,12 @@
         "location": "body",
         "required": true,
         "type": "string"
+      },
+      "wake_on_check": {
+        "description": "Watch: open an agent turn only when the scheduled check passes. Requires agent_id, execution_mode channel or thread, a schedule, and a script_ref with a check or a built-in one: builtin/watch-web, builtin/watch-build or builtin/watch-mail",
+        "location": "body",
+        "required": false,
+        "type": "boolean"
       }
     },
     "path": "/api/routines"

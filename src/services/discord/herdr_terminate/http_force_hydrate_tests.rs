@@ -1,6 +1,3 @@
-//! A forced Herdr cancel reaching an actor that has not read its runtime's queue file yet absorbs
-//! that file first, so the purge removes and records what it held; a file it may not absorb stays.
-
 use std::os::unix::fs::MetadataExt;
 
 use crate::services::turn_orchestrator::test_support::{fail_queue_saves, queue_save_faults};
@@ -10,8 +7,6 @@ use super::*;
 
 const FOREIGN_TOKEN: &str = "foreign-registry";
 
-/// The channel's own queue file as the forced cancel meets it, one state per row; an `-idle` row
-/// has no running turn, so nothing wrote through the actor before the cancel.
 const ROWS: [&str; 10] = [
     "unhydrated-own-file",
     "unhydrated-own-file-idle",
@@ -39,8 +34,6 @@ fn ids(items: &[Item]) -> Vec<u64> {
     items.iter().map(|item| item.0).collect()
 }
 
-/// Queues message `id` in `token`'s file through another registry's actor, as a snapshot taken
-/// before a restart leaves it; the channel's own actor never read it.
 async fn filed_elsewhere(token: &str, id: u64) {
     let registry = ChannelMailboxRegistry::default();
     let persistence = QueuePersistenceContext::new(&ProviderKind::Claude, token, None);
@@ -49,8 +42,6 @@ async fn filed_elsewhere(token: &str, id: u64) {
     assert!(queued.enqueued, "message {id} filed for {token}");
 }
 
-/// The bound execution, running a dispatched turn unless the row is idle, while the channel's
-/// file holds what `row` needs; returns the node and the token whose file holds it.
 async fn prepared(rig: &herdr::P11TerminationRig, row: &str) -> (Node, String) {
     let idle = row.ends_with("-idle");
     let mut node = Node::bind(rig, herdr::HostedState::Bound, None).await;
@@ -67,7 +58,6 @@ async fn prepared(rig: &herdr::P11TerminationRig, row: &str) -> (Node, String) {
             FOREIGN_TOKEN.to_string()
         }
         "other-namespace-actor-idle" => {
-            // A Legacy force purge under another session key's namespace: the actor writes that one.
             let theirs = QueuePersistenceContext::new(&ProviderKind::Claude, OTHER_TOKEN, None);
             let purged = mailbox.try_purge_queue(theirs, false).await.unwrap();
             assert!(!purged.queued_head_refused, "{row}");
@@ -126,8 +116,6 @@ async fn prepared(rig: &herdr::P11TerminationRig, row: &str) -> (Node, String) {
     (node, token)
 }
 
-// A forced cancel absorbs its runtime's unread own queue file before the capture; a file it may not
-// absorb, or input after the capture, is never purged unseen, and a restart restores nothing purged.
 #[test]
 fn e07_force_absorbs_unhydrated_own_queue_pg() {
     let name = "e07_force_absorbs_unhydrated_own_queue_pg";

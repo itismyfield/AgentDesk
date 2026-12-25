@@ -3,7 +3,6 @@ use crate::db::dispatched_sessions::hosted_execution::HostedOwner;
 use poise::serenity_prelude::ChannelId;
 use std::sync::Arc;
 
-/// A host over a registry it may share with another host, as no production runtime does.
 struct FixtureHost {
     locks: Arc<SessionTransitionLocks>,
     token: &'static str,
@@ -113,8 +112,6 @@ fn an_unplaced_lease_covers_its_makers_token_and_channel() {
         "the lease holds its maker's channel lock"
     );
 
-    // `covers` reads the token and the channel only, so a host carrying the same token is covered
-    // although its own lock stays free.
     let twin = FixtureHost::own("token-a");
     assert!(UnplacedLease::try_acquire(&twin, channel).is_ok());
 }

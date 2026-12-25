@@ -41,22 +41,18 @@ fn chain(root: &Path, parent: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Whether this filesystem reports birth times, without which no link is ever reused.
 fn reuses(dir: &Path) -> bool {
     fs::metadata(dir).and_then(|meta| meta.created()).is_ok()
 }
 
-/// Successful ancestor flushes recorded since `from`.
 fn flushed_since(watch: &Watch, from: usize) -> Vec<PathBuf> {
     watch.flushed(Step::Ancestors).split_off(from)
 }
 
-/// A pre-created chain is still flushed on first use and reused after; a new process, a replaced
-/// directory and racing first publications all end with every needed link flushed.
 #[test]
 fn ancestors_precreated_raced_and_restarted() {
     if !PARENT_DIR_FSYNC_FLUSHES {
-        return; // no directory flush to observe; `windows_contract` covers this platform
+        return;
     }
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("runtime");
@@ -88,8 +84,6 @@ fn ancestors_precreated_raced_and_restarted() {
         "a new process re-flushes"
     );
 
-    // Replacing `codex` changes the identities of the two links through it; the root's entry
-    // for `store` is untouched and stays proven.
     fs::rename(root.join("store").join("codex"), temp.path().join("old")).unwrap();
     fs::create_dir_all(&parent).unwrap();
     let before = watch.count(Step::Ancestors);
@@ -109,7 +103,6 @@ fn ancestors_precreated_raced_and_restarted() {
     fsync_ancestors_with(&witness, &root, &target).unwrap();
     assert_eq!(watch.count(Step::Ancestors) == before, reuse);
 
-    // Racing first publications into a fresh chain: none returns before a full chain flushed.
     let fresh = root.join("store").join("claude").join("token");
     fs::create_dir_all(&fresh).unwrap();
     let raced = Mutex::new(Witness::default());
@@ -128,16 +121,14 @@ fn ancestors_precreated_raced_and_restarted() {
     }
 }
 
-/// A new token under a proven provider flushes only the provider; a recreated directory, a new
-/// process, a pre-created directory and a missing birth time are never trusted.
 #[test]
 fn ancestor_links_reused_only_with_same_identities() {
     if !PARENT_DIR_FSYNC_FLUSHES {
-        return; // no directory flush to observe; `windows_contract` covers this platform
+        return;
     }
     let temp = tempfile::tempdir().unwrap();
     if !reuses(temp.path()) {
-        return; // nothing is reused without birth times; the oracle test still checks safety
+        return;
     }
     let root = temp.path().join("runtime");
     let (store, provider) = (root.join("store"), root.join("store").join("codex"));
@@ -195,7 +186,6 @@ fn ancestor_links_reused_only_with_same_identities() {
     assert_eq!(publish(&witness, &file("t1")), whole, "never remembered");
 }
 
-/// Directories (re)created by the test, with the probe event count at the time.
 struct Born(HashMap<PathBuf, usize>);
 
 impl Born {
@@ -210,8 +200,6 @@ impl Born {
         self.0.extend(missing.into_iter().map(|dir| (dir, now)));
     }
 
-    /// Every entry up to `root` was flushed after both of its directories last appeared, as a
-    /// crash right after the publication needs; an earlier flush proves nothing.
     fn assert_durable(&self, watch: &Watch, root: &Path, target: &Path) {
         let events = watch.events();
         let mut child = target.parent().unwrap();
@@ -233,12 +221,10 @@ impl Born {
     }
 }
 
-/// Each publication leaves every link up to the root durable, across new tokens, providers,
-/// replacements, a failed flush and concurrent first publications.
 #[test]
 fn every_chain_link_flushed_after_its_identity() {
     if !PARENT_DIR_FSYNC_FLUSHES {
-        return; // no directory flush to observe; `windows_contract` covers this platform
+        return;
     }
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("runtime");
@@ -264,14 +250,12 @@ fn every_chain_link_flushed_after_its_identity() {
     publish(&mut born, tokens("codex", "a"));
     publish(&mut born, root.join("other").join("x").join("y"));
 
-    // A failed flush leaves its link unproven, so the next publication still flushes it.
     born.create(&watch, &tokens("codex", "c"));
     let failing = Plan {
         fail: vec![Step::Ancestors],
         ..Plan::default()
     };
     {
-        // A narrower scope, so dropping it leaves the outer watch in place.
         let _failing = Watch::new(&tokens("codex", "c"), failing);
         let target = tokens("codex", "c").join("1.json");
         fsync_ancestors_with(&witness, &root, &target).unwrap_err();
@@ -298,12 +282,10 @@ fn every_chain_link_flushed_after_its_identity() {
     }
 }
 
-/// A failed ancestor flush is reported and remembers nothing, so the next publication retries
-/// that link, while links proven before the failure stay proven.
 #[test]
 fn failed_ancestor_flush_is_not_remembered() {
     if !PARENT_DIR_FSYNC_FLUSHES {
-        return; // no directory flush to observe; `windows_contract` covers this platform
+        return;
     }
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("runtime");
@@ -348,19 +330,16 @@ fn failed_ancestor_flush_is_not_remembered() {
     }
 }
 
-/// A symlinked directory below the root is flushed on every publication and never reported as
-/// flushed, since the entry naming its target lies outside the chain.
 #[test]
 fn symlinked_directory_is_flushed_but_unconfirmed() {
     if !PARENT_DIR_FSYNC_FLUSHES {
-        return; // no directory flush to observe; `windows_contract` covers this platform
+        return;
     }
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("runtime");
     let outside = temp.path().join("outside");
     fs::create_dir_all(outside.join("token")).unwrap();
     fs::create_dir_all(&root).unwrap();
-    // `ln` keeps this file free of a platform cfg; the flush guard above already skips Windows.
     let linked = std::process::Command::new("ln")
         .arg("-s")
         .args([&outside, &root.join("store")])
@@ -380,12 +359,10 @@ fn symlinked_directory_is_flushed_but_unconfirmed() {
     }
 }
 
-/// The walk never leaves the trusted root: a parent outside it, or reached through `..`, is
-/// refused before any directory is opened.
 #[test]
 fn walk_refuses_paths_outside_the_trusted_root() {
     if !PARENT_DIR_FSYNC_FLUSHES {
-        return; // no directory flush to observe; `windows_contract` covers this platform
+        return;
     }
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("runtime");
@@ -409,8 +386,6 @@ fn walk_refuses_paths_outside_the_trusted_root() {
     );
 }
 
-/// Eviction drops the least recently used link first, an evicted or re-identified link no
-/// longer matches, and an identity-less link is never remembered.
 #[test]
 fn witness_evicts_the_oldest_chain_at_its_cap() {
     let mut witness = Witness::default();

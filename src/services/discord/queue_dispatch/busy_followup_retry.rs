@@ -21,8 +21,6 @@ pub async fn requeue_inflight(
     let message_id = MessageId::new(turn.user_msg_id);
     let retry_message_id = MessageId::new(turn.busy_followup_retry_user_msg_id);
     let queued_generation = shared.restart.current_generation;
-    // Every merged id rides along so catch-up never recovers one twice. Row order stays because
-    // the text fallback maps lines to ids by position; a missing primary or retry goes last.
     let mut source_message_ids: Vec<MessageId> = turn
         .source_message_ids
         .iter()

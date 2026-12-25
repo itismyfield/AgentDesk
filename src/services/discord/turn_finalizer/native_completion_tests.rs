@@ -2708,8 +2708,6 @@ async fn native_8148_fix1_boot_dynamic_channel_transcript_pg() {
     );
 }
 
-/// A native turn leaves its run's session as the channel selector the next turn and a restart
-/// resume; a user clear, a pane that moved on and another channel's row are left as they are.
 #[test]
 fn native_8261_completion_stores_the_run_session_as_channel_selector_pg() {
     use crate::db::session_transcripts::{

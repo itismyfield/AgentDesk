@@ -1,11 +1,7 @@
-//! Which effect the owner runs for an attempt and the writer lane it waits on, both read from the
-//! verified execution and the target's observed phase, never from a request label.
 #![cfg(unix)]
 use super::origin::{Execution, InputOrigin};
 use super::refusal::{Cause, NoKey};
 
-/// One logical writer (host, root, history's session), nonce left out; a Herdr pane itself is
-/// held by the owner's physical writer lease, so two sessions never write one pane at once.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct TargetKey {
     host: String,
@@ -14,8 +10,6 @@ pub(crate) struct TargetKey {
 }
 
 impl TargetKey {
-    /// The attempt's own target fields, unaltered; an attempt missing any of them, its execution
-    /// nonce included, has no lane.
     pub(crate) fn of(attempt: &serde_json::Value) -> Result<Self, String> {
         let target = &attempt["target"];
         let field = |name: &str| {
@@ -33,10 +27,8 @@ impl TargetKey {
     }
 }
 
-/// What the target was observed doing when the attempt was prepared.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
-    /// No live execution: only an actual create may take the input as its first prompt.
     Absent,
     Idle,
     Busy,
@@ -45,17 +37,12 @@ pub enum Phase {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Route {
     ClaudeBusy,
-    /// A busy Codex pane hosted on Herdr: the owner's adapter of that transaction on the gate.
     CodexHerdrBusy,
-    /// The first prompt of an execution the provider's launch creates.
     Cold,
-    /// An idle Herdr pane's next prompt, written by its driver on the bound execution.
     HerdrIdle,
-    /// The owner keeps the original and sends nothing; no other path takes it either.
     Held(Cause),
 }
 
-/// `None` when the owner does not take the input at all; every owned input gets a route.
 pub fn route(
     execution: Execution,
     origin: InputOrigin,

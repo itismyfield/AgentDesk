@@ -1,6 +1,3 @@
-//! Gateway lookup failures preserve durable input custody even with new producers off.
-//! Deferral never reports custody it does not have, and restored lookup permits one dispatch.
-
 use super::{CHANNEL_ID, RelayE2eHarness};
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::router::replay_admission;
@@ -25,7 +22,6 @@ async fn harness_with_replay_lookup_down() -> (RelayE2eHarness, TestPostgresDb, 
     .fetch_one(&pool)
     .await
     .expect("save the actual replay lookup before breaking it");
-    // Both replay lookups fail; queue custody and the rest of the schema stay intact.
     sqlx::raw_sql(
         "CREATE OR REPLACE FUNCTION replay_sources_blocked(
            p_provider TEXT, p_channel TEXT, p_sources TEXT[], p_except BIGINT DEFAULT NULL)
@@ -117,7 +113,6 @@ async fn lookup_failure_keeps_custody_until_recovery() {
     .execute(pool)
     .await
     .unwrap();
-    // Restore only the function definition read from this isolated fixture database.
     sqlx::raw_sql(sqlx::AssertSqlSafe(lookup_definition))
         .execute(pool)
         .await

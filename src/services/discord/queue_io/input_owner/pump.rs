@@ -1,5 +1,3 @@
-//! One attempt at a time per physical writer: the pump reserves the owner's head for a prepared
-//! payload and runs its effect, while attempts on other writers run meanwhile.
 #![cfg(unix)]
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -31,8 +29,6 @@ fn lane(key: TargetKey) -> Arc<Lane> {
     lane
 }
 
-/// Reserves the owner's head for `prepared` and runs `leaf` on its frame, unsplit. The owner,
-/// not the pump, picks which original the attempt carries.
 #[cfg(any(test, feature = "test-support"))]
 pub async fn submit(
     mailbox: &ChannelMailboxHandle,
@@ -43,8 +39,6 @@ pub async fn submit(
     submit_front(mailbox, None, prepared, clock, leaf).await
 }
 
-/// As `submit`; given a turn's claim on the owner's front, that front is reserved once, never one
-/// the queue moved since the claim.
 #[cfg(any(test, feature = "test-support"))]
 pub async fn submit_front(
     mailbox: &ChannelMailboxHandle,

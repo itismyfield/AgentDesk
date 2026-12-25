@@ -1,6 +1,3 @@
-//! The first delivery attempt of one approved Decision event: its PG row is reserved once, the
-//! target is resolved now, and a wait, a confirmed refusal and an unknown write stay distinct.
-
 use std::future::Future;
 
 use sqlx::PgPool;
@@ -12,28 +9,16 @@ use crate::domain::human_input::HumanInputError;
 use crate::services::discord::decision_drain;
 use crate::services::discord::queue_io::input_owner::origin::InputOrigin;
 
-/// How the first attempt of an event ended.
 #[derive(Debug, PartialEq, Eq)]
 pub enum FirstAttempt {
-    /// PG holds no approved event under this id, or the text is not the one it approved.
     NotApproved,
-    /// Another caller holds this event's workflow; nothing was sent here.
     AlreadyReserved,
-    /// Real activity holds the channel: the one original waits for the turn boundary.
-    NormalWait {
-        turn_id: String,
-    },
-    /// A start took the input as its first prompt and answered before the provider read it:
-    /// the row stays `may_have_sent` until that turn's receipt settles it. No deliver follows.
-    Started {
-        turn_id: String,
-    },
-    /// Confirmed not sent and closed with this reason; the input is not kept for a retry.
+    NormalWait { turn_id: String },
+    Started { turn_id: String },
     Failed(String),
     Unready(String),
 }
 
-/// The input as the delivery path sees it: the approved actor as author and the event as origin.
 pub(super) fn request_of(
     event: &DecisionProvenance,
     provider: ProviderKind,
@@ -58,7 +43,6 @@ fn metadata_of(event: &DecisionProvenance) -> serde_json::Value {
     }})
 }
 
-/// One try on resolved ports: either the attempt is over, or nothing was sent for this reason.
 enum Tried {
     Done(FirstAttempt),
     NotSent(String),
@@ -71,7 +55,6 @@ struct Workflow<'a> {
 }
 
 impl Workflow<'_> {
-    /// `Ok(false)` means another actor moved the row; the caller then stops writing.
     async fn step(
         &self,
         states: (AttemptState, AttemptState),
@@ -87,8 +70,6 @@ impl Workflow<'_> {
         Ok(FirstAttempt::Failed(reason))
     }
 
-    /// Ends an event whose original the owner may have admitted: the closing fence first, then
-    /// exactly that original leaves the owner's queue, so no later wake or restart runs it.
     async fn close_admitted(&self, reason: String) -> FirstAttempt {
         let event = (
             self.event,
@@ -105,7 +86,6 @@ impl Workflow<'_> {
     async fn try_once<P: DeliveryPorts>(&self, ports: &P) -> Result<Tried, sqlx::Error> {
         use AttemptState::{MayHaveSent, NormalWait, Resolving};
         if ports.owner_takes().await {
-            // The owner only admits the original under the event's ticket; its pump writes later.
             return Ok(Tried::Done(match ports.try_start().await {
                 StartAttempt::Accepted(turn_id) => {
                     self.step((Resolving, NormalWait), Some(&turn_id), None)
@@ -117,8 +97,6 @@ impl Workflow<'_> {
                         .await?;
                     FirstAttempt::Started { turn_id }
                 }
-                // Pending and refused admissions answer alike, and an owner start's own errors
-                // are not proof that nothing was admitted: neither continues into normalization.
                 StartAttempt::Busy => self.close_admitted("owner_admission_pending".into()).await,
                 StartAttempt::Unavailable(error) | StartAttempt::InvalidTarget(error) => {
                     self.close_admitted(format!("owner_start_refused: {error}"))
@@ -127,19 +105,15 @@ impl Workflow<'_> {
             }));
         }
         if ports.external_hold().await.is_none() {
-            // A non-owner start writes inside the call, so the journal precedes it.
             if !self.step((Resolving, MayHaveSent), None, None).await? {
                 return Ok(Tried::Done(FirstAttempt::AlreadyReserved));
             }
             let not_sent = match ports.try_start().await {
-                // The start spawned its worker; whether the provider took the prompt is not
-                // known here, so the journal only gains the turn its receipt will name.
                 StartAttempt::Started(turn_id) | StartAttempt::Accepted(turn_id) => {
                     self.step((MayHaveSent, MayHaveSent), Some(&turn_id), None)
                         .await?;
                     return Ok(Tried::Done(FirstAttempt::Started { turn_id }));
                 }
-                // Each reserved-start error is returned before anything is spawned.
                 StartAttempt::Busy => None,
                 StartAttempt::Unavailable(error) => Some(Tried::NotSent(error)),
                 StartAttempt::InvalidTarget(error) => Some(Tried::Done(FirstAttempt::Failed(

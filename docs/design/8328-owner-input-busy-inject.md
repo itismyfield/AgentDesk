@@ -195,7 +195,7 @@ match origin:
 | H6 | 세션 전환·restart gate·effort restart | 전이 잠금, OI:190-199 | `Gate::Drop` | 불필요 |
 | H7 | writer boot | OI:200-223 | writer-ready | 불필요 |
 | H8 | 화면 경합 | effect `LockContended` | held_watch | 불필요 |
-| H9 | root-replaced Herdr preclaim | `owner_input/preclaim_wait.rs:14-46`(합류 장부에도 적용) | backoff | 불필요 |
+| H9 | root-replaced Herdr preclaim | `owner_input/preclaim_wait.rs:11-42`(합류 장부에도 적용) | backoff | 불필요 |
 | H10 | 복구 kickoff 전 | U3로 H5에 포함(조각 S1-E 시험) | R8 | 불필요 |
 | H11 | 중단 정산 전 | `/stop`·Cancel 뒤 인터럽트 정산 전. 근거: Claude S3D, Codex Esc 실측은 abort 기록 뒤만 측정 | stop 정산 wake | 불필요 |
 

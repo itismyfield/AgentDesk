@@ -1,6 +1,3 @@
-//! A claim after the classifying snapshot (same actor, fresh actor, or past the
-//! retained window) refuses the enqueue instead of requeueing taken work.
-
 use super::absorbed_active_tests::absorb_and_claim;
 use super::*;
 use crate::services::turn_orchestrator::registry_purge::MailboxPurgeOutcome;
@@ -38,8 +35,6 @@ fn race_history(
     ]
 }
 
-/// Phase 1 refuses the race's ids on its stale snapshot; phase 2 re-classifies
-/// them from a fresh one and enqueues `rerun`. A later retry offers nothing.
 async fn assert_refused_then_reclassified(
     fx: &Fixture,
     api: &StrictApi,
@@ -110,8 +105,6 @@ async fn enqueue_seen(
     outcome.refusal_reason
 }
 
-/// A snapshot that saw no actor trusts any actor minted after it — unless a
-/// purge on the channel means an intermediate actor may have claimed.
 #[tokio::test(flavor = "current_thread")]
 async fn no_actor_observation_refuses_across_a_purge() {
     let fx = Fixture::new().await;

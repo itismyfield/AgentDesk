@@ -1,4 +1,3 @@
-//! Retirement reaches current absence; one normal input creates and attaches its own source.
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::{
     self, HostedExecution, HostedLookupKey, HostedOwner, HostedRecord, HostedState,

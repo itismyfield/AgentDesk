@@ -203,21 +203,6 @@ mod role_prompt_cache_tests {
     }
 }
 
-/// Profile-aware loader for the shared agent rules.
-///
-/// ```text
-/// <!-- profile: all -->          # always included (omit marker for same effect)
-/// ...
-/// <!-- /profile -->
-/// <!-- profile: full -->         # only when profile == "full"
-/// ...
-/// <!-- /profile -->
-/// <!-- profile: review-lite -->  # only when profile == "review-lite"
-/// ...
-/// <!-- /profile -->
-/// ```
-///
-/// Files without any markers behave exactly like before (whole content kept).
 pub fn load_shared_prompt_for_profile(profile: &str) -> Option<String> {
     load_shared_prompt_with_bindings(profile, std::convert::identity).map(|prompt| prompt.text)
 }
@@ -353,7 +338,6 @@ mod shared_prompt_profile_tests {
     }
 }
 
-/// Cache peer guidance by role and the installed config snapshot.
 fn peer_guidance_cache() -> &'static std::sync::Mutex<PeerGuidanceCacheState> {
     static CELL: std::sync::OnceLock<std::sync::Mutex<PeerGuidanceCacheState>> =
         std::sync::OnceLock::new();
@@ -406,7 +390,6 @@ fn current_peer_source_fingerprint() -> PeerSourceFingerprint {
     }
 }
 
-/// #2663: test-only helper to drop the peer guidance cache between scenarios.
 #[cfg(test)]
 #[allow(dead_code)] // #3034: test cache-reset helper; no active test caller currently.
 pub(in crate::services::discord) fn invalidate_peer_guidance_cache_for_tests() {

@@ -1,4 +1,3 @@
-//! Bounded bootstrap and the current Codex boundary's evidence.
 use super::*;
 use crate::services::tui_o::writer::input_facts::{Boundary, BoundaryKind, ChannelFact};
 
@@ -46,7 +45,6 @@ impl TailMeta {
     fn absorb(&mut self, boundaries: &[Boundary]) {
         for boundary in boundaries {
             let Some(id) = boundary.native_turn_id.as_ref().filter(|id| !id.is_empty()) else {
-                // An anonymous boundary invalidates any earlier named turn's proof.
                 self.codex = CodexBoundary::Unproven;
                 continue;
             };

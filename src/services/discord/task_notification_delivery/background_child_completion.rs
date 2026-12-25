@@ -1,6 +1,3 @@
-//! Closes background children from the native completion records in a Claude
-//! transcript, whether or not a turn was running when each record was written.
-
 use super::super::subagent_events::{
     notification_is_error, notification_is_terminal, read_complete_lines,
 };
@@ -17,8 +14,6 @@ use crate::db::session_observability::{
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::provider::ProviderKind;
 
-/// Read position per tmux session, separate from the prompt cursor so records a
-/// running turn already consumed are still read here.
 static COMPLETION_CURSORS: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<String, CompletionCursor>>,
 > = std::sync::LazyLock::new(Default::default);
@@ -37,8 +32,6 @@ struct ChildCompletion {
     status: String,
 }
 
-/// Applies each Claude TUI binding's new transcript completions before the idle
-/// tick's per-binding skips (inflight, no channel), then returns the bindings.
 pub async fn claude_bindings_after_child_completions(
     shared: &Arc<SharedData>,
 ) -> Vec<(
@@ -59,8 +52,6 @@ pub async fn claude_bindings_after_child_completions(
     bindings
 }
 
-/// Applies every terminal `<task-notification>` written to `transcript_path`
-/// since the last read to the child its tool call opened under this session.
 async fn close_children_finished_in_transcript(
     shared: &Arc<SharedData>,
     tmux_session_name: &str,
@@ -84,7 +75,6 @@ async fn close_children_finished_in_transcript(
         .map(|cursor| cursor.offset);
     let start = match known {
         Some(offset) => offset,
-        // Unread history can hold a completion only if a child is still open.
         None => match has_open_background_children_pg(pool, &parent).await {
             Ok(true) => 0,
             Ok(false) => len,
@@ -137,7 +127,6 @@ async fn close_children_finished_in_transcript(
         }
     }
     let mut cursors = completion_cursors();
-    // A registration retry may rewind while this scan is awaiting the database.
     if cursors.get(tmux_session_name) == observed.as_ref() {
         cursors.insert(
             tmux_session_name.to_string(),
@@ -165,14 +154,11 @@ fn completion_cursors()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Process restart: every read position is forgotten.
 #[cfg(any(test, feature = "test-support"))]
 pub fn forget_completion_cursors_for_tests() {
     completion_cursors().clear();
 }
 
-/// Reads complete JSONL records from `start` and returns their terminal child
-/// completions plus the offset just past the last complete record.
 fn read_child_completions(path: &Path, start: u64) -> std::io::Result<(Vec<ChildCompletion>, u64)> {
     let mut completions = Vec::new();
     let file = std::fs::File::open(path)?;
@@ -188,8 +174,6 @@ fn read_child_completions(path: &Path, start: u64) -> std::io::Result<(Vec<Child
     Ok((completions, end))
 }
 
-/// A terminal `<task-notification>` naming its launching tool call, delivered
-/// as a user record (idle, including `isMeta`) or a queued mid-turn attachment.
 fn child_completion_from_record(line: &str) -> Option<(String, String)> {
     if !line.contains("task-notification") {
         return None;

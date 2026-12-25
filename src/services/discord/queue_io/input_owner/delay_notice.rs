@@ -1,5 +1,3 @@
-//! Sends the delay notice the owner claimed for a held front, outside the owner's actor: the
-//! request is spawned, never awaited by a pass, and only its own answer ends the stage.
 #![cfg(unix)]
 use std::future::Future;
 use std::pin::Pin;
@@ -13,7 +11,6 @@ use crate::services::turn_orchestrator::queued_head::v2::hold_notice::{
     HoldNoticeAnswer, HoldNoticeRequest,
 };
 
-/// One delay notice request: the first stage's post under its fixed nonce, or an edit of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Request {
     Post {
@@ -30,7 +27,6 @@ pub(crate) enum Request {
     },
 }
 
-/// Sends one request: the message a post made or found under its nonce, `None` when skipped.
 pub(crate) type Sender = Arc<
     dyn Fn(Request) -> Pin<Box<dyn Future<Output = Result<Option<MessageId>, String>> + Send>>
         + Send
@@ -117,7 +113,6 @@ async fn discord(shared: Arc<SharedData>, request: Request) -> Result<Option<Mes
     }
 }
 
-/// Why the original waits, in the notice's words.
 fn reason(cause: &str) -> &'static str {
     match cause {
         "first_attempt" => "첫 전달 시도 중",
@@ -128,7 +123,6 @@ fn reason(cause: &str) -> &'static str {
     }
 }
 
-/// The notice text of `stage`; the 2 min stage edits the 30 s one into this.
 pub(crate) fn text(stage: u8, cause: &str) -> String {
     let reason = reason(cause);
     let body = match stage {

@@ -106,7 +106,6 @@ async fn owner_cleanup_gateway_starts_unmanaged_writer_after_first_prepare_failu
         for_input_placement("claude", channel).await,
         IntakeRoute::Hold(_)
     ));
-    // Keep the first cleanup observation unavailable, then return to the healthy runtime.
     let (_broken_registry, broken_shared) =
         runtime(&broken, ProviderKind::Claude, channel, "gateway").await;
     assert!(
@@ -334,7 +333,6 @@ async fn owner_host_resident_refresh_keeps_admission_during_slow_post_pg() {
         for_input_placement("claude", channel).await,
         IntakeRoute::Gateway
     );
-    // A fresh connection cannot reenter the output transaction's advisory lock.
     use sqlx::Connection;
     let mut probe = sqlx::PgConnection::connect(&db.database_url).await.unwrap();
     let available: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
@@ -412,7 +410,6 @@ async fn owner_refresh_readmits_live_input_after_one_transient_pg_failure_pg() {
             .adopted(Adoption::Pending),
     );
     let snapshot = cutover::boot_snapshot().unwrap();
-    // O home boot while the channel is unmanaged: the gateway writer hosts it under the lease.
     let gate = crate::services::tui_o::ownership::gate("claude");
     gate.acquired();
     let source_root = tempfile::tempdir().unwrap();
@@ -479,7 +476,6 @@ async fn owner_refresh_readmits_live_input_after_one_transient_pg_failure_pg() {
             .matches(message)
             .count()
     };
-    // Custody contention is a healthy observation; a closed pool is a real temporary failure.
     use crate::services::cluster::intake_router_hook::owner_record::{OwnerIdentity, custody};
     let mut competing = pool.begin().await.unwrap();
     custody::lock(
@@ -513,7 +509,6 @@ async fn owner_refresh_readmits_live_input_after_one_transient_pg_failure_pg() {
     for _ in 0..4 {
         refresh().await;
     }
-    // The 2s loop warns once per change, not once per tick.
     assert_eq!(logged("execution owner refresh read failed"), 1);
     assert_eq!(logged("execution identity changed; admission suspended"), 0);
     assert_eq!(
@@ -557,7 +552,6 @@ async fn owner_refresh_unmanaged_resident_readmits_after_transient_pg_failure_pg
     let (release, waiting) = std::sync::mpsc::channel();
     *io.on_facts.lock().unwrap() = Some(Box::new(move || {
         entered.send(()).unwrap();
-        // Closing the sender also releases startup when a preceding assertion fails.
         let _ = waiting.recv();
     }));
     let gate = crate::services::tui_o::ownership::gate("claude");
@@ -586,7 +580,6 @@ async fn owner_refresh_unmanaged_resident_readmits_after_transient_pg_failure_pg
     let refresh =
         || super::super::super::owner_execution::refresh(&ProviderKind::Claude, Some(&pool));
     let identity = OwnerIdentity::new("claude", &channel.to_string());
-    // Startup readiness stays closed independently of a successful custody-free observation.
     let mut competing = pool.begin().await.unwrap();
     custody::lock(&mut competing, &identity).await.unwrap();
     refresh().await;
@@ -622,7 +615,6 @@ async fn owner_refresh_unmanaged_resident_readmits_after_transient_pg_failure_pg
         IntakeRoute::Gateway
     );
     assert_eq!(ready.hosted_by(channel), hosted);
-    // Both one failure and repeated failures recover on their first successful read.
     for failures in [1, 2] {
         let mut competing = pool.begin().await.unwrap();
         custody::lock(&mut competing, &identity).await.unwrap();

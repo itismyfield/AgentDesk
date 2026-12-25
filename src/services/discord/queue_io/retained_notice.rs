@@ -1,5 +1,3 @@
-//! Durable retention, and a refusal for good, each project one immutable, non-turn event into
-//! the existing outbox.
 use crate::services::message_outbox::{
     OutboxMessage, enqueue_outbox_pg_returning_id_with_persistent_dedupe,
 };
@@ -103,9 +101,6 @@ pub async fn enqueue(
                 .map_err(|error| error.to_string())?
         )
     );
-    // A proven-unsent original asks for a resend; only a true ambiguity warns of a duplicate.
-    // A batch some of whose sources were already taken asks only for its new part.
-    // An input refused for good says why it ended and that nothing of it was kept.
     let kind = identity["notice"]["kind"].as_str();
     let refused = kind == Some("readiness_unproven");
     let body = match kind {
@@ -132,7 +127,6 @@ pub async fn enqueue(
     enqueue_notice(pool, provider, channel, &body, reason_code, &key).await
 }
 
-/// The one retention notice for this hold, keyed by execution and hold ID.
 pub async fn input_hold(
     pool: &sqlx::PgPool,
     provider: &str,

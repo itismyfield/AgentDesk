@@ -1,4 +1,3 @@
-//! Slash stop execution keeps provider-owned settlement apart from legacy cleanup.
 use super::super::{SharedData, turn_stop};
 use crate::services::provider::{CancelToken, ProviderKind};
 use poise::serenity_prelude::ChannelId;
@@ -30,7 +29,6 @@ impl StopReply {
         command_text(&self.stop)
     }
 
-    /// The typed result a holder answers a forwarded stop with.
     fn wire(&self) -> serde_json::Value {
         let outcome =
             |outcome: &str| serde_json::json!({"outcome": outcome, "effect_started": false});
@@ -55,7 +53,6 @@ impl StopReply {
         }
     }
 
-    /// Called after the Discord acknowledgement, just as for legacy slash stop.
     pub(in crate::services::discord) async fn finish(
         self,
         shared: &Arc<SharedData>,
@@ -110,8 +107,6 @@ pub(in crate::services::discord) async fn run_slash_stop(
     }
 }
 
-/// A non-forced cancel's `/stop` on a live Herdr turn of this runtime, as the holder answers it;
-/// `None` when no runtime serves the channel or its turn is not one, and nothing was done.
 pub(crate) async fn run_herdr_cancel(
     registry: &crate::services::discord::health::HealthRegistry,
     provider: &ProviderKind,
@@ -131,7 +126,6 @@ pub(crate) async fn run_herdr_cancel(
     Some(wire)
 }
 
-/// Stops the holder turn named by a row the agent route selected.
 #[cfg(unix)]
 pub(crate) async fn run_herdr_agent_stop(
     registry: &crate::services::discord::health::HealthRegistry,
@@ -155,8 +149,6 @@ pub(crate) async fn run_herdr_agent_stop(
     )
 }
 
-/// What `/stop` answers once its owner took the cancel: a Herdr holder's answer as it is, and
-/// "stopping" for a cancel that carries none.
 pub(in crate::services::discord) fn remote_cancel_reply(answer: &serde_json::Value) -> String {
     match answer.get("outcome") {
         Some(_) => holder_reply(answer),
@@ -198,7 +190,6 @@ fn holder_reply(answer: &serde_json::Value) -> String {
     fixed.to_owned()
 }
 
-/// Preserve the existing recovery and queue consequences after a confirmed native publish.
 async fn after_native_publish(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,

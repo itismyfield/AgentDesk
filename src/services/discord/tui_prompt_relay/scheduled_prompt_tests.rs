@@ -1,6 +1,3 @@
-//! Rows and hook payloads are the ones Claude Code 2.1.325 wrote for a real one-shot `CronCreate`
-//! fire (2026-11-14, session 708eaac7), with only the prompt id and transcript path replaced.
-
 use super::*;
 use crate::services::tui_prompt_dedupe::{
     extract_prompt_from_hook_payload, extract_prompt_id_from_hook_payload,
@@ -14,7 +11,6 @@ const FIRE_ROW: &str = r#"{"parentUuid":"d56236d0-3c8f-41dc-8ec7-580cbb1f0d3b","
 const SCHEDULED_USER_ROW: &str = r#"{"parentUuid":"8156566a-f661-406c-adff-025cfdde0230","isSidechain":false,"promptId":"3fc992ba-8e68-43c2-a178-6ed88df586d3","type":"user","message":{"role":"user","content":"i8142 probe line one\nsecond line with `backticks`"},"isMeta":true,"uuid":"e240fedf-dea7-4efe-a5ba-120d919918f7","timestamp":"2026-11-13T23:24:00.344Z","permissionMode":"auto","promptSource":"system","queueSkipSlashCommands":true,"wakeupSource":"schedule_wakeup","scheduledTaskId":"abbf09df","scheduledFireId":"8156566a-f661-406c-adff-025cfdde0230","turnOrigin":"scheduled","turnPosition":{"promptIndex":1,"turnIndex":2},"queuePriority":"later","queueSkipAttachments":true,"userType":"external","entrypoint":"sdk-cli","cwd":"/tmp/i8142-probe2/proj","sessionId":"708eaac7-d46f-4c29-837a-84e79c2d811f","version":"2.1.325","gitBranch":"HEAD"}"#;
 const SCHEDULED_NOTICE: &str =
     "-# ⏰ scheduled prompt\n```\ni8142 probe line one\nsecond line with `backticks`\n```";
-/// One hook submission against its own transcript file, through the hook observer's own calls.
 struct Fire {
     _dir: tempfile::TempDir,
     transcript: PathBuf,
@@ -32,7 +28,6 @@ impl Fire {
         let mut payload: Value =
             serde_json::from_str(&HOOK_PAYLOAD.replace(REAL_PROMPT_ID, &prompt_id))
                 .expect("hook payload");
-        // Set as a JSON value: a Windows path's backslashes are no valid escapes inside a literal.
         payload["transcript_path"] = Value::from(transcript.to_str().expect("utf-8 path"));
         let hook_prompt_id = extract_prompt_id_from_hook_payload(&payload);
         assert_eq!(hook_prompt_id.as_deref(), Some(prompt_id.as_str()));
@@ -78,8 +73,6 @@ fn append(path: &Path, rows: &[String]) {
 #[tokio::test]
 async fn scheduled_row_that_lands_after_the_hook_is_waited_for() {
     let fire = Fire::submitted("late");
-    // Nothing of the fire is flushed when the hook fires: queue rows land inside the grace,
-    // the `user` row after it.
     let (path, queue_rows, fire_rows) = (
         fire.transcript.clone(),
         vec![

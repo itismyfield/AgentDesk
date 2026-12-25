@@ -262,7 +262,7 @@ E행은 설계 기준 코드 좌표, N행은 새 지점이다(`NEW`). 기존 mes
 | E31 | 기존 src/services/discord/runtime_bootstrap/gateway_runtime.rs:113, src/services/discord/runtime_bootstrap/orphan_recovery.rs:32 | gateway 이벤트 수신. utility bot은 agent runtime launch 제외 가능 |
 | E32 | 기존 src/services/discord/health/runtime_resolve.rs:233 | 요청 채널을 소유하는 provider bot 선택. 포럼 ID로 runtime을 고르면 안 됨 |
 | E33 | 기존 src/services/discord/discord_io.rs:64, src/services/discord/settings/read.rs의 `bot_settings_from_entries` | actor=current owner 검사와 설정 투영. allow_all_users/일반 allowed_user는 결정 권한 아님 |
-| E34 | 기존 src/services/discord/commands/control.rs:717, src/services/turn_orchestrator/queued_head/v2/control.rs:191 | CancelClear: 정확한 미시도 decision 원본만 종결. 선택 기록·다른 입력 불변 |
+| E34 | 기존 src/services/discord/commands/control.rs:705, src/services/turn_orchestrator/queued_head/v2/control.rs:191 | CancelClear: 정확한 미시도 decision 원본만 종결. 선택 기록·다른 입력 불변 |
 | E35 | 기존 src/services/discord/commands/control.rs:510, src/services/turn_orchestrator/queued_head/v2/clear.rs:17 | 명시 clear로 제거된 원본은 종결. 단순 세션 교체는 현재 세션 해석, request pin 거부 아님 |
 | E36 | 기존 src/services/discord/commands/control.rs:619, src/services/turn_orchestrator/herdr_user_stop.rs:14 | Stop은 기존 실행기 intent. 실패 입력 재큐잉/선택 삭제/새 kill 권한 없음 |
 | E37 | 기존 API src/server/routes/queue_api.rs:209, src/server/routes/agents_stop.rs:4 | HTTP Cancel/stop 인접 경로. 기존 결과·receipt를 읽어 결정 상태 갱신 |

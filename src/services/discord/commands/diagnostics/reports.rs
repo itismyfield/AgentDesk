@@ -276,7 +276,6 @@ fn build_queue_report_sync(
     let now = Instant::now();
     let mut lines = Vec::new();
 
-    // In-memory queues
     let channels: Vec<(ChannelId, &Vec<Intervention>)> = if show_all {
         queues
             .iter()
@@ -333,7 +332,6 @@ fn build_queue_report_sync(
         }
     }
 
-    // Disk-persisted queues — read from token_hash namespace (P1-3)
     if let Some(root) = runtime_store::discord_pending_queue_root() {
         let ns_dir = root.join(provider.as_str()).join(token_hash);
         lines.push(format!(
@@ -374,7 +372,6 @@ fn build_queue_report_sync(
                                 .file_stem()
                                 .map(|s| s.to_string_lossy().to_string())
                                 .unwrap_or_default();
-                            // Use file mtime as approximate queue age
                             let age_str = std::fs::metadata(path)
                                 .and_then(|m| m.modified())
                                 .ok()

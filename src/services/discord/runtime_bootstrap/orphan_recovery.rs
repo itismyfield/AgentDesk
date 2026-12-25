@@ -1,8 +1,5 @@
 use super::super::*;
 
-/// Remove the retired durable handoff tree without parsing or executing it.
-/// Current recovery paths no longer write these JSON records, so any files here
-/// are legacy residue and must not affect boot behavior.
 pub(super) fn purge_legacy_durable_handoffs() {
     let Some(root) = crate::services::discord::runtime_store::legacy_discord_handoff_root() else {
         return;

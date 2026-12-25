@@ -1,4 +1,3 @@
-//! Concrete Unbound reads and their publication identity; no start or cleanup authority.
 use super::super::{Activity, LivePorts, Observed, Watch, lock, observed};
 use super::hold_leaf::{self, HoldLeaf};
 use super::*;
@@ -64,7 +63,6 @@ pub fn local_trace(name: &str) -> LocalTrace {
         process: crate::services::session_backend::process_session_pid(name),
     }
 }
-// Preserve registration precedence without config hardening or recovery-catalog mutation.
 pub fn registrations() -> Result<Arc<[RegisteredChannelBinding]>, String> {
     let org_path = runtime_store::org_schema_path().ok_or("runtime path unavailable")?;
     let bytes = read_optional(Some(org_path.clone()))?;

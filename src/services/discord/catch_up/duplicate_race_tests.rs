@@ -1,9 +1,5 @@
-//! Phase-2 duplicate commits raced in after the scan snapshot; the snapshot
-//! membership path is covered in `classification_order_tests`.
-
 use super::*;
 
-/// Only the checkpoint reply is on the phase-1 page; `ids` reach phase 2 alone.
 fn phase2_only(fx: &Fixture, channel_id: ChannelId, ids: &[MessageId]) -> StrictApi {
     let checkpoint = MessageId::new(*fx.shared.last_message_ids.get(&channel_id).unwrap());
     let api = StrictApi::new(&fx.shared)
@@ -12,7 +8,6 @@ fn phase2_only(fx: &Fixture, channel_id: ChannelId, ids: &[MessageId]) -> Strict
         .fold(api, |api, id| api.arriving_at(1, human(channel_id, *id)))
 }
 
-/// Phase 1 reads nothing past B; `m` and `n` reach the phase-2 page alone.
 fn assert_phase2_page(api: &StrictApi, b: MessageId, page: &[MessageId]) {
     let reads: Vec<_> = (api.fetch_log().into_iter())
         .map(|(_, request, returned)| (request, returned))
@@ -22,8 +17,6 @@ fn assert_phase2_page(api: &StrictApi, b: MessageId, page: &[MessageId]) {
     assert_eq!(reads, [(after(b), Vec::new()), phase2]);
 }
 
-/// T14: M is queued after the phase-2 snapshot, so the real enqueue refuses it
-/// as `SourceIdAlreadyQueued`; N's defer must retry from B itself, not M − 1.
 #[tokio::test(flavor = "current_thread")]
 async fn t14_phase2_queued_race_refusal_keeps_the_retry_at_b() {
     let fx = Fixture::new().await;

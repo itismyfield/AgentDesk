@@ -1,4 +1,3 @@
-//! Writer readiness alone cannot release an input whose placement still holds it.
 use super::*;
 use crate::services::discord::queue_io::{
     self, cancel_backstop_test_support as wakes, input_owner::drive,
@@ -72,8 +71,6 @@ async fn placement_case(late: bool) {
                 Ok(true)
             );
 
-            // This isolates the same ready/Hold split as Codex's successor-unproved guard.
-            // The late case passes the drive's first read, then holds its claimed admission.
             let eligible = Arc::new(AtomicBool::new(false));
             let release_placement = ReleasePlacement(eligible.clone());
             let reads = Arc::new(AtomicUsize::new(0));

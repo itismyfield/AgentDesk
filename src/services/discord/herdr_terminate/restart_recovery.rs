@@ -1,4 +1,3 @@
-//! Completes only a positively ended predecessor, without sending any terminal mutation.
 use super::http_force::Expected;
 use super::*;
 use crate::services::session_host::operation_policy::terminate_enabled;
@@ -29,7 +28,6 @@ pub async fn expected_for_restart(
     })
 }
 
-/// `None` is a positively confirmed live execution; only the command may then request termination.
 pub async fn recover_ended(
     request: OperatorTerminate,
     expected: Expected,
@@ -121,7 +119,6 @@ pub async fn recover_ended_with_transition(
             .map_err(|_| Refused("transition busy".into()))?,
     };
     let actor = shared.mailbox_peek(channel);
-    // With no turn left to compare, the row's dispatch is rechecked under the fence below.
     if !same_turn(turn.as_ref(), actor.as_ref()).await
         || expected.captured_dispatch && expected.dispatch.is_some() && turn.is_some()
     {

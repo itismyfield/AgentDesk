@@ -1,5 +1,3 @@
-//! Canonical outbound-v3 message helpers extracted from the gateway root.
-
 use super::*;
 
 #[cfg(test)]

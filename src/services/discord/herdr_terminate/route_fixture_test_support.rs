@@ -1,5 +1,3 @@
-//! Shared helpers for exercising the Herdr termination route in an isolated child.
-
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -19,8 +17,6 @@ pub fn body(key: &str, nonce: &str) -> String {
     json!({"session_key": key, "execution_nonce": nonce, "reason": "operator test"}).to_string()
 }
 
-/// Runs test `path` (its module path and name) alone in a child process that owns the live
-/// config; true in that child.
 pub fn in_child(path: &str) -> bool {
     let name = path.split_once("::").unwrap().1;
     if let Some(child) = std::env::var_os(CHILD_ENV) {
@@ -122,7 +118,6 @@ pub fn refusal(status: StatusCode, result: &str, detail: &str) -> (StatusCode, V
     )
 }
 
-/// Result records the terminate target wrote on this thread, field by field.
 #[derive(Clone, Default)]
 pub struct Results(pub Arc<Mutex<Vec<BTreeMap<String, String>>>>);
 
@@ -160,7 +155,6 @@ pub fn capture() -> (Results, tracing::subscriber::DefaultGuard) {
     (results, tracing::subscriber::set_default(subscriber))
 }
 
-/// Each record's result, after checking it names the request and its reason.
 pub fn results_of(records: Vec<BTreeMap<String, String>>, key: &str, nonce: &str) -> Vec<String> {
     records
         .into_iter()

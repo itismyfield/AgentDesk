@@ -1,5 +1,3 @@
-//! The canary keeps its queued input while nothing could run it in the configured workspace.
-
 use std::path::PathBuf;
 
 use notify::{RecursiveMode, Watcher};
@@ -9,8 +7,6 @@ use super::super::*;
 use crate::services::codex_tui::canary::CANARY_CHANNEL;
 use crate::services::discord::queue_io::QueueReleaseWatch;
 
-/// Without a core session intake can only auto-start, and an unusable workspace would consume the
-/// input with an error reply. Not cached, so a config reload is picked up on the next kick.
 pub async fn parked(shared: &Arc<SharedData>, provider: &ProviderKind, channel: ChannelId) -> bool {
     if !matches!(provider, ProviderKind::Codex) || channel.get() != CANARY_CHANNEL {
         return false;

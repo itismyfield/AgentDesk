@@ -1,4 +1,3 @@
-//! A replaced-root clear discards waiting input independently of execution retirement.
 use std::sync::Arc;
 
 use poise::serenity_prelude::ChannelId;
@@ -115,7 +114,6 @@ pub(super) async fn clear(
         Recovery::Held("transition busy".into())
     };
     if result == Recovery::Retired {
-        // A successor must not inherit a predecessor clear's selector or memory writes.
         let mut expected = record.clone();
         expected.state = HostedState::Retired;
         let retired = hosted_execution::load_hosted_execution_pg(pool, lookup).await;
@@ -130,7 +128,6 @@ pub(super) async fn clear(
         };
         if same {
             super::clear_teardown::record_herdr_clear(channel.get(), &expected);
-            // `current` already proved the exact key names this row; the keyed clear skips it.
             let cleared = hosted_execution::http_force::clear_retired_selector_pg(
                 pool,
                 row.session_id(),
@@ -147,7 +144,6 @@ pub(super) async fn clear(
             return true;
         }
     } else {
-        // Recovery may have retired this execution without finishing cleanup; never fence a successor.
         let current = hosted_execution::load_hosted_execution_pg(pool, lookup).await;
         let exact = match current {
             HostedLookup::Found(current) if current.session_id() == row.session_id() => {

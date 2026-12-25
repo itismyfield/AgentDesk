@@ -1,8 +1,6 @@
-//! A hot-reloaded `session_hosts` edit waits for restart: probes keep the boot hosting.
 use super::*;
 use crate::config_live_reload::{ReloadOutcome, reload_from_path};
 
-/// Writes the fixture config with a nameless Codex sibling, mapping `mapped` to a new endpoint.
 fn write_config(rig: &Rig, other: u64, mapped: &[u64]) -> std::path::PathBuf {
     let id = rig.channel.get();
     let mut yaml = format!(
@@ -39,7 +37,6 @@ async fn session_hosts_hot_reload_keeps_probes_on_boot_hosting_until_restart_pg(
         false,
     )
     .await;
-    // Load the unmapped file once so later reloads compare two loaded configs.
     let path = write_config(&rig, other, &[]);
     assert!(matches!(
         reload_from_path(&path),
@@ -56,10 +53,8 @@ async fn session_hosts_hot_reload_keeps_probes_on_boot_hosting_until_restart_pg(
     );
     assert_eq!(probe(&rig, ProviderKind::Claude, id).await, local);
     assert_eq!(probe(&rig, ProviderKind::Codex, other).await, nameless);
-    // First the sibling moves, then this channel; neither reaches a probe before restart.
     for mapped in [vec![other], vec![other, id]] {
         let path = write_config(&rig, other, &mapped);
-        // The file changed but the watcher has not swapped the live snapshot yet.
         assert_eq!(probe(&rig, ProviderKind::Claude, id).await, local);
         let ReloadOutcome::Applied { restart_required } = reload_from_path(&path) else {
             panic!("the session_hosts edit was rejected: {mapped:?}");
@@ -79,7 +74,6 @@ async fn session_hosts_hot_reload_keeps_probes_on_boot_hosting_until_restart_pg(
             "mapped {mapped:?} before restart"
         );
     }
-    // A restart boots with the edited mapping, and both channels are then judged on Herdr.
     let _restarted = crate::config::session_hosts::force_for_test(
         Some("test-node"),
         &[(other, "test-node"), (id, "test-node")],

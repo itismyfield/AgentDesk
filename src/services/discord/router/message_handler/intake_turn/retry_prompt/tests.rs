@@ -112,7 +112,6 @@ async fn a_borrowed_reminder_survives_six_requeues_and_a_disk_restart_pg() {
             "BORROWED_STASH_KEEPS_ITS_OWNER attempt={attempt}"
         );
         let requeued = if attempt % 2 == 0 {
-            // Early-busy and enqueue failure have not removed anything from the channel stash.
             prepared.context.requeue()
         } else {
             let mut state =

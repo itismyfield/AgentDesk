@@ -1,11 +1,9 @@
-//! The periodic observer does not supersede an effect read still running on the same channel.
 use super::*;
 use crate::services::discord::turn_presence::supervisor::tests::LiveSupervisor;
 
 #[tokio::test(flavor = "current_thread")]
 async fn observer_tick_defers_to_a_running_effect_read_pg() {
     let rig = Rig::new_on(make, 69_182_090, true, false).await;
-    // The observer reads only channels confirmed in turn mode.
     let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(rig.channel.get());
     let supervisor =
         LiveSupervisor::new(rig.shared.clone(), ProviderKind::Claude, rig.channel.get());

@@ -2297,17 +2297,13 @@ mod native_redesign_red {
 }
 
 mod renumber {
-    //! Re-pinning a writer source keeps its captured prefix across a synthetic device change.
-    //! The native history continues to stat the fixture file on its actual device.
     use super::*;
     use crate::services::tui_o::writer::binding::{
         BindingCause, BindingEvent, BindingEvidence, BindingRecord, BindingTarget,
     };
 
-    /// Separates the fixture’s stored or reported writer device from the OS device.
     const STORED: u64 = 1 << 40;
 
-    /// The re-pin a same-session hook logs once its stat finds the pinned file under a new dev.
     fn repin(channel: u64, old: &SourceId, new: &SourceId) -> BindingEvent {
         BindingEvent {
             seq: 2,

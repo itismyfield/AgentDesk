@@ -1,4 +1,3 @@
-//! Persisted turn and queue recovery shared by Gateway and REST worker runtimes.
 use super::super::session_runtime::resolve_queued_channel_binding_status;
 use super::*;
 use crate::services::discord::shared_state::RestartWork;
@@ -203,7 +202,6 @@ pub(super) async fn restore_queued_work(
         }
     }
     held::spawn_retries(shared, provider, held, None);
-    // A V2 queue survives the restart in its owner's file: re-adopted, settled, then driven.
     #[cfg(unix)]
     {
         let files = crate::services::turn_orchestrator::v2_channels(provider, &shared.token_hash);
@@ -266,7 +264,6 @@ async fn restore_and_hold(
         settings.allowed_bot_ids.clone()
     };
     let command_bot_id_for_restore = super::resolve_command_bot_user_id(shared).await;
-    // Channels whose merge could not read or write their queue; that input is not discarded.
     let mut held = std::collections::HashMap::new();
     if !restored_queues.is_empty() {
         let mut added = 0usize;
@@ -283,12 +280,6 @@ async fn restore_and_hold(
                 skipped_unowned += items.len();
                 continue;
             }
-            // #3864: the sender filter is stateless, so it stays
-            // out-of-actor; collect the allowed items here. The merge
-            // into the live queue (dedup + front-insert + persist) then
-            // happens INSIDE the mailbox actor in one serialized step,
-            // so a live reconcile-window `Enqueue` can no longer be lost
-            // between an out-of-actor snapshot and a blind replace.
             let mut allowed_items: Vec<Intervention> = Vec::with_capacity(items.len());
             for item in items {
                 if super::is_allowed_turn_sender(
@@ -315,11 +306,6 @@ async fn restore_and_hold(
             if let Some(error) = result.persistence_error {
                 let entry = held::hold(&mut held, channel_id, &error);
                 entry.queue = Some(candidates);
-                // Merge-persist failed → the actor rolled the in-memory
-                // queue back. The live reconcile-window enqueue survives
-                // (it was persisted by its own `Enqueue` and lives in the
-                // rolled-back-to previous queue). Surface the failure;
-                // don't miscount the restored items as duplicates.
                 skipped_persist_error += allowed_count;
                 let ts = chrono::Local::now().format("%H:%M:%S");
                 tracing::warn!(
@@ -394,7 +380,6 @@ async fn restore_and_hold(
         );
     }
 
-    // P1-2: Warn about legacy queue files that cannot be restored
     if scope.is_none() {
         warn_legacy_pending_queue_files(provider);
     }

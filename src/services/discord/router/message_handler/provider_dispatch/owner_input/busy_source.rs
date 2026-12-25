@@ -1,5 +1,3 @@
-//! The transcript a busy front registers with: the running turn's native source as its host
-//! proved it, read before the front's registration is observed.
 use super::*;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 

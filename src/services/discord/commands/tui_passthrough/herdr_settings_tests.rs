@@ -1,4 +1,3 @@
-//! The effort command through exact sessions lookup, the Input gate and a recording Herdr socket.
 #![cfg(unix)]
 
 use crate::services::session_host;
@@ -40,8 +39,6 @@ async fn herdr_settings_wait_is_scoped_to_the_command() {
     assert_eq!(command_wait(), default);
 }
 
-/// The pane's native session, unique per test process: its statusline record lives in a
-/// directory every test process shares, so a fixed id would read another test's record.
 fn native() -> &'static str {
     static NATIVE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     NATIVE.get_or_init(|| uuid::Uuid::new_v4().to_string())
@@ -784,7 +781,6 @@ fn herdr_fast_toggles_native_once_without_reset_pg() {
                 assert_eq!(typed(&sends[sent..]), ["ctrl+s", command, "enter"]);
                 assert!(sends[sent..].iter().all(|p| p["pane_id"] == PANE));
             }
-            // Direct settings callers use the same runtime pane and also stop before reset storage.
             let shared = fx.shared.clone();
             let sent = rig.sends().len();
             let changed = fx
@@ -809,7 +805,6 @@ fn herdr_fast_toggles_native_once_without_reset_pg() {
             assert_eq!(changed, "true");
             assert_eq!(typed(&rig.sends()[sent..]), ["ctrl+s", "/fast on", "enter"]);
             fx.assert_fast_preserved(rig, CHANNEL, true).await;
-            // The initial fresh receipt is not a post-toggle confirmation, even when ACK succeeds.
             let sent = rig.sends().len();
             let notice = fx
                 .fast(

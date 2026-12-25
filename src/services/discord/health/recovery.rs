@@ -44,15 +44,9 @@ use runtime_stop::stop_judged_channel_runtime;
 pub struct PendingQueueSnapshot {
     pub queue_depth: usize,
     pub disk_present: Option<bool>,
-    /// #5176: the primary Discord message id of every queued intervention, in
-    /// queue order. Depth alone told operators that a cancel lost "one item"
-    /// and nothing else — not which user instruction vanished, and not whether
-    /// a same-depth queue had actually been swapped out underneath them. A
-    /// user-message-lossless contract cannot be audited by counting.
     pub message_ids: Vec<u64>,
 }
 
-/// Drain scheduling and measured depth; unresolved runtimes and refused hydration have no depth.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PostCancelDrainOutcome {
     pub queue_depth_after: Option<usize>,
@@ -269,8 +263,6 @@ mod hard_stop_completion_event_tests {
         token.cancelled.store(true, Ordering::Relaxed);
         first.restart.global_active.store(1, Ordering::Relaxed);
         second.restart.global_active.store(1, Ordering::Relaxed);
-        // Mutation guard for #4535 review finding 1: the first sibling's stale
-        // session must remain fallback evidence, not beat the later mailbox owner.
         crate::services::discord::health::test_support::seed_runtime_session(&first, channel).await;
         registry
             .register(provider.as_str().to_string(), first.clone())

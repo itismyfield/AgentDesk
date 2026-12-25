@@ -1,6 +1,3 @@
-//! The registry's side of the KE turn-stop port: each call runs the registry's own stop,
-//! lookup or host guard unchanged.
-
 use crate::db::dispatched_sessions::termination::KillExecution;
 use std::sync::Arc;
 

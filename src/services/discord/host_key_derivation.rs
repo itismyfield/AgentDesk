@@ -1,6 +1,3 @@
-//! Sessions-row lookup for a caller that holds no bot token hash or no channel name: every
-//! hash registered for the provider, each tried under exact keys only, never a name match.
-
 use sqlx::PgPool;
 
 use crate::db::dispatched_session_canonical_identity::SessionIdentityConflictKind;

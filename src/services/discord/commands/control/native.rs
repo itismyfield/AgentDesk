@@ -1,12 +1,9 @@
-//! In-memory session and pending-reset state cleared when a user ends a session.
-
 use std::sync::Arc;
 
 use poise::serenity_prelude as serenity;
 
 use super::super::super::SharedData;
 
-/// The cleared channel's in-memory provider session, history, uploads and role override.
 pub(super) async fn clear_session_memory(
     shared: &Arc<SharedData>,
     channel_id: serenity::ChannelId,

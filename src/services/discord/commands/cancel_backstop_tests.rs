@@ -80,7 +80,6 @@ async fn relay(State(state): State<ActionProxyState>, request: Request<Body>) ->
     response
 }
 
-/// Loopback Discord whose interaction callbacks and followups are recorded.
 pub(super) struct ActionTransport {
     pub(super) ctx: serenity::Context,
     replies: Arc<Mutex<Vec<Value>>>,
@@ -141,7 +140,6 @@ impl ActionTransport {
             .collect()
     }
 
-    /// Text of every followup message the actions sent so far.
     pub(super) fn followup_contents(&self) -> Vec<String> {
         let replies = self.replies.lock().expect("slash responses");
         replies
@@ -200,7 +198,6 @@ async fn invoke_real_stop_action(
     );
 }
 
-/// Runs `command`'s production slash action for one interaction; whether it answered it.
 pub(super) async fn invoke_real_slash_action(
     ctx: &serenity::Context,
     data: &Data,
@@ -213,7 +210,6 @@ pub(super) async fn invoke_real_slash_action(
         .await
 }
 
-/// [`invoke_real_slash_action`] with the interaction's raw `options` payload.
 pub(super) async fn invoke_real_slash_action_with_options(
     ctx: &serenity::Context,
     data: &Data,

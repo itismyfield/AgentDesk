@@ -1,5 +1,3 @@
-//! The dead-Bound recovery a person's entry and a synthetic start's pre-claim read share: under the
-//! transition lease it proves the execution ended and no turn holds the channel, then retires it.
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedRecord, HostedState,
@@ -28,21 +26,14 @@ pub(in crate::services::discord) fn execution_alive(
     )
 }
 
-/// Why the recovery left the row as it was.
 pub(in crate::services::discord) enum DeadBound {
-    /// A later read may differ: no proof yet, a turn holds the channel, or the lease is taken.
     Reobserve(String),
-    /// A dependency failed for now.
     Retry(String),
-    /// This owner can never recover the row.
     Refused(String),
 }
 
-/// The transition exclusion held from the proof to the CAS.
 pub(in crate::services::discord) enum LeaseRef<'a> {
-    /// Taken here and never waited for; a busy lock is a later look's business.
     Acquire,
-    /// The intake guard a person's entry already holds; it cannot block itself.
     Borrow(&'a tokio::sync::OwnedMutexGuard<()>),
 }
 
@@ -85,7 +76,6 @@ pub(in crate::services::discord) async fn recover(
     crate::services::discord::herdr_terminate::root_replaced::current(pool, row)
         .await
         .map_err(Retry)?;
-    // The proof comes first: a turn or row a live provider started is already visible below.
     let proof = registry::prove(row).await.map_err(classify)?;
     no_turn(mailbox).await?;
     let done = retire::on_reading(pool, row, record, &proof.reading, proof.ended)
@@ -133,8 +123,6 @@ pub(in crate::services::discord) async fn recover(
     }
 }
 
-/// Whether the row is not this runtime's own Bound execution of the asking `provider` at the
-/// plan's endpoint.
 fn owner_differs(
     record: &HostedExecution,
     plan: &crate::services::turn_host::HerdrTurnPlan,
@@ -152,7 +140,6 @@ fn owner_differs(
         || !plan.places(record)
 }
 
-/// The channel transition lease from the proof to the CAS; a taken lock is a later look's.
 fn exclusion<'a>(
     shared: &'a Shared,
     channel: ChannelId,

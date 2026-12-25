@@ -1,31 +1,5 @@
-//! #4002 — shared TUI-direct synthetic turn-start relay-ownership wiring.
-//!
-//! #4082: neutral session notes such as SystemContinuation / compact-resume are
-//! explicitly gated out here too, so a future accidental call cannot claim the
-//! mailbox or mint a phantom synthetic turn.
-//!
-//! [`relay_observed_prompt`]: super::relay_observed_prompt
-
 use super::*;
 
-/// Post the neutral session note for an injection that does NOT claim the
-/// active-turn lifecycle, and nothing else — no anchor, no `⏳`, no external turn
-/// owner, no synthetic inflight.
-///
-/// #4082 gated neutral notes out of the synthetic-start wiring; this is the
-/// other half of that gate, moved here from [`relay_observed_prompt`]'s inline
-/// block so the parent stays under its hot-file LOC ratchet.
-///
-/// Two classes reach it. `SystemContinuation` (compact/resume banners) always
-/// did. Since #5188 a SESSION-RESETTING `SlashCommandControl` (`/clear`) does
-/// too: it produces no assistant output and rotates Claude onto a new transcript,
-/// so the inflight the active-turn path used to create was pinned to a file that
-/// would never grow again and could never be finalized.
-///
-/// The `/clear` note reports the detected context reset command and keeps
-/// the "시스템 주입 (활성 턴 아님)" marker.
-///
-/// [`relay_observed_prompt`]: super::relay_observed_prompt
 pub(super) async fn post_suppressed_injection_note(
     notify_http: &Arc<serenity::Http>,
     channel_id: ChannelId,
@@ -138,7 +112,6 @@ pub(super) async fn post_passive_prompt_notice(
         return;
     }
     if writer_posts_input_notice(prompt, channel, decision) {
-        // The tui_o writer derives this notice from the durable native row, so the hook stays silent.
         tracing::info!(
             channel_id = channel.get(),
             tmux_session_name = %prompt.tmux_session_name,
@@ -169,7 +142,6 @@ pub(super) async fn post_passive_prompt_notice(
     }
 }
 
-/// The same input class `input_notice_content` admits, once the channel's writer took notices over.
 fn writer_posts_input_notice(
     prompt: &ObservedTuiPrompt,
     channel: ChannelId,
@@ -184,8 +156,6 @@ fn writer_posts_input_notice(
         )
 }
 
-/// Withdraws the native turn the prompt reserved when its relay ends with no row or deferred worker,
-/// so a later steer of that turn is relayed as its own input instead of joining nothing.
 pub(super) struct UnownedNativeTurnGuard<'a>(pub(super) &'a ObservedTuiPrompt);
 
 impl Drop for UnownedNativeTurnGuard<'_> {
@@ -194,8 +164,6 @@ impl Drop for UnownedNativeTurnGuard<'_> {
     }
 }
 
-/// Shows a steering input's text in the channel: the running turn's anchor keeps the answer, so
-/// this records no lease, anchor or turn.
 pub(super) async fn post_steer_echo(
     shared: &Arc<SharedData>,
     prompt: &ObservedTuiPrompt,

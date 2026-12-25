@@ -1,5 +1,3 @@
-//! Channel footer preferences shared by the Discord gateway and execution writer.
-
 use poise::serenity_prelude::ChannelId;
 use sqlx::PgPool;
 

@@ -1,4 +1,3 @@
-//! The drive hands off each granted front once in queue order and resumes held fronts on wake.
 use super::*;
 use crate::config::TestRuntimeRootGuard;
 use crate::services::claude_tui::owner_input;
@@ -47,7 +46,6 @@ fn original(channel: u64, n: u64) -> PendingQueueItem {
     .unwrap()
 }
 
-/// An adopted owner on `channel` with `count` admitted originals.
 async fn owner(
     registry: &ChannelMailboxRegistry,
     channel: u64,
@@ -83,7 +81,6 @@ fn prepared(channel: u64, text: &str) -> PreparedPayload {
     }
 }
 
-/// Hands each front to the pump with a leaf that answers from `answer`, after `before` ran.
 fn handoff(
     mailbox: ChannelMailboxHandle,
     channel: u64,
@@ -168,8 +165,6 @@ async fn settled(handle: &ChannelMailboxHandle) -> serde_json::Value {
     snapshot(handle).await
 }
 
-/// Three wakes at once start one run: each front is handed on once, in queue order, never two at
-/// a time on the channel.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn one_drive_per_channel_hands_each_front_on_once_in_order() {
     let _root = TestRuntimeRootGuard::new();
@@ -398,8 +393,6 @@ async fn check_cancelled_hold_watch(block_settlement: bool) {
     );
 }
 
-/// A hold armed while the cancelled front's watch is mid-read outlives that watch's end: the pane's
-/// recovery alone hands the new front again, and it is submitted once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_new_hold_outlives_the_watch_of_the_front_it_replaced() {
     use crate::services::claude_tui::busy_inject::Screen;
@@ -413,7 +406,6 @@ async fn a_new_hold_outlives_the_watch_of_the_front_it_replaced() {
         Arc::new(Mutex::new(Vec::new())),
     );
     let ((entered, on_entered), (release, on_release)) = (mpsc::channel(), mpsc::channel::<()>());
-    // Only the first front's probe stops in its first read until this test releases it.
     let gate = Arc::new(Mutex::new(Some((entered, on_release))));
     let submitted = Arc::new(Mutex::new(Vec::new()));
     let (r, h, sent) = (ready.clone(), handed.clone(), submitted.clone());
@@ -440,7 +432,6 @@ async fn a_new_hold_outlives_the_watch_of_the_front_it_replaced() {
         Completion::Held(NoKey::new(Cause::ComposerUnread, "ScreenUnread"))
     };
     let before = |_: &Front| Box::pin(async {}) as Pin<Box<dyn Future<Output = ()> + Send>>;
-    // A pass ends after the drive handed its held front to the watch.
     let passes = Arc::new(AtomicUsize::new(0));
     let passes_seen = passes.clone();
     let drive = Arc::new(Drive {
@@ -707,7 +698,6 @@ async fn held_watch_warns_once_and_reports_probe_totals() {
     assert!(summary["probe_elapsed_us"].parse::<u64>().is_ok());
 }
 
-/// An external wake can resume a held front before the autonomous recheck.
 #[tokio::test(start_paused = true)]
 async fn an_external_wake_rechecks_a_held_front_before_the_timer() {
     use crate::test_support::wait::{WAIT_CAP, await_within};
@@ -829,8 +819,6 @@ async fn a_next_turn_front_waits_out_the_running_turn_while_a_person_goes_ahead(
     }
 }
 
-/// Two migrated inputs with the same body and no ticket: one wake hands each on once, since a
-/// delivered front is progress whatever the next one looks like.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn identical_migrated_inputs_are_each_handed_on_once() {
     let _root = TestRuntimeRootGuard::new();
@@ -866,8 +854,6 @@ async fn identical_migrated_inputs_are_each_handed_on_once() {
     assert_eq!(handed.load(Ordering::SeqCst), 2, "{after}");
 }
 
-/// A reserve the owner cannot commit is no progress: the wake hands the front on once and stops
-/// with it still queued, and a wake after the store recovers delivers it once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reserve_that_did_not_commit_stops_the_drive_until_the_next_wake() {
     let _root = TestRuntimeRootGuard::new();
@@ -878,7 +864,6 @@ async fn a_reserve_that_did_not_commit_stops_the_drive_until_the_next_wake() {
         .unwrap()
         .join(format!("claude/input-owner-drive/{channel}.json"));
     let bytes = std::fs::read(&path).unwrap();
-    // A file changed outside the owner refuses every commit until it is back.
     std::fs::write(&path, [&bytes[..], b"\n"].concat()).unwrap();
     let (handed, sent) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
     let (h, n) = (handed.clone(), sent.clone());
@@ -913,8 +898,6 @@ async fn a_reserve_that_did_not_commit_stops_the_drive_until_the_next_wake() {
     assert_eq!(sent.load(Ordering::SeqCst), 1);
 }
 
-/// A claim reserves only on the owner that issued it and only while it is that owner's current
-/// claim: another owner's claim on an equal front, or an earlier one, sends nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_claim_reserves_only_as_its_owners_current_claim() {
     let _root = TestRuntimeRootGuard::new();
@@ -976,7 +959,6 @@ async fn a_claim_reserves_only_as_its_owners_current_claim() {
     assert_eq!(sent.load(Ordering::SeqCst), 1);
 }
 
-/// Admits `id` under its own ticket with a caller context naming it.
 async fn admit_named(handle: &ChannelMailboxHandle, channel: u64, id: u64) {
     let context = json!({"caller": id});
     let admitted =
@@ -984,7 +966,6 @@ async fn admit_named(handle: &ChannelMailboxHandle, channel: u64, id: u64) {
     assert!(admitted.await.is_ok(), "{id}");
 }
 
-/// Each queued original's ticket standing and caller context, as its callers read them.
 async fn standing(handle: &ChannelMailboxHandle, channel: u64) -> Vec<String> {
     let queued = snapshot(handle).await["items"].as_array().unwrap().clone();
     let mut seen = Vec::new();
@@ -1003,8 +984,6 @@ async fn standing(handle: &ChannelMailboxHandle, channel: u64) -> Vec<String> {
     seen
 }
 
-/// A requeue beside a live head keeps its ticket: once that head is held under a modal, it and the
-/// requeued originals each keep their slot and caller context, across a re-adoption too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_requeue_beside_a_live_head_keeps_every_ticket_through_its_hold() {
     let _root = TestRuntimeRootGuard::new();
@@ -1020,7 +999,6 @@ async fn a_requeue_beside_a_live_head_keeps_every_ticket_through_its_hold() {
             .unwrap();
         (registry, handle)
     };
-    // An older binary retained the unit of 1 and 2 as proven unsent before any ask went out.
     let (registry, handle) = adopt().await;
     for id in [1, 2] {
         admit_named(&handle, channel, id).await;
@@ -1047,7 +1025,6 @@ async fn a_requeue_beside_a_live_head_keeps_every_ticket_through_its_hold() {
     for id in [0, 3] {
         admit_named(&mailbox, channel, id).await;
     }
-    // The live head 0 meets a requeue during its attempt, then a modal that holds it.
     let requeued = Arc::new(AtomicUsize::new(0));
     let (r, m) = (requeued.clone(), mailbox.clone());
     let answer = move |_: &str| {
@@ -1098,8 +1075,6 @@ async fn a_requeue_beside_a_live_head_keeps_every_ticket_through_its_hold() {
     );
 }
 
-/// What an older binary left: the unit of 1 and 2 retained as proven unsent, its resend ask `told`
-/// or not, and an equal copy of 1 queued before 3 under its own ticket `t1b`.
 async fn equal_copy(channel: u64, told: bool) -> (ChannelMailboxRegistry, ChannelMailboxHandle) {
     let dir = crate::services::discord::runtime_store::discord_pending_queue_root().unwrap();
     let file = dir.join(format!("claude/input-owner-drive/{channel}.json"));
@@ -1163,8 +1138,6 @@ async fn requeued(mailbox: &ChannelMailboxHandle) -> usize {
     moved.await.unwrap().len()
 }
 
-/// An equal copy's own ticket follows its original's slot: held once, then submitted, both tickets
-/// of 1 settle with the one attempt that submitted it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn both_tickets_of_an_equal_copy_settle_with_the_attempt_that_submits_it() {
     let _root = TestRuntimeRootGuard::new();
@@ -1200,8 +1173,6 @@ async fn both_tickets_of_an_equal_copy_settle_with_the_attempt_that_submits_it()
     assert_eq!(format!("{own:?}"), format!("{copy:?}"));
 }
 
-/// A retained input whose resend ask went out never runs again, through an equal copy queued
-/// beside it either: the drive submits only 3, and 1 stays retained.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_told_inputs_equal_queued_copy_is_never_submitted() {
     let _root = TestRuntimeRootGuard::new();
@@ -1241,7 +1212,6 @@ async fn a_told_inputs_equal_queued_copy_is_never_submitted() {
     assert_eq!(format!("{:?}", copy.await.unwrap()), "NotArmed");
 }
 
-/// A held front granted, claimed and given a readiness due of 11 000 on `channel`.
 async fn claimed_with_due(
     registry: &ChannelMailboxRegistry,
     channel: u64,
@@ -1261,8 +1231,6 @@ async fn claimed_with_due(
     (mailbox, claim)
 }
 
-/// A leaf that gives up before any key (its composer never became readable) after its original's
-/// due ends that input for good through its own proof: no body is kept, one notice is owed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_leaf_that_gives_up_before_any_key_past_the_due_refuses_the_input() {
     let _root = TestRuntimeRootGuard::new();
@@ -1301,8 +1269,6 @@ async fn a_leaf_that_gives_up_before_any_key_past_the_due_refuses_the_input() {
     );
 }
 
-/// A Busy leaf's order: owner consent before C-s, then the payload commit. A due that came first
-/// sends no key at all; a first key approved before it delivers even if the due passes after C-s.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_due_is_judged_before_paste_and_never_after_an_approved_first_key() {
     let _root = TestRuntimeRootGuard::new();
@@ -1362,7 +1328,6 @@ fn idle_observer_and_transition_refusals_keep_the_cap_across_restart() {
     ] {
         let _staged = owner_input::force_pre_key_hold_for_test(channel);
         for (elapsed, initially_queued) in [(0, 1), (300_000, 0)] {
-            // Dropping the old runtime drops the drive's timer and all in-memory grants.
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_time()
                 .start_paused(true)
@@ -1414,7 +1379,6 @@ fn idle_observer_and_transition_refusals_keep_the_cap_across_restart() {
                     1,
                     "{refusal}: {before}"
                 );
-                // Discard earlier retry passes. The cap must wake the drive on its own.
                 while passes.try_recv().is_ok() {}
                 await_within(passes.recv(), Duration::from_millis(100))
                     .await

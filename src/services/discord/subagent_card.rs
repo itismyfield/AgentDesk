@@ -1,6 +1,3 @@
-//! Best-effort Discord status for native Claude background runs. The transcript
-//! observer and the click handler share only process-local card bindings.
-
 use adk_runtime::services::discord_http::admitted;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
@@ -211,7 +208,6 @@ pub(super) fn observe_for_tests(
     observe_tail(tail, channel, path, since, async move { Some(owner) })
 }
 
-/// A Discord thread opened from a message has the starter message's ID.
 pub(super) fn is_output_thread(channel: ChannelId) -> bool {
     CARDS.contains_key(&MessageId::new(channel.get()))
 }

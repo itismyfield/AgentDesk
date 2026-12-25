@@ -1,5 +1,3 @@
-//! After a scoped terminate the owner is woken once, only when its exclusion is gone and input
-//! still waits; a retired Claude execution loses its own admission, a newer listing keeps its own.
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::test_support::{owner, record, wire};
 use crate::db::dispatched_sessions::hosted_execution::{
@@ -9,8 +7,6 @@ use crate::services::discord::adk_session;
 use crate::services::discord::queue_io::cancel_backstop_test_support as wake_probe;
 use crate::services::tui_prompt_dedupe as dedupe;
 
-/// Terminates the rig's bound execution while one input waits for the V2 owner, its postlude
-/// clearing that input when `clear`; returns the owner wakes seen under the exclusion and after.
 async fn wakes(rig: &herdr::P11TerminationRig, clear: bool) -> (usize, usize) {
     let node = Node::bind(rig, herdr::HostedState::Bound, None).await;
     let handle = super::v2::owner_queue(&node, None, &[(62, "queued behind the terminate")]).await;

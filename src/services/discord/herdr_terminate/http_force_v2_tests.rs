@@ -1,4 +1,3 @@
-//! A forced Herdr cancel on a channel whose queue the V2 input owner holds.
 use super::*;
 use crate::services::turn_orchestrator::{
     ChannelMailboxHandle, PendingQueueItem, QueuePersistenceContext, v2_queue,
@@ -35,8 +34,6 @@ pub(super) async fn owner_queue(
     handle
 }
 
-/// The cancel captures the owner's queue and purges it as captured, so the input it drops never
-/// starts afterwards and the reply counts it.
 #[test]
 fn a_forced_herdr_cancel_purges_the_owner_queue_pg() {
     let name = "a_forced_herdr_cancel_purges_the_owner_queue_pg";
@@ -61,8 +58,6 @@ fn a_forced_herdr_cancel_purges_the_owner_queue_pg() {
     });
 }
 
-/// A purge the owner refuses keeps its input, and the reply's depth is the count the owner kept,
-/// not the empty legacy snapshot the receipt was measured against.
 #[test]
 fn a_refused_herdr_purge_reports_the_depth_the_owner_kept_pg() {
     let name = "a_refused_herdr_purge_reports_the_depth_the_owner_kept_pg";
@@ -73,7 +68,6 @@ fn a_refused_herdr_purge_reports_the_depth_the_owner_kept_pg() {
     runtime.block_on(async {
         let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
         node.start(51, "turn-a").await;
-        // The owner holds another token's queue file, so the cancel names a file that is not its own.
         let owned = QueuePersistenceContext::new(&ProviderKind::Claude, "owner-token", None);
         let handle = owner_queue(&node, Some(owned), &[(62, "queued 62"), (63, "queued 63")]).await;
 

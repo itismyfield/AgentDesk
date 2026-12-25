@@ -1,5 +1,3 @@
-//! Bounded retention for task-card and terminal-delivery state.
-
 use super::*;
 
 pub(super) async fn cleanup_old_rows_pg(pool: &PgPool) {

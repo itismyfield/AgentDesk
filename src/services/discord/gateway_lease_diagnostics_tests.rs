@@ -186,7 +186,6 @@ async fn snapshot_transition_pending_identity_and_new_streak_pg() {
         2,
         "unchanged identity and result do not duplicate snapshot events"
     );
-    // Simulate a cached PID reused with an older backend_start; the new sample is real PG data.
     diagnostics
         .0
         .lock()
@@ -456,7 +455,6 @@ fn lease_loss_clears_the_adopted_holder() {
     let view = diagnostics.projection();
     assert_eq!(view.holder.and_then(|holder| holder.pid), Some(42));
     assert_eq!(view.snapshot_status, SnapshotStatus::Held);
-    // Until the re-acquire settles, the dropped session must not stay on the health view.
     diagnostics.lease_lost();
     let view = diagnostics.projection();
     assert_eq!(

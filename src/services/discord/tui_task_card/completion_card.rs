@@ -1,5 +1,3 @@
-//! Completion report cards retain quoted body previews and structured usage.
-
 use super::{
     TaskNotification, clamp_discord_message_content, decode_entities_once, extract_pr_urls,
     format_duration_ms, has_completion_body, render_result_preview, sanitize_multiline,
@@ -34,7 +32,6 @@ pub fn format_task_notification_card(note: &TaskNotification, update_count: u64)
         ));
     }
     if let Some(result) = note.result.as_deref().filter(|s| !s.is_empty()) {
-        // Each fresh render decodes one harness escape layer before producing the preview.
         let result = decode_entities_once(result);
         let prefix = if update_count > 1 { "최신: " } else { "" };
         let body = render_result_preview(&result, prefix);
@@ -84,7 +81,6 @@ pub fn format_task_notification_card(note: &TaskNotification, update_count: u64)
     {
         footer_parts.push(format!("🪙 {} 토큰", compact_tokens(tokens)));
     }
-    // An aggregate token total cannot price a model's separate input and output usage.
     if note.subagent_tokens.is_none()
         && note.agent_count.is_none()
         && let Some(usage) = note

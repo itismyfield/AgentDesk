@@ -1,5 +1,3 @@
-//! The Herdr turn executor from its entries: provider dispatch behind the switch, and the executor
-//! over an in-process Herdr socket, a PG row, the hook receiver and the production attach.
 #![cfg(unix)]
 
 use std::path::{Path, PathBuf};
@@ -38,21 +36,16 @@ const CHANNEL: u64 = 1_479_671_299_170_000_001;
 const TOKEN: &str = "discord_0123456789abcdef";
 const LIMIT: Duration = Duration::from_secs(30);
 
-/// The launch's Herdr side: E7 off, one created pane, its evidence; it reports each nonce.
 #[derive(Default)]
 struct Launcher {
     fixture_grants: crate::services::herdr_launch::policy::fixture::Grants,
     creates: AtomicUsize,
     nonces: Mutex<Vec<String>>,
-    /// The provider is not confirmed: the launch keeps its pane Pending without evidence.
     unconfirmed: AtomicBool,
-    /// Set by `with_rig_reads`: evidence is the rig's pane as the production view reads it.
     reads: Mutex<Option<std::sync::mpsc::Sender<PaneRead>>>,
-    /// The next create never reaches the server, or its reply is lost after the write.
     create_fails: Mutex<Option<HerdrCreateOutcome>>,
 }
 
-/// A pane read the rig answers: the execution's nonce, its recorded pane, and where to reply.
 type PaneRead = (String, HostedLocation, std::sync::mpsc::Sender<PaneReading>);
 
 impl HerdrLaunchHost for Launcher {
@@ -140,20 +133,16 @@ fn expected(nonce: &str) -> ExpectedExecution {
     }
 }
 
-/// The production attach and reconcile, with this test's launch host and hook receiver.
 struct Ports<'a> {
     boot: BootPorts<'a>,
     launcher: Arc<Launcher>,
     hooks: Mutex<Option<tokio::sync::broadcast::Receiver<HookEvent>>>,
     rig: &'a HerdrRig,
     started: &'a AtomicBool,
-    /// Pane writes and whether SessionStart was sent, as each attach began.
     attaches: Mutex<Vec<(usize, bool)>>,
-    /// The turn is cancelled once its attach returns, before its prompt.
     cancel_after_attach: bool,
     cancel: &'a Mutex<Arc<CancelToken>>,
     overlay: Option<ProviderAuthOverlay>,
-    /// The bot whose channel lease an unplaced launch's resolution takes.
     lease: Option<&'a Arc<crate::services::discord::SharedData>>,
 }
 
@@ -222,7 +211,6 @@ impl HerdrTurnPorts for Ports<'_> {
     }
 }
 
-/// A Claude channel's canonical row on PG, its Herdr endpoint, hook receiver and project dir.
 struct Fixture {
     ingress: Ingress,
     rt: tokio::runtime::Runtime,
@@ -234,14 +222,10 @@ struct Fixture {
     started: AtomicBool,
     finished: AtomicBool,
     cancel: Mutex<Arc<CancelToken>>,
-    /// Each turn runs under the provider context dispatch installs, naming the row's session key.
     dispatched: AtomicBool,
     parent: Option<u64>,
-    /// The provider session the channel's turns carry, as dispatch passes it.
     session: Mutex<Option<String>>,
-    /// The account the channel's launches run under; the configured one when `None`.
     overlay: Mutex<Option<ProviderAuthOverlay>>,
-    /// The next turn's greeting successor record, asked on its executor thread.
     successor: Mutex<Option<crate::services::claude_tui::owner_input::Successor>>,
     _home: (Guard, tempfile::TempDir, Guard),
     _root: TestRuntimeRootGuard,
@@ -359,13 +343,11 @@ impl Fixture {
         }
     }
 
-    /// The Claude home of the channel's account; the daemon's when `None`.
     fn home(&self) -> Option<PathBuf> {
         let overlay = self.overlay.lock().unwrap();
         overlay.as_ref().and_then(|overlay| overlay.home.clone())
     }
 
-    /// The row as the turn host reads it.
     fn record(&self) -> HostedRecord {
         let raw: Option<Value> = self.rt.block_on(async {
             sqlx::query_scalar("SELECT hosted_execution FROM sessions WHERE channel_id = $1")
@@ -377,7 +359,6 @@ impl Fixture {
         HostedRecord::decode(raw.as_ref())
     }
 
-    /// `record` written to the row.
     fn store(&self, record: &HostedExecution) {
         self.rt.block_on(async {
             sqlx::query("UPDATE sessions SET hosted_execution = $1 WHERE channel_id = $2")
@@ -389,13 +370,10 @@ impl Fixture {
         });
     }
 
-    /// Plays a launched pane's provider once its launch is evidenced, up to its SessionStart
-    /// when `start`; `None` once the turn ended first.
     fn start_provider(&self, launcher: &Launcher, start: bool) -> Option<Started> {
         self.start_provider_as(launcher, start, "startup")
     }
 
-    /// As `start_provider`, with its SessionStart naming `source`.
     fn start_provider_as(&self, launcher: &Launcher, start: bool, source: &str) -> Option<Started> {
         if !wait_for(&self.finished, "launch evidence", || {
             !launcher.nonces.lock().unwrap().is_empty()
@@ -417,7 +395,6 @@ impl Fixture {
             self.home().as_deref(),
         )
         .unwrap();
-        // The pane's hook relay names the launch context its environment carries.
         let envelope = HookBindingEnvelope::capture_from_env("claude", |name| {
             (name == "AGENTDESK_BINDING_CONTEXT").then(|| context.clone().into_os_string())
         });
@@ -435,7 +412,6 @@ impl Fixture {
         Some(started)
     }
 
-    /// The provider's answer to the prompt once its paste and Enter arrived.
     fn answer(&self, started: &Started) {
         self.answer_after(started, 0);
     }
@@ -444,7 +420,6 @@ impl Fixture {
         self.answer_with_submit_order(started, 0, true);
     }
 
-    /// `answer` for a later turn on the same rig, whose earlier turns made `earlier` pane writes.
     fn answer_after(&self, started: &Started, earlier: usize) {
         self.answer_with_submit_order(started, earlier, false);
     }
@@ -484,8 +459,6 @@ impl Fixture {
         append(&started.path, &[answer, done]);
     }
 
-    /// Runs one turn on its own thread, as provider dispatch does on a blocking thread, while
-    /// `claude` plays the pane's provider on this one.
     fn turn(
         &self,
         row: &HostedRecord,
@@ -502,7 +475,6 @@ impl Fixture {
         cancel: Arc<CancelToken>,
         claude: impl FnOnce(),
     ) -> (Result<(), String>, Vec<StreamMessage>) {
-        // The receiver stays on this thread; the executor takes only what it shares.
         let (rt, rig, pool, parent) = (&self.rt, &self.rig, &self.pool, self.parent);
         let (owner, endpoint, cwd) = (self.owner.clone(), self.endpoint(), self.cwd.path());
         let finished = &self.finished;
@@ -577,8 +549,6 @@ impl Fixture {
                 finished.store(true, Ordering::SeqCst);
                 (result, receiver.try_iter().collect())
             });
-            // A provider that gave up, or a turn still reading after it, is cancelled, so the
-            // executor never outlives the test; an overrun turns into the turn's error.
             let played = std::panic::catch_unwind(std::panic::AssertUnwindSafe(claude));
             let deadline = Instant::now() + LIMIT;
             while played.is_ok() && !finished.load(Ordering::SeqCst) && Instant::now() < deadline {
@@ -616,7 +586,6 @@ fn open_admission() -> ForcedAdmission {
     force_for_test(Admission::new(true, Some(stop)))
 }
 
-/// `false` once the executor ended first; its result then tells why.
 fn wait_for(finished: &AtomicBool, what: &str, mut done: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + LIMIT;
     while !done() {
@@ -649,7 +618,6 @@ fn prompt_sends() -> Vec<Value> {
     ]
 }
 
-/// A launched provider's session, transcript and the hook envelope its pane relays.
 struct Started {
     session: String,
     path: PathBuf,
@@ -667,12 +635,10 @@ impl Started {
     }
 }
 
-/// The channel's canonical session key, as the row stores it and dispatch names it.
 fn session_key(owner: &HostedOwner) -> String {
     format!("claude/{TOKEN}/{NODE}:{}", owner.logical_key)
 }
 
-/// Execution `nonce` of `owner` in Pending, at `location` with `expected`, as a launch writes it.
 fn pending_on(
     owner: &HostedOwner,
     nonce: &str,
@@ -700,14 +666,11 @@ fn pending_on(
     }
 }
 
-/// Where a launch writes execution `nonce`'s context.
 fn context_of(nonce: &str) -> PathBuf {
     let root = crate::config::runtime_root().unwrap();
     root.join(format!("runtime/binding_contexts/claude/{nonce}.json"))
 }
 
-// A create whose reply was lost after the write may have made a pane no row names: the next turn
-// holds the channel's lease, finds nothing of the launch on the server, retires it and launches once.
 #[test]
 fn a_lost_create_reply_is_resolved_by_the_next_turn_which_launches_once_pg() {
     let fx = Fixture::new("create-lost", None);
@@ -725,7 +688,6 @@ fn a_lost_create_reply_is_resolved_by_the_next_turn_which_launches_once_pg() {
         (pending.state, &pending.location),
         (HostedState::Pending, &None)
     );
-    // Without the channel's lease nothing is read or written and the turn says why.
     let (held, _) = fx.turn(&kept, &fx.ports(&launcher), || {});
     let held = held.unwrap_err();
     assert!(held.contains("no recorded pane and is held"), "{held}");
@@ -794,8 +756,6 @@ impl Fixture {
         ]
     }
 
-    /// A tmux-era session of this channel, as a channel moving to Herdr has it: its transcript in
-    /// the project dir, its source logged for the pane and, with `cursor`, O reading that file.
     fn seed_resumable(&self, cursor: bool) -> (String, PathBuf) {
         use crate::services::tui_o::store::spool::{Cursor, source_key};
         use std::os::unix::fs::MetadataExt;

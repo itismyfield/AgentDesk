@@ -13,7 +13,6 @@ pub struct HumanInputRequest {
     pub channel_name_hint: Option<String>,
 }
 
-/// Tells the dedupe observers the nonce is this Discord message, aimed at the target turn.
 pub struct CodexLedger<'a> {
     pub session: &'a str,
     pub nonce: &'a str,

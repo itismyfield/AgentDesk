@@ -162,7 +162,6 @@ fn agy_imessage_writer(
     Some(WriterGate::from_selection(destination, ready()))
 }
 
-/// Entry point: start the Discord bot
 pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBotContext) {
     #[cfg(unix)]
     if provider == ProviderKind::Antigravity {
@@ -195,10 +194,6 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
 
     let token_hash = crate::utils::discord::discord_token_hash(token);
 
-    // Phase 5.1 of intake-node-routing (issue #2007): build SharedData before
-    // resolving the gateway lease. Confirmed gateway and standby roles start
-    // the intake worker after the lease result is known; a failed acquisition
-    // must not leave a detached, health-blind worker behind.
     super::internal_api::init(api_port, pg_pool.clone());
 
     let mut bot_settings = load_bot_settings(token);
@@ -246,7 +241,6 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
         None
     };
 
-    // Cleanup stale Discord uploads on process start
     cleanup_old_uploads(UPLOAD_MAX_AGE);
 
     let provider_for_error = provider.clone();
@@ -281,10 +275,6 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
     }
     let _ = shared.http.cached_bot_token.set(token.to_string());
     super::task_supervisor::spawn_observed("global_stop", super::global_stop::follow(&shared));
-    // Sole boot owner of loader-verdict row retirement: every runtime shape
-    // passes here after the generation is allocated and before any mint surface.
-    // Only the utility branch leaves earlier: it builds no runtime or mint surface. Its
-    // doctor handles only health-registered runtimes, which register after their reaper.
     if !reconcile
         .native_boot(
             &shared,
@@ -299,14 +289,12 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
     {
         return;
     }
-    // Turn mode is fixed before the relay restores pending starts for the channels it confirms.
     let tui_o =
         crate::services::tui_o::shadow::tap::TuiOConfig::or_default(boot_config.tui_o.as_ref());
     let confirmed = super::turn_retirement::confirm_at_boot(&provider, Some(tui_o));
     super::turn_presence::supervisor::register(&provider, &confirmed);
     super::tui_prompt_relay::spawn_tui_prompt_relay(shared.clone(), provider.clone());
 
-    // Presence sends only after the token is set, and only where turn mode is configured.
     if tui_o.turn.selects_any() {
         super::turn_presence::supervisor::spawn(shared.clone(), provider.clone());
     }
@@ -318,18 +306,12 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
         spawns::run_bot_spawn_execution_runtime_tasks(&shared, &provider);
         run_bot_spawn_sigterm_handler(&shared, provider.clone());
         o_writer_host::spawn_execution(&shared, &provider, Some(tui_o));
-        // REST workers persist the same mailbox state as Gateway runtimes.
-        // Restore it before polling new intake; never replay Discord history.
         queued_recovery::restore_worker_queues(&shared, &provider).await;
         run_bot_maybe_spawn_intake_worker(&shared, &provider);
         reconcile.arrive(Some(&provider)).await;
-        // Its poller or SIGTERM handler takes the shutdown slot once; it takes no gateway lease.
         return;
     }
 
-    // Resolve the gateway role before spawning the intake worker. Both gateway
-    // and confirmed-standby runtimes start it in observe/enforce mode, while an
-    // indeterminate lease failure leaves no health-blind detached worker.
     let mut handback_breaker = GatewayHandbackBreaker::for_owner(provider.as_str(), &token_hash);
     let gateway_outcome = run_bot_acquire_gateway_lease(
         &shared,
@@ -344,12 +326,6 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
         return;
     }
 
-    // #5254 D8: no process lifetime boundary is recorded here any more. The
-    // restart poller and the standby lease-retry task attribute persisted and
-    // cancelled evidence by nonce equality alone, which does not depend on the
-    // wall clock. The files remain owned by the external persistence barrier
-    // and are never deleted by the respawned binary.
-
     let (gateway_lease, gateway_waiter) = match gateway_outcome {
         GatewayLeaseOutcome::Proceed(Some(acquired)) => (Some(acquired.lease), acquired.waiter),
         GatewayLeaseOutcome::Proceed(None) => (None, None),
@@ -363,14 +339,11 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
                 handback_breaker,
             )
             .await;
-            // Keep the shutdown slot: its poller or SIGTERM handler consumes it exactly once.
             return;
         }
         _ => unreachable!("lease outcomes without a runtime have already released their slot"),
     };
 
-    // Register and fence the gateway runtime before it can admit intake-worker
-    // work. The poise setup callback no longer owns marker-poller startup.
     health_registry
         .register(provider.as_str().to_string(), shared.clone())
         .await;
@@ -396,14 +369,6 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
     .await;
 }
 
-// ── run_bot startup-phase helpers (decomposition of the run_bot
-// god-function, issue #3038). These are behavior-preserving extractions:
-// each helper runs the exact statements it replaced, in the same order,
-// and run_bot calls them in the same order with the same threaded state.
-// INITIALIZATION/SPAWN ORDER IS LOAD-BEARING — do not reorder. ──
-
-/// Standby start-up shared by `run_bot` and the restart acceptance test: the marker
-/// poller spawned here is what consumes this provider's shutdown-barrier slot.
 pub(in crate::services::discord) async fn start_standby_runtime(
     health_registry: &Arc<health::HealthRegistry>,
     provider: &ProviderKind,
@@ -412,7 +377,6 @@ pub(in crate::services::discord) async fn start_standby_runtime(
     token_hash: &str,
     handback_breaker: GatewayHandbackBreaker,
 ) {
-    // Register first so detailed health never falls back to an empty, health-blind registry.
     register_standby_and_settle_reconcile(health_registry, provider, shared, || {
         o_writer_host::spawn_execution(shared, provider, Some(tui_o));
         spawns::run_bot_spawn_execution_runtime_tasks(shared, provider);
@@ -429,7 +393,6 @@ pub(in crate::services::discord) async fn start_standby_runtime(
     .await;
 }
 
-/// Registers a standby and settles the reconcile it skips; promotion remains a fenced restart.
 pub(in crate::services::discord) async fn register_standby_and_settle_reconcile(
     health_registry: &Arc<health::HealthRegistry>,
     provider: &ProviderKind,
@@ -641,18 +604,12 @@ mod bootstrap_tests {
         );
     }
 
-    /// T-S0-2 (#5449): the standby registration path settles its own reconcile,
-    /// so the provider stops reporting `reconcile_in_progress` while it keeps
-    /// reporting `gateway_standby`. Before this, the standby branch returned
-    /// before `recovery_flush` was spawned and nothing ever called
-    /// `mark_reconcile_complete`, so the reason was permanent for the process.
     #[tokio::test]
     pub(super) async fn standby_registration_settles_the_reconcile_obligation() {
         let _root = crate::config::TestRuntimeRootGuard::new();
         let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
         let registry = Arc::new(health::HealthRegistry::new());
         let shared = crate::services::discord::make_shared_data_for_tests();
-        // A real boot starts unreconciled; the test helper starts settled.
         shared
             .restart
             .reconcile_done
@@ -670,7 +627,6 @@ mod bootstrap_tests {
             crate::services::discord::health::build_health_snapshot(&registry).await,
         )
         .expect("serialize standby health");
-        // TUI-O writer alarms are process-global and raised by concurrent tests.
         let reasons: Vec<&str> = snapshot["degraded_reasons"]
             .as_array()
             .unwrap()
@@ -681,9 +637,6 @@ mod bootstrap_tests {
         assert_eq!(reasons, ["provider:codex:gateway_standby"]);
     }
 
-    /// The startup doctor observes the registration through the registry's
-    /// generation counter, which is what lets a boot that already released the
-    /// barrier notice this late registration (#5449).
     #[tokio::test]
     async fn standby_registration_advances_the_observable_generation() {
         let _root = crate::config::TestRuntimeRootGuard::new();
@@ -694,8 +647,6 @@ mod bootstrap_tests {
         register_standby_and_settle_reconcile(&registry, &ProviderKind::Codex, &shared, || {})
             .await;
         let after_first = registry.registration_generation();
-        // Duplicate registration of the same SharedData is ignored, so it must
-        // not advertise a registration the registry did not accept.
         register_standby_and_settle_reconcile(&registry, &ProviderKind::Codex, &shared, || {})
             .await;
 
@@ -706,30 +657,6 @@ mod bootstrap_tests {
 
 #[cfg(test)]
 mod restart_lifecycle_characterization_tests {
-    //! The tests never read `SharedData` fields. State is observed through
-    //! the test's own `Arc` handle on the injected process-global
-    //! `shutdown_remaining` counter (the `run_bot_build_shared_data`
-    //! injection seam used by the real `run_bot`), and behaviour is driven
-    //! only through the production function surface:
-    //! `run_bot_spawn_deferred_restart_poller` (the deferred-restart marker
-    //! poll loop, historically the `restart_ctrl` path) and
-    //! `check_deferred_restart`. This is what lets the extraction's
-    //! field-path rewiring land without a single test edit.
-    //!
-    //! Branches that cannot be pinned here, and why:
-    //! - the final-provider `std::process::exit(0)` arms (poller,
-    //!   `check_deferred_restart`, SIGTERM handler) would kill the test
-    //!   runner — every scenario below keeps `shutdown_remaining > 1`;
-    //! - the SIGTERM handler itself needs a process signal — its
-    //!   `shutdown_counted` CAS + `shutdown_remaining` decrement protocol is
-    //!   byte-identical to the poller/`check_deferred_restart` protocol
-    //!   pinned here, and the run_bot S0 precedent (word-diff 0 + compile
-    //!   gate) covers the unseedable handler body;
-    //! - `check_deferred_restart`'s fresh-token decrement branch requires
-    //!   `restart_pending == true` with `shutdown_counted == false`, a state
-    //!   only the unseedable SIGTERM path produces without writing fields
-    //!   directly — it is pinned by a post-move regression test instead
-    //!   (`shared_state.rs` S3), where the group path may be used freely.
 
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -753,10 +680,6 @@ mod restart_lifecycle_characterization_tests {
         }
     }
 
-    /// Build a `SharedData` through the production constructor
-    /// (`run_bot_build_shared_data`) so the test keeps its own handle on the
-    /// injected `shutdown_remaining` counter — exactly how `run_bot` shares
-    /// the counter across providers — instead of reading `SharedData` fields.
     fn build_shared_with_injected_shutdown_remaining(
         shutdown_remaining: &Arc<AtomicUsize>,
     ) -> Arc<SharedData> {
@@ -783,11 +706,6 @@ mod restart_lifecycle_characterization_tests {
         )
     }
 
-    // Current-thread runtime driven from a synchronous `#[test]` so the
-    // `test_support` env lock is never held across an `.await` inside an
-    // async context (await_holding_lock ratchet stays flat — S1/S2 pattern).
-    // `start_paused` auto-advance fast-forwards the 10s deferred-restart
-    // poll interval instead of sleeping through it in real time.
     fn paused_rt() -> tokio::runtime::Runtime {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -798,8 +716,6 @@ mod restart_lifecycle_characterization_tests {
 
     #[test]
     fn check_deferred_restart_is_noop_without_restart_pending() {
-        // #3167 B3: serialize process-global env mutation via the single
-        // crate-wide `test_support` lock (no local per-module Mutex).
         let _lock = crate::services::turn_orchestrator::test_support::lock_test_env();
         let tmp = tempfile::tempdir().unwrap();
         let _env_guard = isolate_runtime_root(tmp.path());
@@ -808,8 +724,6 @@ mod restart_lifecycle_characterization_tests {
             let shutdown_remaining = Arc::new(AtomicUsize::new(5));
             let shared = build_shared_with_injected_shutdown_remaining(&shutdown_remaining);
 
-            // Decision matrix row 1: no restart pending — the helper must
-            // return before touching the shutdown token or the barrier.
             check_deferred_restart(&shared);
             assert_eq!(
                 shutdown_remaining.load(Ordering::Acquire),
@@ -817,7 +731,6 @@ mod restart_lifecycle_characterization_tests {
                 "without restart_pending, check_deferred_restart must not consume the shutdown token"
             );
 
-            // Idempotent: a second poll-loop tick is still a no-op.
             check_deferred_restart(&shared);
             assert_eq!(shutdown_remaining.load(Ordering::Acquire), 5);
         });
@@ -830,9 +743,6 @@ mod restart_lifecycle_characterization_tests {
         let _env_guard = isolate_runtime_root(tmp.path());
         let rt = paused_rt();
         rt.block_on(async {
-            // Three providers outstanding: this provider's quick-exit pass
-            // must take the count 3 → 2 and stop there (the exit(0) arm is
-            // only reachable for the LAST provider, remaining == 1).
             let shutdown_remaining = Arc::new(AtomicUsize::new(3));
             let shared = build_shared_with_injected_shutdown_remaining(&shutdown_remaining);
 
@@ -847,9 +757,6 @@ mod restart_lifecycle_characterization_tests {
 
             spawns::run_bot_spawn_deferred_restart_poller(&shared, &ProviderKind::Claude);
 
-            // Marker branch: restart_pending + shutting_down are flipped,
-            // the shutdown_counted CAS consumes this provider's token, local
-            // state is persisted, and shutdown_remaining decrements ONCE.
             let mut decremented = false;
             for _ in 0..400 {
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -863,10 +770,6 @@ mod restart_lifecycle_characterization_tests {
                 "deferred-restart poller must decrement the injected shutdown_remaining via the marker quick-exit path"
             );
 
-            // Exactly-once: the consumed token blocks every later decrement
-            // attempt — give the poller several more (auto-advanced) poll
-            // intervals and re-drive the check_deferred_restart surface
-            // directly. If the CAS guard regressed, remaining would hit 1.
             for _ in 0..400 {
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             }
@@ -882,8 +785,6 @@ mod restart_lifecycle_characterization_tests {
                 "a consumed shutdown token must make check_deferred_restart a no-op (poll-loop + SIGTERM double-run guard)"
             );
 
-            // Non-final provider must leave the marker on disk for the
-            // remaining providers' own quick-exit passes.
             assert!(
                 marker.exists(),
                 "restart_pending marker is only removed by the final provider's exit arm"

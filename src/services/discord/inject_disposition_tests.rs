@@ -1,8 +1,5 @@
-//! The injected-input table and ring: bounds, ages, the flock, and a corrupt ring.
-
 use super::*;
 
-/// A provider no other test writes, so cap and age checks see only their own entries.
 fn isolated(name: &str) -> ProviderKind {
     ProviderKind::Unsupported(format!("inject-{name}"))
 }
@@ -12,8 +9,6 @@ fn ring_ids(provider: &ProviderKind) -> Vec<u64> {
     entries.iter().map(|entry| entry.message_id).collect()
 }
 
-/// Past the per-provider cap the oldest terminal leaves the table, and the provider file still
-/// answers a scan for it.
 #[test]
 fn the_table_drops_its_oldest_terminal_past_the_cap_and_the_ring_still_holds_it() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -36,7 +31,6 @@ fn the_table_drops_its_oldest_terminal_past_the_cap_and_the_ring_still_holds_it(
     assert_eq!(observed, (false, true, true, Some(outcome)));
 }
 
-/// A table terminal answers until its age reaches the table TTL.
 #[test]
 fn a_table_terminal_answers_until_its_ttl() {
     let provider = isolated("memory-ttl");
@@ -57,8 +51,6 @@ fn a_table_terminal_answers_until_its_ttl() {
     );
 }
 
-/// A ring terminal answers a scan until its age reaches the ring TTL, by the clock the caller
-/// passes in.
 #[test]
 fn a_ring_terminal_answers_a_scan_until_its_ttl() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -83,8 +75,6 @@ fn a_ring_terminal_answers_a_scan_until_its_ttl() {
     assert_eq!((inside, outside), (true, false));
 }
 
-/// A full ring drops its oldest entry for a new one, and a message recorded again keeps one
-/// entry with its latest outcome.
 #[test]
 fn a_full_ring_drops_its_oldest_entry_and_a_rerecorded_message_keeps_one() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -111,7 +101,6 @@ fn a_full_ring_drops_its_oldest_entry_and_a_rerecorded_message_keeps_one() {
         now_ms,
     )
     .unwrap();
-    // Not the oldest left, so the cap drop cannot hide a second copy.
     let again = MessageId::new(3);
     record_terminal(
         &provider,
@@ -140,9 +129,6 @@ fn a_full_ring_drops_its_oldest_entry_and_a_rerecorded_message_keeps_one() {
     assert_eq!(observed, expected);
 }
 
-/// A writer held between its read and its write keeps a second writer, seen reaching the flock,
-/// from finishing until it lands, so neither entry is lost. Unix only: off Unix the record lock
-/// takes no flock.
 #[cfg(unix)]
 #[test]
 fn a_writer_between_read_and_write_holds_the_second_writer_off() {
@@ -174,7 +160,6 @@ fn a_writer_between_read_and_write_holds_the_second_writer_off() {
     at_lock
         .recv_timeout(Duration::from_secs(10))
         .expect("second writer at the flock");
-    // Unlocked, the second writer would land on its own well within this bound.
     let deadline = Instant::now() + Duration::from_millis(500);
     while !b.is_finished() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
@@ -191,7 +176,6 @@ fn a_writer_between_read_and_write_holds_the_second_writer_off() {
     );
 }
 
-/// An unreadable ring is replaced by one holding only the new entry.
 #[test]
 fn an_unreadable_ring_is_replaced_by_the_new_entry() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -212,7 +196,6 @@ fn an_unreadable_ring_is_replaced_by_the_new_entry() {
     assert_eq!(ring_ids(&provider), [message.get()]);
 }
 
-/// A message noted again keeps one order slot, so repeats cannot grow the table's order.
 #[test]
 fn a_renoted_terminal_keeps_one_order_slot() {
     let provider = isolated("renote");

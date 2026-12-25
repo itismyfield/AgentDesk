@@ -329,7 +329,6 @@ async fn reserve_manual_delivery(
     })
 }
 
-/// A durable caller supplies the nonce of its historical event; an empty receipt is not a send.
 pub(super) async fn post_with_stored_nonce<C: DiscordOutboundClient>(
     client: &C,
     channel: ChannelId,

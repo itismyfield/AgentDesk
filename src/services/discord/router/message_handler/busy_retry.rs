@@ -2,7 +2,6 @@ use super::*;
 #[cfg(unix)]
 use crate::services::discord::queue_io::input_owner::refusal::Attempt;
 
-/// An accepted unsent front stays pending without entering legacy routing.
 #[cfg(unix)]
 pub(super) async fn note_unsent_front(
     shared: &Arc<SharedData>,
@@ -14,7 +13,6 @@ pub(super) async fn note_unsent_front(
     note_busy_result_routed(shared, provider, channel, originals, &[], result, false).await;
 }
 
-/// Each original gets the result of its busy attempt under its own queued generation.
 #[cfg(unix)]
 pub(super) async fn note_busy_result(
     shared: &Arc<SharedData>,

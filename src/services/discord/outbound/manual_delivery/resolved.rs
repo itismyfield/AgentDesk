@@ -334,7 +334,6 @@ mod origin_tests {
         single.close().await;
         pool.close().await;
     }
-    /// A receipt the removed Gemini provider left behind still withholds unstamped output.
     #[tokio::test]
     async fn output_origin_unstamped_consumer_refuses_a_retired_gemini_receipt_pg() {
         let (_db, pool, _) = output::tests::fixture("7336909").await;

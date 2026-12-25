@@ -1,10 +1,8 @@
-//! A real PG-owned host and the live intake/queue drain, with only provider execution replaced.
 use super::*;
 use crate::services::discord::router::{IntakeRequest, TurnKind, boot_probe};
 use crate::services::tui_o::store::{Initialized, OStore, StoreConfig};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-/// Holds the real runtime before its writer actor can publish its first ready level.
 struct Paused<I: HostIo> {
     io: Arc<I>,
     entered: Arc<tokio::sync::Notify>,
@@ -251,7 +249,6 @@ async fn owner_boot_live_input_waits_in_custody_and_starts_once_after_distinct_g
     );
     assert_eq!(effects.load(Ordering::SeqCst), 0);
     assert_eq!(checkpoints.load(Ordering::SeqCst), 1);
-    // No direct queue kick is injected: only the real writer readiness callback can start it.
     release.add_permits(1);
     tokio::time::timeout(Duration::from_secs(5), completed.notified())
         .await

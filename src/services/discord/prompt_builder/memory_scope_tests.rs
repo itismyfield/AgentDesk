@@ -31,7 +31,6 @@ fn full_memento_prompt(
 
 #[test]
 fn full_memento_prompt_carries_tool_feedback_contract() {
-    // Full dispatch with Memento MCP must carry the tool_feedback contract.
     let prompt = full_memento_prompt(Path::new("/tmp/agentdesk"), 1, None);
 
     assert!(
@@ -48,10 +47,7 @@ fn full_memento_prompt_carries_tool_feedback_contract() {
     assert!(!prompt.contains("in the same turn you use"));
     assert!(prompt.contains("required: `tool_name`, `relevant`, `sufficient`"));
     assert!(prompt.contains("optional: `search_event_id`, `fragment_judgments`"));
-    // Deferred-tool loading instruction.
     assert!(prompt.contains("ToolSearch `select:mcp__memento__tool_feedback`"));
-    // #5168: the model owns its own recall now — the Full prompt must not carry
-    // the automatic-recall ownership claim any more.
     assert!(
         !prompt.contains("Do not call `context` or `recall`"),
         "#5168: the do-not-call-context instruction must be gone, got: {prompt}"

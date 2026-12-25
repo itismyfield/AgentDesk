@@ -17,7 +17,6 @@ fn dependency_refusal(reason: IntakeBlockedReason) -> IntakeAdmission {
     }
 }
 
-/// Makes the Discord attachments portable and validates every bundle the input would carry.
 pub(super) async fn portable_uploads(
     pool: &sqlx::PgPool,
     submission: &IntakeSubmission,
@@ -72,7 +71,6 @@ pub(super) async fn portable_uploads(
     Ok((prepared_uploads, attachment_refs))
 }
 
-/// The attachments a turn-mode wait queues; without Postgres they cannot be made portable.
 pub(in crate::services::discord::router) async fn turn_mode_uploads(
     deps: &IntakeDeps<'_>,
     submission: &IntakeSubmission,
@@ -124,7 +122,6 @@ pub(super) async fn admit_after_remote_check(
                 };
             }
             Ok(Some(_)) => return IntakeAdmission::ConsumedToHold,
-            // A changed source body is permanent; an unreadable lookup is the replay retry case below.
             Err(sqlx::Error::Protocol(detail)) => {
                 return IntakeAdmission::Blocked {
                     reason: IntakeBlockedReason::RoutingDependencyFailed { detail },
@@ -145,7 +142,6 @@ pub(super) async fn admit_after_remote_check(
             }
             Ok(None) => {}
         }
-        // Consume every absorbed source before routing or attachment effects; mixed items stay intact.
         let proof = crate::logging::intake_stage::Span::start(
             request.user_msg_id.get(),
             "source_preflight_pg",
@@ -417,11 +413,6 @@ pub(super) fn admission_for_decision(
             outbox_id,
         },
         IntakeRouterDecision::SkippedDuplicate { .. } => IntakeAdmission::SkippedDuplicate,
-        // A pending row has not crossed the worker claim boundary; claimed,
-        // accepted, and spawned rows may already be executing and remain
-        // fenced. Local recovery retires only a stale pending row before
-        // execution begins. The retirement CAS relies on the pending status
-        // predicate and PostgreSQL row lock, not advisory-lock coverage.
         IntakeRouterDecision::DeferredOpenRoute {
             target_instance_id,
             open_route_status,

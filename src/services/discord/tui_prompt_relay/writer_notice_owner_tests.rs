@@ -16,7 +16,6 @@ fn observed(tmux: &str, body: &str) -> ObservedTuiPrompt {
     }
 }
 
-/// Appends one ledger line for `channel` under the test runtime root, as the writer would.
 fn ledger_line(channel: u64, entry: crate::services::tui_o::store::ledger::LedgerEntry) {
     use std::io::Write;
     let dir = crate::config::runtime_root()
@@ -73,7 +72,6 @@ async fn a_confirmed_claude_terminal_input_leaves_its_notice_to_the_writer_once_
             api.take().len()
         }
     };
-    // Until the writer's frozen cohort is durable, the live owner still announces the input.
     assert_eq!(post(human).await, 1);
     ledger_line(
         channel.get(),
@@ -106,11 +104,9 @@ async fn a_confirmed_claude_terminal_input_leaves_its_notice_to_the_writer_once_
         },
     );
     assert_eq!(post(human).await, 0);
-    // The writer owns only the human input class; a slash control keeps its live note.
     assert_eq!(post("/loop inspect relay").await, 1);
 }
 
-/// A scheduled fire the hook can read off its transcript row, as Claude Code 2.1.325 marks it.
 fn scheduled_fire(dir: &std::path::Path, text: &str) -> ObservedTuiPrompt {
     let prompt_id = format!("writer-notice-fire-{}", uuid::Uuid::new_v4());
     let transcript = dir.join(format!("{prompt_id}.jsonl"));
@@ -168,7 +164,6 @@ async fn a_scheduled_fire_is_announced_by_the_hook_path_only_until_the_writer_ta
             api.take()
         }
     };
-    // The live owner announces the fire under its own header.
     let posted = post().await;
     assert_eq!(posted.len(), 1, "{posted:?}");
     assert!(
@@ -187,6 +182,5 @@ async fn a_scheduled_fire_is_announced_by_the_hook_path_only_until_the_writer_ta
             }),
         },
     );
-    // The writer reads the fire's row itself, so a hook notice would be a second one.
     assert_eq!(post().await, Vec::<String>::new());
 }

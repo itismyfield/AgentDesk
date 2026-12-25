@@ -1,5 +1,3 @@
-//! Semantic task-card claim and terminal replay lookup authority.
-
 use super::*;
 #[cfg(any(test, feature = "test-support"))]
 use std::sync::{LazyLock, Mutex};

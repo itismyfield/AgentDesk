@@ -1,5 +1,3 @@
-//! The real poise slash action keeps authorization and interaction responses in the clear path.
-
 use super::{ActionTransport, invoke_real_slash_action};
 use crate::db::dispatched_sessions::provider_resume_fence;
 use crate::services::discord::host_defer_gate::tests::{map_channel, postgres};
@@ -47,7 +45,6 @@ async fn invoke_as(
     replies
 }
 
-/// Invokes the production slash action on the caller's runtime and canonical channel identity.
 pub(in crate::services::discord) async fn slash_clear_for_test(
     shared: Arc<SharedData>,
     provider: ProviderKind,

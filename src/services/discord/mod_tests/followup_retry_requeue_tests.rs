@@ -114,10 +114,6 @@ fn pre_submit_requeue_preserves_context_and_returns_enqueue_outcome() {
     });
 }
 
-/// #4247 FIX 2 (mutation-provable): a PRE-submit busy-timeout requeue of a
-/// genuine-human turn whose `followup_preserve_on_cancel` decision was
-/// stored as `true` must reconstruct a MARKED `Intervention` (non-empty
-/// `source_message_queued_generations`, `preserve_on_cancel() == true`).
 #[test]
 fn pre_submit_requeue_of_marked_followup_reconstructs_marked_intervention() {
     let _lock = crate::config::shared_test_env_lock()

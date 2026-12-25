@@ -210,7 +210,6 @@ async fn owner_repost_real_http_revocation_preserves_unresolved_and_stops_pg() {
             .with_owner_scope(scope),
     );
     let mut writer = ChannelWriter::new(opened, gate, gateway, Lease, alarms.clone());
-    // A re-post reads the original's origin and reply through the trait it is generic over.
     let ledger = writer.store().ledger();
     let key = PieceKey::new(ledger.piece(0).unwrap().unit_key.clone(), 0).unwrap();
     let stored = ledger.output_origin_for_test(0).cloned();

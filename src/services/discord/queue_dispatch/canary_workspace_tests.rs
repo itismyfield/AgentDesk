@@ -1,5 +1,3 @@
-//! The canary without a core session keeps its queued input while its workspace is unusable.
-
 use crate::services::codex_tui::canary::CANARY_CHANNEL;
 use crate::services::codex_tui::canary::CANARY_TMUX;
 use crate::services::discord::commands::control::codex_clear_relaunch_tests::CanaryFixture;
@@ -28,7 +26,6 @@ fn original(message: u64) -> Intervention {
     }
 }
 
-// Publish a validated workspace edit after proving disk writes alone keep the old snapshot.
 fn break_workspace(fixture: &CanaryFixture) {
     let config = crate::config::config_path::config_path_in(fixture.root.path());
     assert_eq!(config, fixture.root.path().join("config.yaml"));
@@ -102,7 +99,6 @@ async fn canary_without_core_session_and_unresolved_workspace_parks_original_pg(
         .await;
     assert!(queued.enqueued);
     let identity = QueueIdentity::of(&original(ORIGINAL_MESSAGE));
-    // The workspace directory disappears from config; intake could only answer with an error.
     break_workspace(&fixture);
     api.take();
     let deps = crate::services::discord::queue_io::transport::IntakeDeps {
@@ -130,8 +126,6 @@ async fn canary_without_core_session_and_unresolved_workspace_parks_original_pg(
     );
 }
 
-/// Only the canary is held here: another Codex channel in the same state, a Claude canary, or a
-/// canary with a core session or a usable workspace pass on to the existing intake path.
 #[tokio::test(flavor = "current_thread")]
 async fn workspace_hold_stays_on_the_sessionless_codex_canary_pg() {
     let fixture = CanaryFixture::new().await;

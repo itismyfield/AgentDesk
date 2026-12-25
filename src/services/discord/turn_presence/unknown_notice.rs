@@ -119,7 +119,6 @@ impl State {
         self.settled |= !observed.progress;
         self.since.get_or_insert(now);
         self.unknown_since.get_or_insert_with(Utc::now);
-        // Reader retries retain the settled cause and its grace; only actual evidence re-arms it.
         let changed = self.key.as_ref().is_some_and(|old| {
             replaced(old, &new)
                 || (!observed.progress && !old.provisional && changed_cause(old, &new))
@@ -193,7 +192,6 @@ impl State {
             self.dirty = true;
             return;
         }
-        // A cold reader's initial rebuild is not evidence against a committed receipt.
         let mut restored = receipt.key.clone();
         enrich(&mut restored, current);
         if actual && restored.provisional {
@@ -234,7 +232,6 @@ impl Owner {
         owner
     }
 
-    /// Discord grace counts time with an affected input. Logs and health use the Unknown clock.
     pub fn observe(
         &self,
         observed: Option<NoticeObservation>,
@@ -290,7 +287,6 @@ impl Owner {
         {
             let mut state = lock(&self.state);
             if !state.loaded && state.invalidate_load {
-                // Published recovery or replacement invalidates any old receipt, even corrupt bytes.
                 state.loaded = true;
                 state.dirty = true;
             }
@@ -324,7 +320,6 @@ impl Owner {
             if let Some(key) = state.key.clone().filter(|_| state.epoch == epoch) {
                 match sent {
                     Ok(()) => {
-                        // Keep this success in memory even if the durable commit must retry.
                         state.receipt = Some(Receipt {
                             schema: 1,
                             provider: self.scope.provider.clone(),
@@ -363,7 +358,6 @@ impl Owner {
                 .await
                 .map_err(|e| e.to_string())??;
             let mut state = lock(&self.state);
-            // A newer recovery or cause wins over a write that completed after it.
             if state.epoch == epoch && state.receipt == receipt {
                 state.dirty = false;
                 state.store_error = None;

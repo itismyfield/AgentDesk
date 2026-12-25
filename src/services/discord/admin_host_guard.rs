@@ -1,6 +1,3 @@
-//! Host check for admin commands, HTTP routes and diagnostics that reach a session by its
-//! tmux name: another or unknown host is reported as such, never probed or changed as tmux.
-
 use poise::serenity_prelude::ChannelId;
 
 use super::SharedData;
@@ -52,18 +49,14 @@ pub(super) async fn diagnostic_pane(
     .unwrap_or(("probe-failed", None))
 }
 
-/// A managed reset's outcome; a refusal is never read as a channel with nothing to reset.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use]
 pub(crate) enum ManagedReset {
-    /// The reset ran; the channel's tmux name, when it has one.
     Applied(Option<String>),
-    /// Nothing changed: the session's host is not a confirmed legacy tmux one.
     Refused(String),
 }
 
 impl ManagedReset {
-    /// Tells the channel why `command` was not applied; `true` when it was refused.
     pub(crate) async fn report(
         &self,
         http: &poise::serenity_prelude::Http,
@@ -83,9 +76,6 @@ impl ManagedReset {
     }
 }
 
-/// Puts back the input an intake took from `channel_id` when a refused reset stops it before
-/// its turn: the uploads lead the channel's pending list again and its clear flag returns.
-/// `false` when the channel has no session to take it back.
 pub(crate) async fn return_intake_input(
     shared: &SharedData,
     channel_id: ChannelId,
@@ -111,8 +101,6 @@ pub(crate) async fn return_intake_input(
     true
 }
 
-/// Why a reset that kills or recreates the channel's managed session may not touch it. A
-/// clear naming its target's own key is judged on that key before the channel's session.
 pub(super) async fn managed_reset_refusal(
     shared: &SharedData,
     provider: &ProviderKind,

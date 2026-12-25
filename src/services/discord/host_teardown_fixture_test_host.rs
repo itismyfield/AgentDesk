@@ -6,7 +6,6 @@ use super::SharedData;
 use super::health::HealthRegistry;
 use crate::services::provider::ProviderKind;
 
-/// A claude runtime on `pool`.
 pub(crate) async fn shared_on(pool: &PgPool) -> Arc<SharedData> {
     let shared =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
@@ -14,7 +13,6 @@ pub(crate) async fn shared_on(pool: &PgPool) -> Arc<SharedData> {
     shared
 }
 
-/// [`shared_on`], registered for the registry-keyed callers.
 pub(crate) async fn runtime(pool: &PgPool) -> (Arc<SharedData>, Arc<HealthRegistry>) {
     let shared = shared_on(pool).await;
     let registry = Arc::new(HealthRegistry::new());
@@ -24,7 +22,6 @@ pub(crate) async fn runtime(pool: &PgPool) -> (Arc<SharedData>, Arc<HealthRegist
     (shared, registry)
 }
 
-/// A claude runtime on `pool` whose registry also holds a second claude bot hashed `other`.
 #[cfg(unix)]
 pub(crate) async fn with_second_bot(
     pool: &PgPool,

@@ -1,13 +1,9 @@
-//! Per-record flock on a `.json.lock` sidecar, so a record's read-modify-write is atomic
-//! against a concurrent writer in the same process.
-
 #[cfg(unix)]
 use same_file::Handle;
 use std::fs;
 use std::io;
 use std::path::Path;
 
-/// Shared by the delivery record, its reachability ledger and the engine's inject ring.
 pub struct DeliveryRecordLock {
     #[cfg(unix)]
     handle: Handle,
@@ -20,7 +16,6 @@ impl Drop for DeliveryRecordLock {
         #[cfg(unix)]
         {
             use std::os::fd::AsRawFd;
-            // Best effort unlock; closing the fd would release it anyway.
             let _ = unsafe { libc::flock(self.handle.as_raw_fd(), libc::LOCK_UN) };
         }
     }
@@ -69,7 +64,6 @@ pub(super) fn lock_sidecar(
             return Err(io::Error::last_os_error());
         }
 
-        // A waiter can acquire a flock on an inode that has already been unlinked.
         let handle = Handle::from_file(file)?;
         match open_sidecar(lock_path, false).and_then(Handle::from_file) {
             Ok(current) if current == handle => return Ok(DeliveryRecordLock { handle }),
@@ -84,7 +78,6 @@ pub(super) fn lock_sidecar(
     )))
 }
 
-/// Opens or creates a lock sidecar, preserving any existing contents.
 pub fn open_lock_sidecar(path: &Path) -> Result<fs::File, String> {
     open_sidecar(path, true).map_err(|error| error.to_string())
 }

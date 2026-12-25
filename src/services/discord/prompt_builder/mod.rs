@@ -64,21 +64,10 @@ fn prompt_manifest_layer_hashes(manifest: &PromptManifest) -> Vec<PromptManifest
         .collect()
 }
 
-/// Dispatch prompt profile — controls which system prompt sections are injected.
-/// `Full` includes the normal Discord contract plus compact lookup indexes
-/// (used for implementation dispatches and normal turns).
-/// `Lite` is an opt-in channel profile for low-frequency general channels.
-/// `ReviewLite` strips peer agents, long-term memory, and skills to reduce token cost.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DispatchProfile {
-    /// Full system prompt — normal turns with compact shared-rule indexes.
     Full,
-    /// Lightweight general-channel prompt. Keeps the base Discord/tooling
-    /// context but skips shared prompt files, role prompts, and heavy memory.
     Lite,
-    /// Minimal prompt for review/review-decision dispatches.
-    /// Includes: base context, review rules.
-    /// Excludes: skills, peer agent directory, long-term memory.
     ReviewLite,
 }
 
@@ -258,12 +247,6 @@ pub fn build_system_prompt_with_manifest(
     let agent_secretary = secretary == Some(SecretaryScope::Agent);
     let view_model = runtime_guide::PromptViewModel::new(channel_id, role_id, token);
     let mut prompt_manifest_layers = Vec::new();
-    // Issue #2659: track per-build appendages so identical large content
-    // (SAK / longterm_catalog / future skill listings) is never pushed
-    // twice into the same system prompt. Static prelude blocks (the
-    // "You are chatting..." preamble, Discord rules, etc.) are *not*
-    // routed through the tracker because they are unique by construction
-    // and don't benefit from a hash check.
     let mut dedupe_tracker = section_dedupe::PromptSectionTracker::new();
     let docs = layer_rendering::workspace_has_agentdesk_docs_with(current_path, |path| {
         std::path::Path::new(path).exists()
@@ -316,7 +299,6 @@ pub fn build_system_prompt_with_manifest(
     }
 
     if let Some(binding) = role_binding {
-        // ReviewLite: inject minimal review rules instead of full shared prompt.
         if profile == DispatchProfile::ReviewLite {
             if let Some(rule) = render_section(PromptSection::ReviewRules, view_model.bindings()) {
                 rule.append_to(
@@ -423,15 +405,6 @@ pub fn build_system_prompt_with_manifest(
             prompt_manifest_layers.push(role_prompt_manifest_layer(binding, false, None));
         }
 
-        // SAK before LTM: placed here for cache prefix stability — SAK and
-        // everything above it rarely changes, maximising Anthropic prefix cache hits.
-        //
-        // Issue #2659: route every large externally-sourced section through
-        // `dedupe_tracker.record(...)` so the same SHA-256-identical block
-        // is never appended twice in one build. Behavior is preserved on
-        // the happy path (first-time appendage always records); duplicate
-        // attempts only trip a WARN log and skip the push. SAK remains Full-only:
-        // ReviewLite retains its review contract without the broad operational context.
         if profile == DispatchProfile::Full {
             if let Some(sak) = shared_knowledge
                 && dedupe_tracker.record("shared_knowledge", sak)
@@ -448,7 +421,6 @@ pub fn build_system_prompt_with_manifest(
             }
         }
 
-        // ReviewLite/Lite skip long-term memory.
         if profile == DispatchProfile::Full {
             if let Some(catalog) = longterm_catalog
                 && dedupe_tracker.record("longterm_catalog", catalog)
@@ -480,7 +452,6 @@ pub fn build_system_prompt_with_manifest(
         if let Some(sak) = shared_knowledge
             && dedupe_tracker.record("shared_knowledge", sak)
         {
-            // Full still injects SAK for an unbound channel.
             system_prompt_owned.push_str("\n\n");
             system_prompt_owned.push_str(sak);
             prompt_manifest_layers.push(prompt_manifest_layer(
@@ -568,9 +539,6 @@ pub fn build_system_prompt_with_manifest(
             channel_id.get()
         );
     }
-    // Issue #2659: always-on structured telemetry — captures the final
-    // build size + dedup tracker's accounting so log scrapers can spot a
-    // regression where the prompt grew by ~25KB unexpectedly.
     tracing::debug!(
         target: "agentdesk.prompt_section_dedupe",
         profile = ?profile,

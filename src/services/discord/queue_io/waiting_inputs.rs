@@ -1,11 +1,9 @@
-//! A channel's waiting inputs as `/cancel-queued` sees them, shared by its autocomplete and the HTTP API.
 use super::*;
 
 fn id_string<S: serde::Serializer>(id: &u64, serializer: S) -> Result<S::Ok, S::Error> {
     serializer.collect_str(id)
 }
 
-/// One input still waiting in a channel mailbox; `retained` was kept back for redelivery.
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct WaitingInput {
     #[serde(serialize_with = "id_string")]
@@ -13,7 +11,6 @@ pub struct WaitingInput {
     #[serde(serialize_with = "id_string")]
     pub author_id: u64,
     pub queued_at_ms: Option<u64>,
-    /// `queued` waits for its turn; `retained` was kept after a delivery that did not run.
     pub source: &'static str,
     pub text: String,
 }
@@ -40,13 +37,11 @@ impl WaitingInput {
     }
 }
 
-/// Inputs `/cancel-queued` can pick, newest waiting first and retained ones after them.
 pub async fn list_waiting_inputs(
     mailbox: &ChannelMailboxHandle,
 ) -> Result<Vec<WaitingInput>, String> {
     let request = mailbox.v2_request(|slot| Ok(slot.as_ref().map(|owner| owner.cancelable())));
     if let Some(mut items) = request.await? {
-        // Keep newest waiting inputs ahead of retained inputs before the choice limit.
         let queued = items.partition_point(|item| !item.1);
         items[..queued].reverse();
         return Ok(items
@@ -71,8 +66,6 @@ pub async fn list_waiting_inputs(
         .collect())
 }
 
-/// Brings a queue kept only on disk into the channel mailbox before it is read or cancelled: its
-/// owner adopts a V2 file, a legacy file is hydrated, and a queue already loaded stays as it is.
 pub async fn load_waiting_queue(
     shared: &SharedData,
     provider: &ProviderKind,
@@ -92,7 +85,6 @@ pub async fn load_waiting_queue(
     }
 }
 
-/// Adopts any V2 owner without replaying the V1 queue or its dispatch marker.
 pub async fn adopt_waiting_queue(
     shared: &SharedData,
     provider: &ProviderKind,
@@ -104,7 +96,6 @@ pub async fn adopt_waiting_queue(
     Ok((mailbox, adopted))
 }
 
-/// Waiting inputs for the HTTP API, read after `load_waiting_queue`.
 pub async fn loaded_waiting_inputs(
     shared: &SharedData,
     provider: &ProviderKind,
@@ -114,7 +105,6 @@ pub async fn loaded_waiting_inputs(
     list_waiting_inputs(&mailbox).await
 }
 
-/// The removed input that carried `id`, narrowed to that one original and its own text.
 pub(super) fn original(removed: &[Intervention], id: MessageId) -> Option<Intervention> {
     let input =
         (removed.iter()).find(|i| i.message_id == id || i.source_message_ids.contains(&id))?;
@@ -134,7 +124,6 @@ pub(super) fn original(removed: &[Intervention], id: MessageId) -> Option<Interv
     })
 }
 
-/// Leaves a `cancel_queue_discard` row for every input a queued-input cancel removed.
 pub async fn record_cancelled(
     shared: &SharedData,
     channel_id: ChannelId,

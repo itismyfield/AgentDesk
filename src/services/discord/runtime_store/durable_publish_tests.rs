@@ -19,7 +19,6 @@ use crate::services::turn_orchestrator::{
 
 const TOKEN: &str = "durable-token";
 
-/// The process env names one runtime root for the whole test; other env tests wait.
 struct RootEnv {
     temp: tempfile::TempDir,
     previous: Option<String>,
@@ -97,7 +96,6 @@ fn intervention(id: u64) -> Intervention {
     }
 }
 
-/// Flush steps that ran for `target`, each with the bytes the target held at that moment.
 fn flushes_of(watch: &Watch, target: &Path, step: Step) -> Vec<(bool, Option<String>)> {
     watch
         .events()
@@ -138,12 +136,10 @@ impl std::io::Write for Capture {
     }
 }
 
-/// A pre-rename failure is an `Err` leaving the old bytes; a later flush failure is a published
-/// `SyncFailed` holding the whole new bytes. The target is never removed.
 #[test]
 fn publication_failures_at_each_stage() {
     if !PARENT_DIR_FSYNC_FLUSHES {
-        return; // no directory flush to observe; `windows_contract` covers this platform
+        return;
     }
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("runtime");
@@ -249,12 +245,10 @@ fn nested_watch_owns_file_sync_until_dropped() {
     assert_eq!(fs::read_to_string(&path).unwrap(), "new");
 }
 
-/// The six recovery-critical writers flush the parent only after their rename made the new bytes
-/// visible; a real rename failure flushes nothing and stays the write failure it was.
 #[test]
 fn b6_sync_only_after_successful_rename() {
     if !PARENT_DIR_FSYNC_FLUSHES {
-        return; // no directory flush to observe; `windows_contract` covers this platform
+        return;
     }
     let env = RootEnv::new();
     let watch = Watch::new(env.root(), Plan::default());
@@ -314,12 +308,10 @@ fn b6_sync_only_after_successful_rename() {
     assert_eq!(marker_flushes[1].1, None);
 }
 
-/// A parent flush failure after the rename keeps the enqueue accepted: no memory rollback, no
-/// second publication, no refusal.
 #[test]
 fn b6_parent_failure_keeps_published_outcome() {
     if !PARENT_DIR_FSYNC_FLUSHES {
-        return; // no directory flush to observe; `windows_contract` covers this platform
+        return;
     }
     let env = RootEnv::new();
     let plan = Plan {
@@ -354,12 +346,10 @@ fn b6_parent_failure_keeps_published_outcome() {
     );
 }
 
-/// Removing a queue file, a dispatch marker, a pending-start record or an abort marker flushes
-/// the parent afterwards; a failed flush neither restores the file nor the in-memory state.
 #[test]
 fn retirement_syncs_without_resurrecting_memory() {
     if !PARENT_DIR_FSYNC_FLUSHES {
-        return; // no directory flush to observe; `windows_contract` covers this platform
+        return;
     }
     let env = RootEnv::new();
     let plan = Plan {
@@ -415,7 +405,7 @@ fn retirement_syncs_without_resurrecting_memory() {
 #[test]
 fn blocked_sync_other_channel_keeps_progress() {
     if !PARENT_DIR_FSYNC_FLUSHES {
-        return; // no directory flush to observe; `windows_contract` covers this platform
+        return;
     }
     let env = RootEnv::new();
     let _all = Watch::new(env.root(), Plan::default());
@@ -466,7 +456,6 @@ fn blocked_sync_other_channel_keeps_progress() {
     });
 }
 
-/// Lets a held flush go even when an assertion fails first.
 struct Release(Arc<Gate>);
 
 impl Drop for Release {
@@ -475,11 +464,10 @@ impl Drop for Release {
     }
 }
 
-/// The last-message checkpoint flushes its chain and stays best-effort when a flush fails.
 #[test]
 fn checkpoint_publication_flushes_and_stays_best_effort() {
     if !PARENT_DIR_FSYNC_FLUSHES {
-        return; // no directory flush to observe; `windows_contract` covers this platform
+        return;
     }
     let env = RootEnv::new();
     let watch = Watch::new(env.root(), Plan::default());
@@ -502,12 +490,10 @@ fn checkpoint_publication_flushes_and_stays_best_effort() {
     assert_eq!(fs::read_to_string(&path).unwrap(), "42");
 }
 
-/// The completed-turn ledger keeps its own single parent sync and adds only the directories
-/// above it, so no directory is flushed twice.
 #[test]
 fn existing_durable_writers_do_not_double_flush() {
     if !PARENT_DIR_FSYNC_FLUSHES {
-        return; // no directory flush to observe; `windows_contract` covers this platform
+        return;
     }
     let env = RootEnv::new();
     let watch = Watch::new(env.root(), Plan::default());

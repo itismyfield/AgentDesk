@@ -24,13 +24,10 @@ pub fn is_user_upload(root: &Path, channel: u64, path: &Path) -> bool {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rejected {
-    /// Empty, or larger than `MAX_IMAGE_BYTES` once decoded.
     Size,
-    /// The bytes do not open as the MIME says, or the MIME is not PNG, JPEG, GIF or WebP.
     Magic,
 }
 
-/// Whether `filename`'s extension names the lowercase `content_type`.
 pub fn extension_matches(filename: &str, content_type: &str) -> bool {
     let extension = filename
         .rsplit_once('.')
@@ -47,12 +44,10 @@ pub fn extension_matches(filename: &str, content_type: &str) -> bool {
     )
 }
 
-/// Whether base64 text of this length can decode within `MAX_IMAGE_BYTES`, checked before decoding.
 pub fn encoded_fits(encoded_len: usize) -> bool {
     encoded_len <= MAX_IMAGE_BYTES.div_ceil(3) * 4
 }
 
-/// Decoded bytes against the lowercase `content_type`; tool images may carry no filename.
 pub fn check_bytes(content_type: &str, data: &[u8]) -> Result<(), Rejected> {
     if !(1..=MAX_IMAGE_BYTES).contains(&data.len()) {
         return Err(Rejected::Size);

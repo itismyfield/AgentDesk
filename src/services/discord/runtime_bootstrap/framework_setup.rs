@@ -12,10 +12,7 @@ pub(super) async fn run_bot_framework_setup(
     token_owned: String,
     reconcile: Arc<ReconcileBarrier>,
 ) -> Result<Data, Error> {
-    // Register in each guild for instant slash command propagation
-    // (register_globally can take up to 1 hour)
     let commands = &framework.options().commands;
-    // Populate known slash command names for router fallback logic
     let cmd_names: std::collections::HashSet<String> =
         commands.iter().map(|c| c.name.to_string()).collect();
     let _ = shared_for_migrate
@@ -54,18 +51,8 @@ pub(super) async fn run_bot_framework_setup(
 
     let shared_for_tmux = shared_for_migrate.clone();
 
-    // (Phase 5.1 of intake-node-routing — issue #2007: `run_bot()` starts the
-    // intake worker only after the lease result authorizes a registered gateway
-    // or standby runtime. No worker bootstrap belongs here.)
-
-    // Background: hot-reload skills on file changes (30s polling)
-    // Scans home-level AND all active project-level skill directories.
     super::spawns::run_bot_spawn_skills_hot_reload(&shared_for_tmux, &provider_for_setup);
 
-    // Restore inflight turns FIRST, then flush restart reports.
-    // Recovery skips channels that have a pending restart report,
-    // so the report must still be on disk when recovery runs.
-    // After recovery completes, the flush loop starts and delivers/clears reports.
     super::recovery_flush::run_bot_spawn_recovery_and_flush_restart_reports(
         ctx,
         &shared_for_tmux,
@@ -79,7 +66,6 @@ pub(super) async fn run_bot_framework_setup(
         &provider_for_setup,
     );
 
-    // Background: periodic cleanup for stale Discord upload files
     super::spawns::run_bot_spawn_upload_cleanup(&provider_for_setup);
 
     super::spawns::run_bot_spawn_stale_session_gc(&shared_clone, &provider_for_setup);
@@ -92,8 +78,6 @@ pub(super) async fn run_bot_framework_setup(
     })
 }
 
-/// Build the full ordered list of poise slash commands registered by the bot.
-/// Order is preserved exactly as it was inline in run_bot.
 pub(in crate::services::discord) fn run_bot_build_slash_commands()
 -> Vec<poise::Command<Data, Error>> {
     let mut slash_commands = vec![

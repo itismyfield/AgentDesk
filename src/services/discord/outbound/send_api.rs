@@ -62,7 +62,6 @@ pub async fn handle_send_with_caller<'a>(
         json.get("semantic_event_id").and_then(|v| v.as_str()),
     )
     .unwrap_or_default();
-    // Older callers may still include `notice_class`.
     let transcript_options = parse_transcript_options(&json);
 
     send_message_with_backends_and_delivery_options_for_caller(

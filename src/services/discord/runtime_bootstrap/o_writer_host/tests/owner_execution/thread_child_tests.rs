@@ -1,10 +1,7 @@
-//! A recorded thread child through the real boot seed, the 2 s refresh step and the writer host.
-
 use super::*;
 use crate::services::tui_o::channel_policy::Adoption;
 use crate::services::tui_o::store::{Initialized, OStore, StoreConfig};
 
-/// Boots a home whose store holds PARENT's init and CHILD's init recorded under PARENT.
 pub(super) fn booted(root: &std::path::Path, parent: u64, child: u64) {
     stored(root, parent, child);
     install(parent);
@@ -33,7 +30,6 @@ pub(super) fn stored(root: &std::path::Path, parent: u64, child: u64) {
     std::fs::write(&path, serde_json::to_vec(&init).unwrap()).unwrap();
 }
 
-/// This process's one boot over whatever the store holds now.
 pub(super) fn install(parent: u64) {
     crate::services::tui_o::channel_policy::install(&config(parent)).unwrap();
 }
@@ -74,7 +70,6 @@ async fn thread_child_execution_view_is_its_own_permit_over_its_one_adoption_pg(
         snapshot.execution(parent).is_none(),
         "the parent neither lends nor receives the child's permit"
     );
-    // The view holds the shared entry's one adoption, not a regenerated one.
     *snapshot
         .child(child)
         .unwrap()
@@ -83,12 +78,10 @@ async fn thread_child_execution_view_is_its_own_permit_over_its_one_adoption_pg(
         .lock_for_test() = Adoption::Held;
     assert_eq!(view.candidate.peek(), Adoption::Held);
     *view.candidate.lock_for_test() = Adoption::Committed;
-    // The refresh step observes the child too: a failed read pauses it, a good one resumes it.
     let refresh = super::super::super::super::owner_execution::refresh;
     refresh(&ProviderKind::Claude, Some(&closed_pool().await)).await;
     assert!(snapshot.execution(child).unwrap().permit.is_err());
     refresh(&ProviderKind::Claude, Some(&pool)).await;
-    // The paused child resumes on its own gate, under that gate's next epoch.
     let resumed = snapshot.execution(child).unwrap().permit.unwrap();
     assert!(matches!(
         resumed.gate().current(),
@@ -100,7 +93,6 @@ async fn thread_child_execution_view_is_its_own_permit_over_its_one_adoption_pg(
             .any(|(id, _, candidate)| *id == child && candidate.is_some()),
         "the child's execution owner hosts its writer"
     );
-    // A non-gateway role hosts the child under the child's permit, with no gateway lease.
     let (_registry, shared) = runtime(&pool, ProviderKind::Claude, parent, "worker").await;
     spawn_execution(&shared, &ProviderKind::Claude, Some(&TuiOConfig::default()));
     assert!(host::process_readiness().is_hosted(child));

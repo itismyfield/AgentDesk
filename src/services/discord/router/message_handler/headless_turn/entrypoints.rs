@@ -34,8 +34,6 @@ pub(in crate::services::discord) async fn start_reserved_headless_turn_with_owne
     .await
 }
 
-/// An owner front kept with a start's provenance starts as its legacy start would, under the
-/// owner's claim, so session key, role, workspace and fresh boundary resolve the same way.
 pub(in crate::services::discord) async fn start_owner_headless(
     (ctx, shared, token): (&serenity::Context, &Arc<SharedData>, &str),
     channel: ChannelId,
@@ -142,7 +140,6 @@ pub(in crate::services::discord) async fn owner_start_session_key(
     .await
 }
 
-/// A start whose pane its channel's name gives, while the lookup of that name failed.
 #[derive(Debug)]
 pub(in crate::services::discord) struct Unnamed;
 

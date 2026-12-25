@@ -76,7 +76,6 @@ async fn check_shared_delivery_frontier(phase2: bool) {
         (Some(merged.get()), Some(merged.get()))
     );
 
-    // Exhaust the scan's connection pool while keeping the same mailbox and retry state.
     let held_connection = connection_pool.acquire().await.unwrap();
     let late = id(5, 10);
     let clock = Later(Duration::from_secs(if phase2 { 390 } else { 0 }));
@@ -153,7 +152,6 @@ async fn phase2_pg_retries_preserve_retirement_and_recover_both_unread_pages_pg(
     let clock = Later(Duration::from_secs(230));
     let mut pending = HashSet::new();
     for id in unread {
-        // The recent page sees an input that Phase 1's After request missed.
         let api = StrictApi::new(&fx.shared)
             .with_history(channel, history.clone())
             .arriving_at(1, human(channel, id));

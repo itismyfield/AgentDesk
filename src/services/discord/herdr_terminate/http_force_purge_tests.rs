@@ -1,6 +1,3 @@
-//! A forced Herdr cancel purges only the queue it captured: input that reached the actor after the
-//! capture survives the request, and what the purge removed is exactly what it records.
-
 use crate::services::cluster::attachment_transfer::uploads::Upload;
 use crate::services::discord::queue_persistence_context;
 use crate::services::turn_orchestrator::{
@@ -13,13 +10,10 @@ use super::*;
 
 const OTHER_TOKEN: &str = "other-registry";
 
-/// Input that reaches the actor between the capture and the purge, one kind per row.
 const LATE: [&str; 5] = ["new-item", "merged", "upload", "generation", "reservation"];
 
-/// A forced cancel the purge serves without a race, and the states around it.
 const RECEIPT: [&str; 4] = ["plain", "other-token", "re-inflow", "published-error"];
 
-/// What a queued item carries that a purge must not lose: id, text, sources, uploads, generation.
 type Item = (u64, String, Vec<u64>, usize, u64);
 
 fn view(items: &[Intervention]) -> Vec<Item> {
@@ -37,21 +31,18 @@ fn view(items: &[Intervention]) -> Vec<Item> {
     items.iter().map(item).collect()
 }
 
-/// The actor's queue and the message its dispatch reservation holds.
 async fn actor(handle: &ChannelMailboxHandle) -> (Vec<Item>, Option<u64>) {
     let snapshot = handle.snapshot().await;
     let reserved = snapshot.pending_user_dispatch.map(|id| id.get());
     (view(&snapshot.intervention_queue), reserved)
 }
 
-/// The queue file and dispatch marker of `token`'s namespace for the channel.
 fn on_disk(token: &str) -> (Vec<Item>, Option<u64>) {
     let (queue, _) = load_channel_pending_queue_for_tests(&ProviderKind::Claude, token, channel());
     let marker = load_channel_pending_dispatch_marker(&ProviderKind::Claude, token, channel());
     (view(&queue), marker.map(|(item, _)| item.message_id.get()))
 }
 
-/// The queue a fresh actor of `token`'s namespace hydrates from disk, as a restart restores it.
 async fn restarted(token: &str) -> Vec<Item> {
     let registry = ChannelMailboxRegistry::default();
     let handle = registry.handle(channel());
@@ -79,8 +70,6 @@ fn mergeable(id: u64, text: &str) -> Intervention {
     }
 }
 
-/// The bound execution runs a dispatched turn with message 61 queued behind it; with `metadata`
-/// the queue file already records a submitted source, so each queue write publishes a snapshot.
 async fn running(rig: &herdr::P11TerminationRig, metadata: bool) -> Node {
     let node = Node::bind(rig, herdr::HostedState::Bound, None).await;
     if metadata {
@@ -96,7 +85,6 @@ async fn running(rig: &herdr::P11TerminationRig, metadata: bool) -> Node {
     node
 }
 
-/// Applies `row`'s late input to the channel's actor; a reservation's lease is kept by the caller.
 async fn arrive(shared: &Arc<SharedData>, row: &str) -> Option<Arc<DispatchLease>> {
     let mailbox = shared.mailbox(channel());
     let context = queue_persistence_context(shared, &ProviderKind::Claude, channel());
@@ -132,8 +120,6 @@ async fn arrive(shared: &Arc<SharedData>, row: &str) -> Option<Arc<DispatchLease
     None
 }
 
-// Input that changed the actor's queue after the capture is never purged with it: the request
-// fails, the actor, its file and a restart keep the queue the input left, and nothing is recorded.
 #[test]
 fn e07_snapshot_purge_refuses_late_durable_input_pg() {
     let name = "e07_snapshot_purge_refuses_late_durable_input_pg";
@@ -196,8 +182,6 @@ fn e07_snapshot_purge_refuses_late_durable_input_pg() {
     });
 }
 
-// Without a race the purge records exactly what it removed and leaves other namespaces and later
-// input alone; a save error that still published the removal records it and fails the request.
 #[test]
 fn e07_snapshot_purge_records_exact_receipt_pg() {
     let name = "e07_snapshot_purge_records_exact_receipt_pg";
@@ -247,7 +231,6 @@ fn e07_snapshot_purge_records_exact_receipt_pg() {
                         }),
                     )
                 }
-                // Armed right before the purge, so no earlier queue write takes the fault.
                 "published-error" => crate::services::queue::set_pre_purge_probe_for_test(
                     channel(),
                     Box::new(move || {
@@ -345,7 +328,6 @@ fn e07_snapshot_purge_records_exact_receipt_pg() {
     });
 }
 
-/// `token`'s queue file for the channel holding only a submitted-source record.
 fn published_snapshot_with_metadata(token: &str) {
     let root = crate::services::discord::runtime_store::discord_pending_queue_root().unwrap();
     let dir = root.join("claude").join(token);

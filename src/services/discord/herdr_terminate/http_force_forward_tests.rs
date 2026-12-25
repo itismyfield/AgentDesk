@@ -1,6 +1,3 @@
-//! A forced cancel or force-kill sent to a node that does not own the session reaches the owner
-//! once over real TCP: the owner's own selection read binds the execution, the origin applies nothing.
-
 use std::collections::BTreeMap;
 use std::sync::atomic::AtomicUsize;
 
@@ -18,7 +15,6 @@ use crate::services::session_forwarding::loopback_seam;
 const ORIGIN: &str = "origin-node";
 const THIRD: &str = "UPDATE sessions SET instance_id = 'third-node' WHERE session_key = $1";
 
-/// One request as the owner's socket read it off the wire, and what the owner's router answered.
 #[derive(Debug, Clone)]
 struct Received {
     method: String,
@@ -28,8 +24,6 @@ struct Received {
     answered: (StatusCode, Value),
 }
 
-/// The owner's socket: an edit run before its router reads the request, and whether the answer
-/// is written back or the connection dropped once the owner applied it.
 #[derive(Clone, Copy)]
 struct Wire {
     before: Option<&'static str>,
@@ -43,8 +37,6 @@ const PLAIN: Wire = Wire {
     restart: None,
 };
 
-/// The owner node serving its production router on a real loopback socket, and an origin node
-/// whose registry and trusted configuration name that socket, admitted by the loopback seam.
 struct Forwarding {
     origin: axum::Router,
     received: Arc<Mutex<Vec<Received>>>,
@@ -110,7 +102,6 @@ impl Forwarding {
         }
     }
 
-    /// One request to the origin, as an operator sends it: no forwarding header.
     async fn post(&self, uri: &str, body: Value) -> (StatusCode, Value) {
         let bearer = format!("Bearer {AUTH}");
         let headers = [("authorization", bearer.as_str()), JSON];
@@ -122,8 +113,6 @@ impl Forwarding {
         self.received.lock().unwrap().clone()
     }
 
-    /// The single request the owner received: the operation's path and body, and the forwarding
-    /// headers naming this origin, the session's owner and the shared bearer.
     fn only(&self, path: &str, body: Value, origin: (StatusCode, &Value)) -> Received {
         let received = self.received();
         let (status, reply) = origin;
@@ -147,7 +136,6 @@ impl Forwarding {
         request
     }
 
-    /// A probe asserting the owner is serving a request when it runs, then flagging `flag`.
     fn inside_owner(
         &self,
         flag: Arc<AtomicBool>,
@@ -188,8 +176,6 @@ struct Serving {
 }
 
 impl Serving {
-    /// Reads each HTTP/1.1 request off its connection, hands it to the owner's router with the
-    /// peer address, records it, and writes the answer back unless the wire drops it.
     async fn run(self, listener: tokio::net::TcpListener) {
         loop {
             let Ok((mut socket, peer)) = listener.accept().await else {
@@ -301,7 +287,6 @@ impl Serving {
 
 type Request = (String, String, BTreeMap<String, String>, Vec<u8>);
 
-/// The method, path, lower-cased headers and `content-length` body of one request.
 async fn read_request(socket: &mut tokio::net::TcpStream) -> Option<Request> {
     let mut bytes = Vec::new();
     let mut chunk = [0_u8; 4096];
@@ -338,7 +323,6 @@ async fn read_request(socket: &mut tokio::net::TcpStream) -> Option<Request> {
     Some((method, path, headers, body))
 }
 
-/// The owner root the row's record names.
 async fn owner_root(node: &Node) -> String {
     let root =
         "SELECT hosted_execution->'owner'->>'runtime_root' FROM sessions WHERE session_key = $1";
@@ -358,8 +342,6 @@ const E08_ROWS: [&str; 6] = [
     "response-lost",
 ];
 
-// One force-kill sent to a non-owner reaches the owner once with its key, retry, reason and fence
-// headers. The owner's selection read binds the execution; the origin only relays the answer.
 #[test]
 fn e08_non_owner_real_forward_once_pg() {
     let name = "e08_non_owner_real_forward_once_pg";

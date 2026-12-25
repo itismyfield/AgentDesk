@@ -1,4 +1,3 @@
-//! Runtime membership and exact owner evidence pinned across asynchronous observations.
 use super::super::cross_runtime_owners::OwnerEvidence;
 use super::*;
 use crate::services::discord::shared_state::health_ports::{RuntimeHealth, UnboundRuntimeSnapshot};
@@ -144,8 +143,6 @@ impl OwnerInputs {
         owners
     }
 
-    /// Whether every runtime's watcher owner and routine receipt for `name` was read and names no
-    /// channel but `target`; a conflicting claim or an unread source leaves the owner unresolved.
     pub(super) fn routine_thread_running(&self) -> bool {
         self.evidence
             .routines

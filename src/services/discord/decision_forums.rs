@@ -1,6 +1,3 @@
-//! Resolves a category's Decision forum under one PG lock per (guild, category); a create
-//! whose result is unknown is never re-sent, and the forum is adopted once it is visible.
-
 use adk_runtime::services::discord_http::admitted;
 use poise::serenity_prelude as serenity;
 use sqlx::PgPool;
@@ -79,7 +76,6 @@ async fn resolve_locked(
     if let Some(row) = row {
         match row.state {
             ForumState::Ready(id) => {
-                // A cache hit is re-checked: a deleted, moved or unreadable forum is not reused.
                 let cached = match id.parse() {
                     Ok(id) => forum_in(http, guild, category, id).await?,
                     Err(_) => None,
@@ -146,7 +142,6 @@ async fn resolve_locked(
     }
 }
 
-/// The channel as a forum of this guild and category; `None` when it is gone or elsewhere.
 async fn forum_in(
     http: &serenity::Http,
     guild: serenity::GuildId,
@@ -167,7 +162,6 @@ async fn forum_in(
     }
 }
 
-/// Discord leaves channels the bot cannot view out of the list; only Administrator sees all.
 async fn sees_every_channel(
     http: &serenity::Http,
     guild: serenity::GuildId,

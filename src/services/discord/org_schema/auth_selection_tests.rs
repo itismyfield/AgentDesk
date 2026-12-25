@@ -115,7 +115,6 @@ fn normalized_selection_inputs_preserve_launch_and_fallback_results() {
             }
         }
     }
-    // A stale channel binding cannot override the agent selected for this launch.
     schema.agents.insert(
         "other".into(),
         serde_yaml::from_str("display_name: Other\nauth_profile: a").unwrap(),
@@ -127,7 +126,6 @@ fn normalized_selection_inputs_preserve_launch_and_fallback_results() {
         Some("other"),
     );
     assert_eq!(profile.as_deref(), Some("a"));
-    // Named typos must fail before any fallback can make the launch look successful.
     schema.agents.get_mut("other").unwrap().auth_profile = Some("missing".into());
     assert!(
         launch_overlay_parts(

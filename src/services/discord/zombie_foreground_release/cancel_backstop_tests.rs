@@ -174,8 +174,6 @@ async fn stale_cancel_probe_preserves_cancelled_successor() {
     stale_cancel_probe_preserves_successor(true).await;
 }
 
-// Every release answer reports the waiting depth of the V2 owner holding the channel's input; the
-// front an attempt carries is not waiting.
 #[tokio::test]
 async fn zombie_release_answers_report_the_v2_owner_waiting_depth() {
     let temp = tempfile::tempdir().expect("isolated runtime root");

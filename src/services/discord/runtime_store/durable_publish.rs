@@ -1,6 +1,3 @@
-//! Opt-in durable publication: the `atomic_write` sequence, then, only after a successful rename,
-//! a flush of the parent and of the directories up to a trusted root.
-
 use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
@@ -32,7 +29,6 @@ mod publish_outcome {
         }
     }
 
-    /// Step that failed before the rename made the new bytes visible.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum PrePublishStage {
         CreateDir,
@@ -42,15 +38,12 @@ mod publish_outcome {
         Rename,
     }
 
-    /// Nothing was published; the target still holds its previous bytes (or is still absent).
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct PrePublishError {
         pub stage: PrePublishStage,
-        /// The same text `atomic_write` returns for this failure, ENOSPC classification included.
         pub message: String,
     }
 
-    /// The new bytes are visible at the target path.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct Published {
         pub flush_status: FlushStatus,
@@ -68,7 +61,6 @@ impl std::fmt::Display for PrePublishError {
     }
 }
 
-/// Directory flush that failed after the rename.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SyncStage {
     ParentOpen,
@@ -78,11 +70,8 @@ pub enum SyncStage {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FlushStatus {
-    /// The parent and every directory up to the trusted root were flushed.
     Flushed,
-    /// The rename is visible, but this platform offers no directory flush.
     UnflushedPlatform,
-    /// The rename is visible, but a directory flush failed: durability is unconfirmed.
     SyncFailed { stage: SyncStage, error: String },
 }
 
@@ -95,8 +84,6 @@ pub fn publish_durable_for_test(
     publish_durable(root, path, data)
 }
 
-/// Publishes `data` at `path`, then flushes its parent and the directories up to `root`, the
-/// deepest directory whose own entry the caller already trusts to be durable.
 pub(crate) fn publish_durable(
     root: &Path,
     path: &Path,
@@ -248,7 +235,6 @@ fn flush_published(root: &Path, path: &Path) -> FlushStatus {
     }
 }
 
-/// The `fsync_parent_dir` contract (read-only open, then `sync_all`), reporting which half failed.
 fn flush_parent(path: &Path) -> Result<(), (SyncStage, io::Error)> {
     let parent = path
         .parent()
@@ -257,7 +243,6 @@ fn flush_parent(path: &Path) -> Result<(), (SyncStage, io::Error)> {
     flush_dir(path, parent, SyncStage::ParentOpen, SyncStage::ParentSync)
 }
 
-/// Read-only open of `dir` (opening a directory for writing fails with `EISDIR`), then `sync_all`.
 pub(super) fn flush_dir(
     target: &Path,
     dir: &Path,
@@ -281,14 +266,10 @@ pub(super) fn flush_dir(
     })
 }
 
-/// Flushes `path`'s parent and the directories up to `root` before `path` is published, so
-/// files written in place there are durable before the publication that vouches for them.
 pub fn flush_chain_before_publish(root: &Path, path: &Path) -> FlushStatus {
     flush_published(root, path)
 }
 
-/// `fsync_parent_dir`, then the directories up to the runtime root, for writers that classify the
-/// post-rename outcome themselves; outside the runtime root only the parent is synced.
 pub fn fsync_parent_and_ancestors(path: &Path) -> io::Result<()> {
     super::fsync_parent_dir(path)?;
     match super::runtime_root() {
@@ -297,8 +278,6 @@ pub fn fsync_parent_and_ancestors(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Flushes the parent after a successful removal so a crash cannot bring the file back; a
-/// failure is only logged, because the removal already happened.
 pub fn sync_removed(path: &Path) {
     if PARENT_DIR_FSYNC_FLUSHES && let Err((stage, error)) = flush_parent(path) {
         tracing::warn!(
@@ -311,8 +290,6 @@ pub fn sync_removed(path: &Path) {
     }
 }
 
-/// Recovery-critical publication of `<trusted root>/<store>/<provider>/<file>`, the trusted root
-/// being the runtime root in production; store and provider names come from the path.
 pub fn publish_store_row(path: &Path, data: &str) -> Result<(), String> {
     fn name(dir: Option<&Path>) -> Option<&str> {
         dir.and_then(Path::file_name).and_then(|name| name.to_str())
@@ -327,11 +304,9 @@ pub fn publish_store_row(path: &Path, data: &str) -> Result<(), String> {
     critical_publish(path, data, context)
 }
 
-/// Trusted root of a context: the one it names, else the runtime root every store hangs from.
 fn trusted_root(context: &AtomicWriteContext<'_>) -> std::path::PathBuf {
     match context.durable_root {
         Some(root) => root.to_path_buf(),
-        // Without a runtime root no chain can be bounded, so the ancestor flush reports failure.
         None => super::runtime_root().unwrap_or_default(),
     }
 }
@@ -363,8 +338,6 @@ fn log_flush_status(path: &Path, context: &AtomicWriteContext<'_>, status: &Flus
     }
 }
 
-/// Recovery-critical publication: only a pre-rename failure is an `Err` (same text and log as
-/// before); a later flush failure is logged as published so callers never roll memory back.
 pub fn critical_publish(
     path: &Path,
     data: &str,
@@ -415,7 +388,6 @@ pub fn retry_published_status(path: &Path, context: AtomicWriteContext<'_>) -> F
     status
 }
 
-/// Best-effort durable publication: never fails its caller, but every failure is logged.
 pub fn best_effort_publish_logged(path: &Path, data: &str, context: AtomicWriteContext<'_>) {
     match publish_durable(&trusted_root(&context), path, data) {
         Ok(published) => log_flush_status(path, &context, &published.flush_status),
@@ -434,7 +406,6 @@ pub fn best_effort_publish_logged(path: &Path, data: &str, context: AtomicWriteC
     }
 }
 
-/// The plain `atomic_write` with the recovery-critical failure log, kept for test fixtures.
 #[cfg(any(test, feature = "test-support"))]
 pub fn critical_atomic_write(
     path: &Path,
@@ -455,8 +426,6 @@ pub fn critical_atomic_write(
     })
 }
 
-/// Test-only view of every directory flush and injected step failure, scoped by target path so
-/// parallel tests in separate temp directories never see each other's events.
 #[cfg(any(test, feature = "test-support"))]
 pub mod flush_probe {
     use std::path::{Path, PathBuf};
@@ -465,7 +434,6 @@ pub mod flush_probe {
     use super::Observer;
     pub use super::publish_outcome::Step;
 
-    /// One write or flush step, with the target's bytes as they stood when it ran.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct Event {
         pub target: PathBuf,
@@ -475,7 +443,6 @@ pub mod flush_probe {
         pub target_bytes: Option<String>,
     }
 
-    /// Holds a flush until released; `entered` reports that a flush reached it.
     #[derive(Default)]
     pub struct Gate {
         state: Mutex<(bool, bool)>,
@@ -507,12 +474,9 @@ pub mod flush_probe {
         }
     }
 
-    /// What a watched scope does to flushes under it.
     #[derive(Clone, Default)]
     pub struct Plan {
-        /// Every attempt of these steps fails with `EIO`.
         pub fail: Vec<Step>,
-        /// Parent flushes wait here before running.
         pub block: Option<Arc<Gate>>,
     }
 
@@ -524,7 +488,6 @@ pub mod flush_probe {
 
     static WATCHED: Mutex<Vec<Arc<Entry>>> = Mutex::new(Vec::new());
 
-    /// Applies `plan` to every target under `scope` until dropped.
     pub struct Watch(Arc<Entry>);
 
     impl Watch {
@@ -549,7 +512,6 @@ pub mod flush_probe {
                 .clone()
         }
 
-        /// Successful `step`s for targets under `scope`, as the directories they ran on.
         pub fn flushed(&self, step: Step) -> Vec<PathBuf> {
             self.events()
                 .into_iter()

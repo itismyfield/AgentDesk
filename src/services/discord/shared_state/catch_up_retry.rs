@@ -8,11 +8,6 @@ use super::super::SharedData;
 
 const CATCH_UP_RETRY_QUEUE_THRESHOLD: usize = MAX_INTERVENTIONS_PER_CHANNEL / 2;
 pub const CATCH_UP_RETRY_FETCH_FAILURE_LIMIT: u8 = 4;
-// #4156: a channel whose fetch keeps SUCCEEDING but whose messages keep being
-// Deferred (persistently busy / repeated ActorUnreachable) re-arms the catch-up
-// retry every scan. Without a bound that cycle is unbounded and unlogged. Cap
-// the consecutive Deferred re-arms (independently of the fetch-failure budget)
-// and emit a giving-up WARN at the cap, mirroring the fetch-failure path.
 pub const CATCH_UP_RETRY_DEFERRED_REARM_LIMIT: u8 = 8;
 
 const HOLD_TTL: std::time::Duration = std::time::Duration::from_secs(86_400);
@@ -21,13 +16,8 @@ const HOLD_TTL: std::time::Duration = std::time::Duration::from_secs(86_400);
 pub struct CatchUpRetryState {
     pub checkpoint: u64,
     pub fetch_failures: u8,
-    // #4156: consecutive Deferred re-arms (fetch succeeded, enqueue deferred).
-    // Tracked separately from `fetch_failures` because a Deferred re-arm is not
-    // a fetch error; both budgets share the merge's most-exhausted semantics.
-    // A value beyond the retry limit retains the exhausted arm for periodic sweeps.
     pub deferred_rearms: u8,
     pub armed_at: Instant,
-    /// The inclusive phase 2 range that keeps its age cutoff on retry.
     pub phase2_range: Option<(u64, u64)>,
 }
 
@@ -61,14 +51,12 @@ impl CatchUpRetryState {
         })
     }
 
-    // An exhausted arm is retained separately from the bounded retry budget.
     pub fn after_deferred_rearm(self, checkpoint: u64) -> Option<Self> {
         let deferred_rearms = self.deferred_rearms.saturating_add(1);
         (deferred_rearms <= CATCH_UP_RETRY_DEFERRED_REARM_LIMIT).then_some(Self {
             checkpoint,
             fetch_failures: self.fetch_failures,
             deferred_rearms,
-            // Preserve the original arm-time age window across retries.
             armed_at: self.armed_at,
             phase2_range: self.phase2_range,
         })
@@ -79,7 +67,6 @@ pub(in crate::services::discord) fn should_trigger_catch_up_retry(queue_len: usi
     queue_len <= CATCH_UP_RETRY_QUEUE_THRESHOLD
 }
 
-// Reserve a drained retry before releasing the map entry so periodic scans retain its origin.
 pub fn take_catch_up_retry_checkpoint_after_queue_drain(
     shared: &SharedData,
     channel_id: ChannelId,

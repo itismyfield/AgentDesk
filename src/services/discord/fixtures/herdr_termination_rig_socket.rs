@@ -12,14 +12,12 @@ use adk_test_support::test_support::wait::{WAIT_CAP, join_within};
 use serde_json::{Value, json};
 
 pub(super) const PANE: &str = "w1-1";
-/// The root pane a launch through this server creates.
 pub const LAUNCHED_PANE: &str = "w2-1";
 pub(super) const SHELL: u32 = 10;
 pub(super) const PROVIDER: u32 = 20;
 const CHILD: u32 = 30;
 pub const SINGLE_PANE_TERMINATION: &str = "pane.close";
 
-/// One accepted connection: the request it carried and any bytes written after the reply.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Seen {
     pub(super) request: Option<Value>,
@@ -36,10 +34,8 @@ pub struct Server {
     pub(super) process_info: Scripted,
     pub(super) placed_workspace: Arc<Mutex<Option<PlacedWorkspace>>>,
     pub(super) gone: Arc<AtomicBool>,
-    /// How many next `pane.process_info` requests get no reply until the caller hangs up.
     #[cfg(any(test, feature = "test-support"))]
     pub withheld: Arc<AtomicUsize>,
-    /// Once set, a close removes the pane from every later snapshot, as a last-pane close does.
     pub(super) vanish_on_close: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -50,7 +46,6 @@ fn socket_path() -> PathBuf {
     PathBuf::from("/tmp").join(format!("adk-hg-{}-{n}.sock", std::process::id()))
 }
 
-/// A whole reply that takes the default one's place for its request.
 type Scripted = Arc<Mutex<Option<Value>>>;
 
 pub(super) struct PlacedWorkspace {
@@ -59,7 +54,6 @@ pub(super) struct PlacedWorkspace {
     pub(super) child_with_parent: Option<bool>,
 }
 
-/// Answers by method, one request per connection, like Herdr.
 pub(super) fn serve() -> Server {
     let path = socket_path();
     let _ = std::fs::remove_file(&path);
@@ -124,7 +118,6 @@ pub(super) fn serve() -> Server {
     }
 }
 
-/// `scripted` is set only for the request its slot answers.
 fn reply(
     request: &Value,
     version: &str,
@@ -170,7 +163,6 @@ fn reply(
             }));
         }
         if workspace.token.is_some() {
-            // A last-pane close removes w1 only. The other launch keeps the same display name.
             workspaces.push(json!({
                 "workspace_id": "other", "label": workspace.label, "pane_count": 1, "tab_count": 1,
                 "tokens": {"adk_launch": "11111111111111111111111111111111"}
@@ -198,7 +190,6 @@ fn reply(
             "version": "0.9.3", "protocol": 22, "workspaces": workspaces, "tabs": tabs, "layouts": [],
             "agents": [], "panes": panes
         }}),
-        // A launch's root pane opens where it was asked to.
         "workspace.create" => json!({"type": "workspace_created", "root_pane": {
             "pane_id": LAUNCHED_PANE, "workspace_id": "w2", "tab_id": "w2:1", "revision": 0,
             "cwd": request["params"]["cwd"]
@@ -256,7 +247,6 @@ fn answer(
         }
         let _ = writer.write_all(format!("{reply}\n").as_bytes());
     }
-    // One reply, then Herdr's side is closed; later bytes are only counted.
     let _ = writer.shutdown(Shutdown::Write);
     let mut rest = Vec::new();
     let _ = reader.read_to_end(&mut rest);
@@ -277,8 +267,6 @@ impl Server {
             .collect()
     }
 
-    /// Every connection, once no new one has been accepted for a few polls: a refused write
-    /// dials and hangs up, which the accept loop sees a moment later.
     pub(super) fn conns(&self) -> Vec<Seen> {
         let count = || self.conns.lock().unwrap().len();
         let mut seen = count();
@@ -293,7 +281,6 @@ impl Server {
         self.conns.lock().unwrap().values().cloned().collect()
     }
 
-    /// The writes that reached the pane, in order.
     #[cfg(any(test, feature = "test-support"))]
     pub fn sends(&self) -> Vec<Value> {
         let requests = self.conns().into_iter().filter_map(|seen| seen.request);

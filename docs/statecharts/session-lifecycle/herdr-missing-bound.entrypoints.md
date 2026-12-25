@@ -35,7 +35,7 @@ The search covered the five hosted-record mutation APIs, their callers, direct S
 | 24 | `src/services/discord/recovery_engine/herdr_row_end_live.rs:67` live row end | `Boundary` / `Retire` projection | Existing managed-turn settlement |
 | 25 | [T3 이전 herdr return](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude/herdr_return.rs#L84) return retirement | `Retire` projection | Existing explicit return path, unchanged |
 | 26 | [`return_legacy_pg` at the frozen revision](https://github.com/itismyfield/AgentDesk/blob/1161162a18c87a0514f53dd7ae5dac3c830149cb/src/db/dispatched_sessions/hosted_execution/legacy_return.rs) removes the retired record | Outside model: legacy return | Retired proof plus exact owner/nonce SQL; no Missing fix changes this path |
-| 27 | `src/services/discord/runtime_bootstrap.rs:860` reconciliation latch | `Reconnect`, `Reboot` | Boot ordering, durable row survives process restart |
+| 27 | `src/services/discord/runtime_bootstrap.rs:767` reconciliation latch | `Reconnect`, `Reboot` | Boot ordering, durable row survives process restart |
 | 28 | `src/services/discord/herdr_terminate/root_replaced/preclaim.rs:19` preclaim | `Input` / `Read` projection | Existing remembered/replaced-server candidates only; ordinary Missing is not recovered here |
 | 29 | `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:903` idle start | `Input` | Restored front and new front share this path |
 | 30 | `src/services/discord/router/message_handler/intake_turn.rs:983` early call | `Input` / `Read` | Intake before mailbox turn claim |
@@ -65,7 +65,7 @@ The search covered the five hosted-record mutation APIs, their callers, direct S
 | 54 | `src/services/discord/queue_io/input_owner/recovery.rs:15` queue recovery | `Restored`, `Input`, `Reboot` | Existing queue is adopted/requeued before the next owner judgement; no migration proposed |
 | 55 | `src/services/discord/router/message_handler/provider_dispatch/start_failure.rs:83` failure commit | Proposed `Reject`; current retained failure projection | Calls `owner.start_failed`; normalized fresh-launch failure must use reason+disposal instead |
 | 56 | `src/services/turn_orchestrator/queued_head/v2/start_failure.rs:60` retain failed start | Frozen retained failure projection | Current failure retention is an additional acceptance gap after early Missing repair succeeds |
-| 57 | `src/services/discord/commands/control.rs:713` cancel queued | `ControlAction(cancel)` | Explicit user's removal acknowledgement; no hosted-row mutation |
+| 57 | `src/services/discord/commands/control.rs:701` cancel queued | `ControlAction(cancel)` | Explicit user's removal acknowledgement; no hosted-row mutation |
 | 58 | `src/services/discord/commands/control.rs:508`, `control/clear_teardown.rs:137` clear | `ControlAction(clear)` plus existing terminate projection | Explicit queue/session clear; separate existing terminate proof |
 | 59 | `src/services/discord/commands/control.rs:619`, `src/services/discord/commands/stop.rs:84` stop | `ControlAction(stop)` / `Boundary` projection | Existing native stop gate, not automatic Missing cleanup authority |
 | 60 | `src/services/discord/queue_io/input_owner/origin.rs:26` / `:30` origin | Human-input scope of `Input` | Discord/iMessage are person origins; HTTP/routine/effort continuation are internal origins |

@@ -2,14 +2,11 @@ use super::super::formatting::send_long_message_reply_ctx;
 use super::super::{Context, Error, check_auth};
 use crate::receipt;
 
-/// `/usage` window; Discord only accepts the listed choices.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, poise::ChoiceParameter)]
 enum UsagePeriod {
-    /// Current provider rate-limit window (falls back to the last 7 days).
     #[default]
     #[name = "ratelimit"]
     Ratelimit,
-    /// Last 30 days.
     #[name = "month"]
     Month,
 }

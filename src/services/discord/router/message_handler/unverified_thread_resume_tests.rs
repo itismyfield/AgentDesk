@@ -1,5 +1,3 @@
-//! The session a thread turn selects, read where the intake prepares it.
-
 use super::REASON;
 use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
 use crate::services::claude::fresh_notice;
@@ -18,7 +16,6 @@ const NATIVE: &str = "8372aaaa-0000-4000-8000-000000000001";
 const TMUX: &str = "AgentDesk-claude-routine-process-8372";
 const PARENT: u64 = 8_372_100;
 
-/// `thread` as boot leaves a thread found under a late-adopt Claude TUI `parent`.
 pub(in crate::services::discord) fn thread_child(
     thread: u64,
     parent: u64,
@@ -50,7 +47,6 @@ pub(in crate::services::discord) fn thread_child(
 enum Turn {
     Reply,
     By(ProviderKind),
-    /// What the thread's durable files say about `NATIVE`.
     History(&'static str),
     Unconfigured,
     NoThread,
@@ -121,7 +117,6 @@ async fn unverified_thread_cold_resume_starts_fresh() {
         core.sessions.get_mut(&channel).unwrap().session_id = stored();
         drop(core);
         let (mut session, mut memento, mut reason) = (stored(), true, "before");
-        // The same person sends again, and the session row still names the session.
         for send in 0..2 {
             if send == 1 {
                 session = stored();

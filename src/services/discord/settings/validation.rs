@@ -80,9 +80,6 @@ pub fn validate_bot_channel_routing_with_provider_channel(
     if is_dm || !bot_settings_allow_channel(settings, allowlist_channel_id) {
         return Err(BotChannelRoutingGuardFailure::ChannelNotAllowed);
     }
-    // Always resolve role binding against the same channel identity used for
-    // allowlist checks (parent for threads). Do not allow live thread names to
-    // influence agent binding resolution.
     let role_binding = direct_role_binding(allowlist_channel_id, provider_channel_name);
 
     if let Some(agent) = settings
@@ -157,17 +154,13 @@ mod voice_channel_guard_tests {
 
     use super::*;
 
-    // A synthetic text-channel binding for the owning (codex) agent.
     const TEXT_CHANNEL_ID: u64 = 9_000_000_000_000_008_476;
-    // An unrelated channel that is not in the allowlist.
     const UNRELATED_CHANNEL_ID: u64 = 1111111111111111111;
 
     fn with_temp_root<F>(f: F)
     where
         F: FnOnce(&std::path::Path),
     {
-        // Serialize on the process-wide `AGENTDESK_ROOT_DIR` lock so this
-        // root-mutating helper cannot race a concurrent test in another module.
         let _guard = crate::config::test_env_lock::acquire_shared_test_env_lock();
         let temp = TempDir::new().expect("temp home");
         let root = temp.path().join(".adk");
@@ -279,9 +272,6 @@ agents:
     #[test]
     fn restart_routing_change_orphans_provider_rebind_but_preserves_reroutable_and_valid() {
         with_temp_root(|_root| {
-            // (1) STILL-VALID routing: the row's channel is still bound to this
-            // bot's provider — `validate` is Ok, so recovery proceeds normally
-            // and the row is never handed to the orphan-cleanup path.
             let codex = bot_settings(ProviderKind::Codex, vec![TEXT_CHANNEL_ID]);
             assert!(
                 validate_bot_channel_routing(
@@ -295,8 +285,6 @@ agents:
                 "a row whose routing is still valid must recover normally (no cleanup)",
             );
 
-            // (2) PROVIDER RE-BIND (orphaned): a claude bot's row whose channel is
-            // now owned by codex. No claude sibling can adopt it → clean up.
             let claude = bot_settings(ProviderKind::Claude, Vec::new());
             let rebind_reason = validate_bot_channel_routing(
                 &claude,
@@ -311,9 +299,6 @@ agents:
                 BotChannelRoutingGuardFailure::ProviderMismatch
             );
 
-            // (3) CROSS-BOT SKIP (re-routable): the channel is simply not in this
-            // bot's allowlist; the owning sibling bot recovers the row, so it
-            // must be PRESERVED (the original bare-`continue` behavior).
             let cross_bot_reason = validate_bot_channel_routing(
                 &codex,
                 &ProviderKind::Codex,

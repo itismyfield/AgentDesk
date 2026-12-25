@@ -1,5 +1,3 @@
-//! A recovered message that already has this bot's queue-hold notice reply in the channel, which a
-//! node on the same bot account may have posted, gets no second notice; any other recovery does.
 use super::*;
 use crate::services::discord::queue_io::input_admission::AdmissionTicket;
 use crate::services::discord::queue_io::input_owner::ingress::{self, Hold, Original};

@@ -52,12 +52,10 @@ fn queued(id: u64) -> Intervention {
     }
 }
 
-/// The restarted channel's hosted row for `case`, as the reconnect pass leaves it.
 async fn seed_row(rig: &Rig, name: &str, case: Case) {
     seed_row_with(rig, name, case, "restarted", |_| {}).await;
 }
 
-/// `seed_row` of execution `nonce`, edited by `change` before it is stored.
 async fn seed_row_with(
     rig: &Rig,
     name: &str,
@@ -123,7 +121,6 @@ fn hosted_record(rig: &Rig, name: &str, case: Case, nonce: &str) -> HostedExecut
     execution
 }
 
-/// Registers the channel by id alone, live and on disk, as a config without name or aliases does.
 fn unname(rig: &Rig, id: u64) {
     let yaml = format!(
         "server: {{}}\ncluster: {{instance_id: test-node}}\nagents:\n  - id: fixture\n    name: fixture\n    provider: claude\n    channels:\n      claude: {{id: '{id}', runtime: tui}}\n"
@@ -136,8 +133,6 @@ fn unname(rig: &Rig, id: u64) {
     std::fs::write(path, serde_yaml::to_string(&config).unwrap()).unwrap();
 }
 
-/// A restarted Herdr channel with no watcher yet, a queued head and the transcript `case` leaves;
-/// returns the reason presence settles on and whether the queue gate took the head.
 async fn drained(id: u64, case: Case, named: bool) -> (&'static str, bool) {
     let rig = Rig::new_on(
         crate::services::discord::make_shared_data_for_tests_with_storage,
@@ -147,7 +142,6 @@ async fn drained(id: u64, case: Case, named: bool) -> (&'static str, bool) {
     )
     .await;
     let channel = rig.channel;
-    // A restart restores no core session for a Herdr channel.
     rig.shared.core.lock().await.sessions.remove(&channel);
     let basis = if named { "s1e" } else { "unnamed" };
     if !named {
@@ -160,7 +154,6 @@ async fn drained(id: u64, case: Case, named: bool) -> (&'static str, bool) {
         Case::OtherNonce => admit_herdr_execution(&name, "another-execution"),
         _ => admit_herdr_execution(&name, "restarted"),
     }
-    // A retired or never created run leaves no binding; were it judged Bound it would read no turn.
     let _turn = if matches!(case, Case::Retired | Case::Missing) {
         crate::services::tui_o::turn_mode::TestConfirmation::new(id)
     } else {
@@ -248,8 +241,6 @@ async fn a_verified_parent_recovers_only_the_thread_own_admitted_execution_pg() 
     drop(hosts);
 }
 
-/// The reason presence settles on for the rig's channel, then whether the queue gate took the head
-/// of a two-item queue; the second item always stays.
 async fn settle_and_take(rig: &Rig, label: impl std::fmt::Debug) -> (&'static str, bool) {
     let (provider, channel, id) = (ProviderKind::Claude, rig.channel, rig.channel.get());
     let reason = settled_reason(&rig.shared, &provider, id).await;
@@ -274,8 +265,6 @@ async fn settle_and_take(rig: &Rig, label: impl std::fmt::Debug) -> (&'static st
     (reason, taken.is_some())
 }
 
-// Before a watcher claims it, only this node's admitted Bound Herdr run is judged on its transcript;
-// every other row keeps the Unbound answer.
 #[tokio::test(flavor = "current_thread")]
 async fn restarted_herdr_channel_drains_only_an_admitted_bound_run_without_a_watcher_pg() {
     let cases = [
@@ -352,7 +341,6 @@ fn the_next_quiet_supervisor_tick_sees_the_reconnected_run_without_input_pg() {
     });
 }
 
-/// Leaves the tmux markers an ended local run of `name` leaves behind.
 fn ended_markers(name: &str) {
     for (marker, value) in [
         ("host_kind", "tmux"),
@@ -368,14 +356,12 @@ fn ended_markers(name: &str) {
     }
 }
 
-/// One supervisor tick: the reading and its publication.
 async fn tick(rig: &Rig) -> crate::services::discord::turn_presence::activity::Observed {
     let reading = reading_now(&rig.shared, &ProviderKind::Claude, rig.channel).await;
     reading.publish_if_current(|| ()).await;
     reading.observed
 }
 
-/// The disconnected Legacy row a restart leaves for `name` on the rig's channel.
 async fn seed_legacy(rig: &Rig, name: &str) -> String {
     let (provider, id) = (ProviderKind::Claude, rig.channel.get());
     let key = adk_session::build_namespaced_session_key(&rig.shared.token_hash, &provider, &name);
@@ -410,7 +396,6 @@ async fn seed_legacy(rig: &Rig, name: &str) -> String {
     key
 }
 
-/// A Discord REST mock that answers `thread` as a public thread under `parent`; counts its reads.
 async fn thread_rest(
     thread: u64,
     parent: u64,
@@ -609,8 +594,6 @@ async fn restarted_channel_with_only_an_old_hosted_candidate_trace_reads_no_sess
     }
 }
 
-/// A thread with only a nameless history, registered only through its parent, stays on Hold
-/// when the parent read fails, and that read was attempted.
 #[tokio::test(flavor = "current_thread")]
 async fn restarted_thread_whose_parent_read_fails_keeps_hold_pg() {
     let id = 71_340_410;
@@ -621,7 +604,6 @@ async fn restarted_thread_whose_parent_read_fails_keeps_hold_pg() {
     rig.history(&name);
     unname(&rig, id + 1_000);
     ended_markers(&name);
-    // A message body where a channel is due: the parent read fails.
     let (log, _rest) =
         crate::services::discord::shared_state::test_rest::recording_mock(1, id).await;
     let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);

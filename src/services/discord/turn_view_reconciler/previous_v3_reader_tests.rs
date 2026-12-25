@@ -1,6 +1,5 @@
 use super::*;
 
-// Keep the previous reader executable to pin its handling of a newer persisted format.
 impl TurnViewReconciler {
     pub(super) fn load_persisted_target_v3(
         &self,

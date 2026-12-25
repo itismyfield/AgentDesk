@@ -1,22 +1,16 @@
-//! Native boot custody settles before this runtime opens any intake surface.
 use super::*;
 #[cfg(unix)]
 use crate::services::discord::turn_finalizer::native_prepare as settlement_boot;
 
-/// Retry interval while a native boot restore is held.
 #[cfg(unix)]
 const NATIVE_RESTORE_RETRY_INTERVAL: Duration = Duration::from_secs(5);
-/// Repeat interval of the held-restore warning.
 #[cfg(unix)]
 const NATIVE_RESTORE_WARN_INTERVAL: Duration = Duration::from_secs(60);
 
-/// One native boot preparation attempt.
 #[cfg(unix)]
 #[derive(Debug)]
 pub(super) enum NativeBoot {
     Ready,
-    /// Restore did not finish (e.g. "native control history busy"); part of it may be done,
-    /// and the next attempt re-reads history, custody and ledger to settle the rest.
     RestoreHeld(String),
     Refused(String),
 }
@@ -107,8 +101,6 @@ async fn reconnect(shared: &Arc<SharedData>, provider: &ProviderKind) -> bool {
     .is_ok()
 }
 
-/// Repeats `attempt` while restore is held, so a transient hold cannot drop the runtime and its
-/// gateway waiter; outcomes go to health. `true` once ready, `false` on refusal or shutdown.
 #[cfg(unix)]
 pub(super) async fn await_native_boot<F, Fut>(
     provider: &ProviderKind,
@@ -136,7 +128,6 @@ where
     let mut next_warning = began;
     loop {
         let outcome = attempt().await;
-        // An attempt that finished after the shutdown request starts nothing, even when ready.
         if stop_requested(&sigterm) {
             boot_sigterm::stop_before_start(shared, *sigterm.borrow());
             return false;

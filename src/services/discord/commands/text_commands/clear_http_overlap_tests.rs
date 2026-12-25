@@ -1,6 +1,3 @@
-//! A text `!clear` overlapping a forced HTTP cancel of the channel's Herdr execution: the clear
-//! discards the waiting input it finds once, and the cancel records only what its purge removed.
-
 use crate::services::discord::health::test_support::queued_for_process;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
@@ -24,8 +21,6 @@ use crate::services::turn_orchestrator::{Intervention, load_channel_pending_queu
 const CHANNEL: u64 = 6_772_301;
 const AUTH: &str = "c2-clear-overlap";
 
-/// Who goes first and where the first one is held while the other runs. The rig's pane vanishes
-/// at its first close and reads as a shell after a clear's recovery, so each side has its child.
 const HTTP_FIRST: [&str; 2] = ["http-first-before-postlude", "http-first-after-capture"];
 const CLEAR_FIRST: [&str; 1] = ["clear-first"];
 
@@ -40,8 +35,6 @@ fn input(id: u64, text: &str) -> Intervention {
     }
 }
 
-/// The rig's bound execution on a throwaway PG, a runtime registered for the HTTP route, and the
-/// text dispatcher over a recording Discord.
 struct Overlap {
     db: TestPostgresDb,
     pool: sqlx::PgPool,
@@ -52,7 +45,6 @@ struct Overlap {
     _switches: herdr::LiveSwitches,
 }
 
-/// The text dispatcher's side: a recording Discord and the context and data it runs on.
 struct Text {
     api: Recorder,
     ctx: serenity::Context,
@@ -117,7 +109,6 @@ impl Overlap {
         crate::server::routes::cancel_route_test_app(config, pool, registry, herdr::NODE)
     }
 
-    /// The forced cancel the HTTP route takes; the router is built per request.
     fn cancel(&self) -> impl std::future::Future<Output = (StatusCode, Value)> + use<> {
         let app = self.app();
         async move {
@@ -154,7 +145,6 @@ impl Overlap {
 }
 
 impl Text {
-    /// `!clear` through the text dispatcher: whether it was consumed and the replies it posted.
     async fn text_clear(&self) -> (bool, Vec<String>) {
         let mut message = serenity::Message::default();
         message.id = MessageId::new(CHANNEL + 2);
@@ -184,7 +174,6 @@ fn ids(queue: &[Intervention]) -> Vec<u64> {
     queue.iter().map(|item| item.message_id.get()).collect()
 }
 
-/// The count the clear's notice reports, `None` when it reports none.
 fn discarded_count(replies: &[String]) -> Option<usize> {
     let reply = replies
         .iter()
@@ -203,15 +192,12 @@ fn http_receipt(status: StatusCode, reply: &Value) -> BTreeSet<u64> {
     claimed.iter().filter_map(id).collect()
 }
 
-// A text `!clear` overlapping a forced HTTP cancel: the clear discards what it finds once, the
-// cancel records only what its purge removed, and no waiting input is lost or discarded twice.
 #[test]
 fn force_root_replaced_text_clear_overlap_pg() {
     let name = "force_root_replaced_text_clear_overlap_pg";
     overlap(&format!("{}::{name}", module_path!()), &HTTP_FIRST);
 }
 
-// The overlap above with the clear first, in its own child.
 #[test]
 fn force_root_replaced_text_clear_first_overlap_pg() {
     let name = "force_root_replaced_text_clear_first_overlap_pg";
@@ -232,7 +218,6 @@ fn overlap(path: &str, orders: &[&str]) {
     runtime.block_on(async {
         let mut rows = 0;
         for &order in orders {
-            // Each order starts from its own runtime root, so no earlier row's files carry over.
             let _root = crate::config::TestRuntimeRootGuard::new();
             let idle = order == "clear-first";
             let close = |(method, _): &(String, String)| method.ends_with(".close");
@@ -242,7 +227,6 @@ fn overlap(path: &str, orders: &[&str]) {
             let cleared = Arc::new(Mutex::new(None));
             let late = order != "clear-first";
             let (status, reply) = if idle {
-                // The clear holds the transition at its recovery's swap while the cancel arrives.
                 let (request, answered) = (node.cancel(), Arc::new(Mutex::new(None)));
                 let probe_answer = answered.clone();
                 root_replaced::BEFORE_CAS.with(|slot| {
@@ -256,7 +240,6 @@ fn overlap(path: &str, orders: &[&str]) {
                 let answer = answered.lock().unwrap().take();
                 answer.unwrap_or_else(|| panic!("{order}: the cancel ran inside the clear"))
             } else {
-                // The cancel holds its exclusion while the clear runs and later input arrives.
                 let (text, shared) = (node.text.clone(), node.shared.clone());
                 let probe_cleared = cleared.clone();
                 let hold = move || {
@@ -324,7 +307,6 @@ fn overlap(path: &str, orders: &[&str]) {
             );
             assert_eq!(discarded_count(&replies), Some(1), "{order}: {replies:?}");
             let closes = rig.writes().iter().filter(|w| close(w)).count() - closed_before;
-            // The rig's pane vanishes at its first close, so a later order may find it gone.
             let most = usize::from(order != "clear-first");
             assert!(closes <= most, "{order}: nothing closed twice: {closes}");
             let expected = match order {

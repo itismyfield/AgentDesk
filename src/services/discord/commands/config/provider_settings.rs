@@ -190,8 +190,6 @@ impl ProviderSettingsExt for SharedData {
     ) -> io::Result<()> {
         let local =
             crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
-        // The node of the execution this channel's setting reaches: a thread's own execution,
-        // never its parent's policy alone.
         use crate::services::session_host::host_decision::{HoldReason, HostDecision};
         let host = super::super::super::admin_host_guard::host_decision_of;
         match host(self, provider, channel_id.get()).await {

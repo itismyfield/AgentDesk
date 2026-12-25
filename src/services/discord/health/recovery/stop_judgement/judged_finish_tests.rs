@@ -1,6 +1,3 @@
-//! A stop's finish acts only on the turn it judged: a successor admitted between the judgement
-//! and the finish, or a finish the actor does not answer, leaves the channel's turn in place.
-
 use std::cell::RefCell;
 use std::future::Future;
 use std::pin::Pin;
@@ -27,7 +24,6 @@ thread_local! {
     static HOOKS: RefCell<Vec<(ChannelId, Hook)>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Runs `hook` once, the next time a name-lookup stop on `channel` has judged it.
 pub(crate) fn at<F>(channel: ChannelId, hook: impl FnOnce() -> F + Send + 'static)
 where
     F: Future<Output = ()> + Send + 'static,
@@ -83,7 +79,6 @@ impl Channel {
         }
     }
 
-    /// Waits until the stop raised the judged turn's cancel flag, then admits a successor.
     pub(crate) async fn admit_successor_after_cancel(&self) -> Successor {
         self.wait_judged_cancelled().await;
         admit_successor(&self.shared, self.channel).await
@@ -195,7 +190,6 @@ pub(crate) fn claude() -> ProviderKind {
     ProviderKind::Claude
 }
 
-/// A current-thread runtime on paused time, so a stop's three-second wait passes at once.
 pub(crate) fn run<F: Future>(future: F) -> F::Output {
     let mut runtime = tokio::runtime::Builder::new_current_thread();
     let runtime = runtime.enable_all().start_paused(true).build().unwrap();
@@ -235,7 +229,6 @@ fn a_stop_leaves_a_turn_admitted_after_the_judged_one_ended() {
             );
         }
 
-        // A finish the channel's actor does not answer clears nothing and keeps the turn.
         let fx = Channel::new(5_340_131_100).await;
         let target = fx.target();
         let stop = crate::services::turn_lifecycle::stop_turn_preserving_queue_without_cancel_event;
@@ -251,8 +244,6 @@ fn a_stop_leaves_a_turn_admitted_after_the_judged_one_ended() {
     });
 }
 
-// A stop whose judged turn was superseded reports the owner queue's waiting depth: the V2 front an
-// attempt carries is not waiting, and the empty V1 queue is not the one that owns the input.
 #[test]
 fn a_superseded_stop_reports_the_owner_queue_waiting_depth() {
     use crate::services::turn_orchestrator::{PendingQueueItem, v2_queue};
@@ -307,8 +298,6 @@ fn a_superseded_stop_reports_the_owner_queue_waiting_depth() {
     });
 }
 
-// A force-kill keeps a turn superseded during its wait: nothing of the successor's is cleared or
-// killed.
 #[test]
 fn a_force_kill_keeps_a_superseded_turn() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -342,8 +331,6 @@ fn c1_lookup_stop_keeps_runtime_when_live_receiver_drops_judgement_reply() {
     });
 }
 
-// The name-lookup stop leaves a successor and an unanswered finish in place.
-// A confirmed closed actor or an absent actor takes the existing offline cleanup.
 #[test]
 fn a_lookup_stop_finishes_only_the_turn_it_judged() {
     let _root = crate::config::TestRuntimeRootGuard::new();

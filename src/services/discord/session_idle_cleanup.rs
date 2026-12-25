@@ -61,7 +61,6 @@ pub async fn mark_session_disconnected_for_idle_cleanup<'a>(
     prior_status.is_some_and(|status| status != "disconnected")
 }
 
-// Old cards keep their captured-id delete and pointer CAS until the next user turn.
 const IDLE_RECAP_CLEAR_BUTTON_PREFIX: &str = "idle_recap:clear:";
 
 pub(super) fn content_looks_like_idle_recap_card(content: &str) -> bool {

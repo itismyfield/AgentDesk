@@ -1,6 +1,3 @@
-//! A row whose granted herdr server is gone or replaced: start the server, observe its policy,
-//! retire the old execution through the existing proofs, then wake the held queue.
-
 use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::{Duration, UNIX_EPOCH};
@@ -25,7 +22,6 @@ use crate::services::session_host::autostart::spawn::{self as autostart, Ensured
 use crate::services::session_host::{GrantedServer, PaneProvider, PaneReading, herdr_endpoints};
 use adk_failure_policy::{Disposition, Failure, RetryBudget, resolve};
 
-/// The channel's user_default endpoint, only when this node executes it.
 pub(in crate::services::discord) fn local_endpoint(
     shared: &SharedData,
     channel: u64,
@@ -35,7 +31,6 @@ pub(in crate::services::discord) fn local_endpoint(
     (local.as_deref() == Some(launch.execution_node.as_str())).then_some(launch)
 }
 
-/// Starts the channel's server if it is absent, without waiting.
 pub fn demand(shared: &SharedData, channel: u64) {
     if let Some(launch) = local_endpoint(shared, channel) {
         autostart::demand(&launch);
@@ -72,7 +67,6 @@ pub async fn canonical_lookup(
     hosted::load_hosted_execution_pg(pool, key).await
 }
 
-/// The nonce of a Bound row on `launch`, or of a Pending row there or with no pane yet.
 pub(in crate::services::discord) fn on_endpoint(
     row: &HostedObservation,
     launch: &HerdrLaunchEndpoint,
@@ -118,7 +112,6 @@ pub(in crate::services::discord) async fn granted_server(
     tokio::task::spawn_blocking(read).await.ok().flatten()
 }
 
-/// The endpoint's socket has no server, nothing else may start one, and this host may.
 pub(in crate::services::discord) async fn absent(launch: &HerdrLaunchEndpoint) -> bool {
     use adk_runtime::services::session_host::autostart::presence::{self, Presence};
     let socket = std::path::PathBuf::from(&launch.socket_addr);
@@ -137,7 +130,6 @@ struct Claim(u64);
 impl Claim {
     fn take(channel: u64) -> Option<Self> {
         let mut claimed = RECOVERING.lock().unwrap_or_else(PoisonError::into_inner);
-        // Built only once inserted: a refused one would drop, and so unlock, under this guard.
         claimed.insert(channel).then(|| Self(channel))
     }
 }
@@ -149,7 +141,6 @@ impl Drop for Claim {
     }
 }
 
-/// Consecutive failed recoveries per bot and channel, in memory only; a restart forgets them.
 static FAILURES: LazyLock<Mutex<HashMap<(String, u64), RecoveryFailures>>> =
     LazyLock::new(Default::default);
 
@@ -159,21 +150,16 @@ struct RecoveryFailures {
     capped: bool,
 }
 
-/// Failures in a row after which a channel stops asking until a success is observed.
 const FAILURE_CAP: u32 = 5;
 
 fn failures() -> std::sync::MutexGuard<'static, HashMap<(String, u64), RecoveryFailures>> {
     FAILURES.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// A recovery or the granted server answering clears the channel's failures and its cap.
 pub(in crate::services::discord) fn observed_success(shared: &SharedData, channel: u64) {
     failures().remove(&(shared.token_hash.clone(), channel));
 }
 
-/// One recovery per channel; a request while one runs is the same request. Held leaves the row,
-/// queue and hold file as they are; the queue's backstop asks again. A channel at the failure cap
-/// asks no more; its inputs stay behind the existing hold notice.
 pub(in crate::services::discord) fn request(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -186,7 +172,6 @@ pub(in crate::services::discord) fn request(
     let Some(claim) = Claim::take(channel.get()) else {
         return;
     };
-    // Failures are counted under the claim, so read under it the cap no recovery can still reach.
     let key = (shared.token_hash.clone(), channel.get());
     if failures().get(&key).is_some_and(|failures| failures.capped) {
         return;
@@ -215,7 +200,6 @@ pub(in crate::services::discord) fn request(
     });
 }
 
-/// Warns the failure and counts it while the recovery still holds its claim.
 fn recovery_failed(shared: &SharedData, provider: &ProviderKind, channel: ChannelId, error: &str) {
     tracing::warn!(
         provider = provider.as_str(),
@@ -354,7 +338,6 @@ async fn recover(
     }
 }
 
-/// The existing resolver for a Pending that never recorded a pane, under its own lease.
 async fn unplaced(
     shared: &SharedData,
     pool: &sqlx::PgPool,
@@ -381,8 +364,6 @@ async fn unplaced(
     }
 }
 
-/// A Pending whose pane was placed but never confirmed: it has no process to prove absent, so
-/// only a reboot after its launch context was made ends it, with its pane gone or a lone shell.
 async fn rebooted_pending(
     shared: &SharedData,
     pool: &sqlx::PgPool,

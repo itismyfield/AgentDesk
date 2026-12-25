@@ -1,10 +1,3 @@
-//! ```text
-//! runtime/discord_status_panel_orphans/<provider>/<token_hash>/<channel_id>.json
-//! ```
-//!
-//! Path resolution is split into `*_in_root` helpers so tests inject an explicit
-//! temp root instead of mutating the global `AGENTDESK_ROOT_DIR` env var.
-
 use super::subagent_events::{Event, read_events, terminal_status};
 use crate::services::agent_protocol::SubagentSummary;
 use crate::services::claude_tui::activity::ChildCompletion;
@@ -578,7 +571,6 @@ async fn edit_projection(
     }
 }
 
-/// Track a live status card for restart finalization through the orphan store.
 pub fn record_subagent_card(
     token_hash: &str,
     channel: u64,
