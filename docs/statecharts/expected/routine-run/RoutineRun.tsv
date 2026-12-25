@@ -7,6 +7,10 @@ routine-run/RoutineRunFailedNoticeBlocks.cfg	RoutineRun	FailedNoticeKeepsSubmitE
 routine-run/RoutineRunLateSubmit.cfg	RoutineRun	WakeSubmitsBeforeExpiry	-
 routine-run/RoutineRunPostStartsTurn.cfg	RoutineRun	NoticeNeverAdmits,NoDuplicateInput	-
 routine-run/RoutineRunPrimaryFallback.cfg	RoutineRun	ReceiptHasExpectedTarget	-
+routine-run/RoutineRunReconcileBefore.cfg	RoutineRun	NoUnreadyDueClaim	-
+routine-run/RoutineRunReconcileFixed.cfg	RoutineRun	-	-
+routine-run/RoutineRunReconcileScreenBefore.cfg	RoutineRun	NoUnreadyResumeClaim	-
+routine-run/RoutineRunReconcileScreenFixed.cfg	RoutineRun	-	-
 routine-run/RoutineRunRefusalConsumesProgress.cfg	RoutineRun	NoProgressBeforeCompletion,CheckpointCommitted	-
 routine-run/RoutineRunResend.cfg	RoutineRun	NoDuplicateInput	-
 routine-run/RoutineRunScreenFixed.cfg	RoutineRun	-	-
