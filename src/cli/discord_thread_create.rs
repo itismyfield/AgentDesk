@@ -6,8 +6,8 @@ use std::{fs, path::PathBuf};
 #[cfg(all(test, unix))]
 use super::discord_thread_create_lock::ensure_secure_lock_directory;
 
+use crate::services::discord::http::ArchivedPublicPage;
 use poise::serenity_prelude as serenity;
-use serde::Deserialize;
 use serde_json::{Value, json};
 use unicode_normalization::UnicodeNormalization;
 
@@ -235,16 +235,6 @@ async fn archived_public_page(
             "decode archived public threads under {parent_id}: {err}; creation was not attempted"
         )
     })
-}
-
-/// Archived-list responses require `has_more`. Serenity's shared
-/// `ThreadsData` model defaults that field because the active-thread endpoint
-/// omits it; using that model here would turn a malformed/partial archived
-/// response into a conclusive miss and permit a duplicate create.
-#[derive(Debug, Deserialize)]
-struct ArchivedPublicPage {
-    threads: Vec<serenity::GuildChannel>,
-    has_more: bool,
 }
 
 async fn find_existing_thread(

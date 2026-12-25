@@ -140,6 +140,7 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
   const {
     addCustomAgent,
     checkProviders,
+    chooseAgentKind,
     fetchChannels,
     generateAiPrompt,
     handleComplete,
@@ -356,6 +357,7 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
       draftNoticeVisible={draftNoticeVisible}
       error={error}
       expandedAgent={expandedAgent}
+      chooseAgentKind={chooseAgentKind}
       generateAiPrompt={generateAiPrompt}
       generatingPrompt={generatingPrompt}
       goToStep={goToStep}

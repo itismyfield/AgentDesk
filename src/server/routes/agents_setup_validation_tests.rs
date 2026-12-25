@@ -413,6 +413,10 @@ async fn agents_read_omits_retired_departments_pg() {
         fields.remove("prompt_content"),
         Some(json!("Dept Agent prompt"))
     );
+    assert_eq!(
+        fields.remove("secretary_answers"),
+        Some(json!(["", "", "", "", ""]))
+    );
     assert_eq!(agent, &detail["agent"]);
     assert_eq!(agent["cli_provider"], agent["provider"]);
     assert_eq!(agent["discord_channel_cdx"], "987654321098765432");
