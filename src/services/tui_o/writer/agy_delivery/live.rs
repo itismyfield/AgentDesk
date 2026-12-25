@@ -43,6 +43,7 @@ fn speech_cards(ordinal: usize, body_offset: usize, text: &str) -> Vec<RenderedA
         .enumerate()
         .map(|(index, (payload, _))| RenderedActivity {
             ordinal,
+            tool_end: None,
             piece: SPEECH_PIECE + index,
             body_offset,
             payload,
@@ -353,6 +354,11 @@ impl<'a> LiveReplay<'a> {
             .as_ref()
             .expect("open live journal");
         CardChanges {
+            tool_ends: live
+                .cards
+                .iter()
+                .filter_map(|c| Some((c.ordinal, c.tool_end?)))
+                .collect(),
             hidden_through: live.hidden_through,
             posted: self.posted_speech(),
             images: live
@@ -473,11 +479,13 @@ impl<'a> LiveReplay<'a> {
             }
             if let Some(pending) = &old.pending {
                 let desired = (pending.payload != write.payload).then_some(write.payload);
-                if old.desired == desired {
+                if old.desired == desired && old.tool_end == activity.tool_end {
                     return Ok(Progress::Complete);
                 }
                 return self.commit(|state| {
-                    state.live.as_mut().expect("open live journal").cards[index].desired = desired;
+                    let card = activity_card(state, index);
+                    card.desired = desired;
+                    card.tool_end = activity.tool_end;
                 });
             }
             if old.payload == write.payload {
@@ -487,10 +495,14 @@ impl<'a> LiveReplay<'a> {
         self.commit(|state| {
             let live = state.live.as_mut().expect("open live journal");
             match card {
-                Some(index) => live.cards[index].pending = Some(write),
+                Some(index) => {
+                    live.cards[index].tool_end = activity.tool_end;
+                    live.cards[index].pending = Some(write);
+                }
                 None => live.cards.push(Card {
                     image,
                     ordinal: activity.ordinal,
+                    tool_end: activity.tool_end,
                     piece: activity.piece,
                     body_offset: activity.body_offset,
                     payload: String::new(),
@@ -868,7 +880,7 @@ impl<'a> LiveReplay<'a> {
                 .is_none_or(|receipt| receipt.bot == *bot)
         }) else {
             if !required {
-                return self.discard_translation(index);
+                return self.finish_edits(index);
             }
             if card.receipt.is_none() && pending.attempt != Attempt::Prepared {
                 return held(false, "attempt_bot_unverified");
@@ -894,9 +906,9 @@ impl<'a> LiveReplay<'a> {
                 .await;
             match edited {
                 Ok(Some(message)) => message,
-                Err(Error::Unconfirmed(_)) if !required => return self.discard_translation(index),
+                Err(Error::Unconfirmed(_)) if !required => return self.finish_edits(index),
                 Ok(None) if self.cards()[index].pending.is_none() => {
-                    return self.discard_translation(index);
+                    return Ok(Progress::Complete);
                 }
                 Ok(None) => {
                     return Ok(Progress::Held(
@@ -1014,10 +1026,11 @@ impl<'a> LiveReplay<'a> {
         })
     }
 
-    fn discard_translation(&mut self, index: usize) -> Result<Progress, Error> {
+    fn finish_edits(&mut self, index: usize) -> Result<Progress, Error> {
         self.commit(|state| {
             let card = activity_card(state, index);
             card.pending = None;
+            card.desired = None;
             card.translated_payload = Some(card.payload.clone());
         })?;
         Ok(Progress::Complete)
@@ -1044,13 +1057,12 @@ impl<'a> LiveReplay<'a> {
             return Ok(Some(message));
         }
         let prior = self.cards()[index].pending.clone();
-        if current != Some(hash_echo(&previous.payload)) {
-            return Ok(None);
-        }
-        if prior
-            .as_ref()
-            .is_some_and(|write| write.attempt != Attempt::Prepared)
+        if current != Some(hash_echo(&previous.payload))
+            || prior
+                .as_ref()
+                .is_some_and(|write| write.attempt != Attempt::Prepared)
         {
+            self.finish_edits(index)?;
             return Ok(None);
         }
         let request = guarded(
@@ -1119,6 +1131,7 @@ fn publication(pinned: bool, hidden: Option<usize>, ordinal: usize, show: bool) 
 }
 
 pub(super) struct CardChanges {
+    tool_ends: HashMap<usize, usize>,
     hidden_through: Option<usize>,
     posted: BTreeSet<usize>,
     images: HashSet<String>,
@@ -1145,7 +1158,10 @@ impl CardChanges {
                 else {
                     return false;
                 };
-                if *previous == activity.payload {
+                let extended = activity
+                    .tool_end
+                    .is_some_and(|end| self.tool_ends.insert(activity.ordinal, end) != Some(end));
+                if !extended && *previous == activity.payload {
                     return false;
                 }
                 previous.clone_from(&activity.payload);
@@ -1182,21 +1198,29 @@ pub(super) fn visible_cards(
             )
         ))
     );
-    let cards = output.render_with_speech(finished, &known.posted, |ordinal, end, text| {
+    let visible = |display: Display| {
+        tool_card_switch::effective(display.global_enabled(), &display.status(root, channel))
+    };
+    let (tools, thoughts) = (visible(Display::Tool), visible(Display::Thinking));
+    let join = |first, next| {
+        known.tool_ends.get(&first).is_some_and(|end| next <= *end)
+            || (tools
+                && known.hidden_through.is_none_or(|end| first > end)
+                && known.seen.get(&(first, 0)) != Some(&None)
+                && !known.seen.contains_key(&(next, 0)))
+    };
+    let cards = output.render_with_speech(finished, &known.posted, join, |ordinal, end, text| {
         speech_cards(ordinal, end, &render_speech(output, text).0)
     });
     if cards.is_empty() {
         return Vec::new();
     }
-    let visible = |display: Display| {
-        tool_card_switch::effective(display.global_enabled(), &display.status(root, channel))
-    };
-    let (tools, thoughts) = (visible(Display::Tool), visible(Display::Thinking));
     use super::super::tool_images::{ImageBody, image_label};
     let mut visible = Vec::new();
     for activity in cards {
         let RenderedActivity {
             ordinal,
+            tool_end,
             piece,
             body_offset,
             ..
@@ -1212,39 +1236,45 @@ pub(super) fn visible_cards(
         if piece != 0 {
             continue;
         }
-        let Activity::Tool(id) = &output.activity[ordinal].1 else {
-            continue;
-        };
-        for (index, image) in output.tools[id].images.iter().enumerate() {
-            let ImageBody::Inline {
-                media_type,
-                sha256,
-                bytes,
-            } = &image.body
-            else {
+        for ordinal in ordinal..=tool_end.unwrap_or(ordinal) {
+            let Activity::Tool(id) = &output.activity[ordinal].1 else {
                 continue;
             };
-            let Some((filename, payload)) = image_label(media_type, sha256) else {
+            let Some(tool) = output.tools.get(id).filter(|t| t.visible()) else {
                 continue;
             };
-            if !known.images.insert(sha256.clone()) {
-                continue;
+            for (index, image) in tool.images.iter().enumerate() {
+                let ImageBody::Inline {
+                    media_type,
+                    sha256,
+                    bytes,
+                } = &image.body
+                else {
+                    continue;
+                };
+                let Some((filename, payload)) = image_label(media_type, sha256) else {
+                    continue;
+                };
+                if !known.images.insert(sha256.clone()) {
+                    continue;
+                }
+                visible.push(VisibleCard {
+                    show: true,
+                    thought: false,
+                    activity: RenderedActivity {
+                        ordinal,
+                        tool_end: None,
+                        piece: index + 1,
+                        body_offset,
+                        payload,
+                    },
+                    image: Some(CardImage {
+                        key: sha256.clone(),
+                        filename,
+                        data: STANDARD.encode(bytes),
+                    }),
+                });
             }
-            visible.push(VisibleCard {
-                show: true,
-                thought: false,
-                activity: RenderedActivity {
-                    ordinal,
-                    piece: index + 1,
-                    body_offset,
-                    payload,
-                },
-                image: Some(CardImage {
-                    key: sha256.clone(),
-                    filename,
-                    data: STANDARD.encode(bytes),
-                }),
-            });
         }
     }
     visible
