@@ -144,7 +144,7 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
         if local_command.pending() && tail.end == End::None && (tail.activity > 0 || start > 0) {
             local_command = LocalCommand::default();
         }
-        if local_end || local_output(row) {
+        if local_end || row.local_output() {
             control_end = offset;
         }
         let step = compaction.step(row);
@@ -267,16 +267,6 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
     }
     tail.control_end = control_end;
     Some(tail)
-}
-
-fn local_output(row: ClaudeRecord<'_>) -> bool {
-    row.kind == Kind::User
-        && row.content.as_str().is_some_and(|text| {
-            let text = text.trim_start();
-            ["<local-command-stdout>", "<local-command-stderr>"]
-                .iter()
-                .any(|tag| text.starts_with(tag))
-        })
 }
 
 pub(super) fn turn_failed(path: &Path, opener: u64, terminal: u64, native: &str) -> Option<bool> {

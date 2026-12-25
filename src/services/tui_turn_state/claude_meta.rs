@@ -214,9 +214,13 @@ fn scan_compactions(records: &[Value]) -> (Vec<bool>, CompactionScan) {
     let mut scan = CompactionScan::default();
     let mut start: usize = 0;
     let mut closed = vec![false; records.len()];
+    let by_hand = |opened: &Value| {
+        opened["compactMetadata"]["trigger"] == "manual"
+            || local_caveat(ClaudeRecord::new(opened).user_text())
+    };
     for (index, row) in records.iter().map(ClaudeRecord::new).enumerate() {
         match compaction.step(row) {
-            CompactionStep::Broken if records[start]["compactMetadata"]["trigger"] == "manual" => {
+            CompactionStep::Broken if by_hand(&records[start]) => {
                 scan.floor = index;
                 scan.manual = false;
             }
@@ -258,8 +262,10 @@ pub(crate) enum IdleCompaction {
     Summary {
         manual: bool,
     },
+    Caveat,
     Command {
         prompt: Value,
+        compact: bool,
     },
     Quiet {
         after_mode: bool,
@@ -267,6 +273,12 @@ pub(crate) enum IdleCompaction {
 }
 
 const COMPACT: &str = "<command-name>/compact</command-name>";
+
+const COMMAND: &str = "<command-name>/";
+
+fn local_caveat(text: &str) -> bool {
+    text.starts_with("<local-command-caveat>") && text.ends_with("</local-command-caveat>")
+}
 
 fn compact_stdout(text: &str) -> bool {
     text.strip_prefix("<local-command-stdout>")
@@ -283,9 +295,9 @@ impl IdleCompaction {
         let text = row.user_text();
         row.kind == Kind::User
             && (row.compact_summary
-                || text.starts_with(COMPACT)
+                || text.starts_with(COMMAND)
                 || text.starts_with("<local-command-caveat>")
-                || compact_stdout(text))
+                || row.local_output())
     }
 
     pub(crate) fn step(&mut self, row: ClaudeRecord<'_>) -> CompactionStep {
@@ -301,6 +313,10 @@ impl IdleCompaction {
                 };
                 Step::Open
             }
+            Self::Outside | Self::Quiet { .. } if local_caveat(text) => {
+                *self = Self::Caveat;
+                Step::Open
+            }
             Self::Outside => Step::Outside,
             Self::Boundary { manual } if row.kind == Kind::User && row.compact_summary => {
                 *self = Self::Summary { manual: *manual };
@@ -310,20 +326,24 @@ impl IdleCompaction {
                 *self = Self::Outside;
                 Step::Closed
             }
-            Self::Summary { manual: true }
-                if text.starts_with("<local-command-caveat>")
-                    && text.ends_with("</local-command-caveat>") =>
-            {
-                Step::Inside
-            }
+            Self::Summary { manual: true } if local_caveat(text) => Step::Inside,
             Self::Summary { manual: true } if text.starts_with(COMPACT) => {
                 *self = Self::Command {
                     prompt: row.raw["promptId"].clone(),
+                    compact: true,
                 };
                 Step::Inside
             }
-            Self::Command { prompt }
-                if compact_stdout(text)
+            Self::Caveat if text.starts_with(COMMAND) => {
+                *self = Self::Command {
+                    prompt: row.raw["promptId"].clone(),
+                    compact: false,
+                };
+                Step::Inside
+            }
+            Self::Command { prompt, compact }
+                if row.local_output()
+                    && (!*compact || compact_stdout(text))
                     && (prompt.is_null()
                         || row.raw["promptId"].is_null()
                         || *prompt == row.raw["promptId"]) =>
@@ -337,7 +357,7 @@ impl IdleCompaction {
                 *after_mode = row.kind == Kind::Mode;
                 Step::Quiet
             }
-            Self::Boundary { .. } | Self::Summary { .. } | Self::Command { .. }
+            Self::Boundary { .. } | Self::Summary { .. } | Self::Caveat | Self::Command { .. }
                 if row.kind != Kind::User && row.bookkeeping() =>
             {
                 Step::Inside
@@ -458,6 +478,12 @@ impl<'a> ClaudeRecord<'a> {
         } else {
             ""
         }
+    }
+
+    pub(crate) fn local_output(self) -> bool {
+        ["<local-command-stdout>", "<local-command-stderr>"]
+            .iter()
+            .any(|tag| self.user_text().starts_with(tag))
     }
 
     fn idle_compaction_notice(self) -> bool {
