@@ -172,7 +172,7 @@ fn an_inject_header_is_neither_a_relayed_prompt_nor_a_machine_event() {
     let inject = |nonce: &str, body: &str| {
         let frame = plain_inject("", "100000000000000072", "0hbujang", nonce, body);
         let who = ("claude", "inject-pane", nonce, "100000000000000072");
-        history::register(who, transcript.path(), 0, &frame).unwrap();
+        history::v2::seed_old_entry(who, transcript.path(), 0, &frame).unwrap();
         frame
     };
     let quoting = inject("abcdef12", "see [User: bob (ID: 5)] above");
@@ -197,7 +197,7 @@ fn context_prefixed_relays_do_not_inherit_a_plain_frames_injection_history() {
     assert!(is_discord_relayed_user_prompt(&plain));
     assert_eq!(observe(&plain), PromptObservation::Ignored);
 
-    history::register(
+    history::v2::seed_old_entry(
         ("claude", pane, "abcdef12", "7"),
         transcript.path(),
         0,

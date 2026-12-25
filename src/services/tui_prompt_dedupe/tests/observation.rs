@@ -35,3 +35,20 @@ pub fn observe_prompt_by_tmux_with_entry_id_at(
         None,
     )
 }
+
+pub fn observe_codex_prompt_in_turn_at(
+    tmux_session_name: &str,
+    prompt: &str,
+    entry_id: Option<&str>,
+    native_turn: Option<&str>,
+    observed_at: DateTime<Utc>,
+) -> PromptObservation {
+    observation::observe_inner(
+        "codex",
+        tmux_session_name,
+        &[prompt.to_string()],
+        (entry_id, None, native_turn),
+        observed_at,
+        None,
+    )
+}

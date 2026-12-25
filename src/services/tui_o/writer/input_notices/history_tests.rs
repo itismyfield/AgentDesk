@@ -35,7 +35,7 @@ fn an_unreadable_history_holds_a_recorded_tagged_frame_on_both_readers() {
     let transcript = tempfile::NamedTempFile::new().unwrap();
     let frame = human_frame::plain_inject("d", "733201", "ann", "abcdef12", "continue");
     let owner = ("claude", "notice-test-pane", "abcdef12", "733201");
-    history::register(owner, transcript.path(), 0, &frame).unwrap();
+    history::v2::seed_old_entry(owner, transcript.path(), 0, &frame).unwrap();
     let file = crate::config::runtime_root()
         .unwrap()
         .join("runtime/injected_frames.json");
@@ -101,7 +101,7 @@ fn a_quoted_idle_header_after_another_header_keeps_the_notice() {
     let transcript = tempfile::NamedTempFile::new().unwrap();
     let recorded = human_frame::plain_inject("d", "7", "ann", "abcdef12", quote);
     let owner = ("claude", "notice-test-pane", "abcdef12", "7");
-    history::register(owner, transcript.path(), 0, &recorded).unwrap();
+    history::v2::seed_old_entry(owner, transcript.path(), 0, &recorded).unwrap();
     let held = project(
         &mut Projection::for_tests(),
         &record("recorded-native", &recorded),
@@ -118,7 +118,7 @@ fn replayed_attachment_with_a_recorded_suffix_emits_no_direct_input_notice() {
     let transcript = tempfile::NamedTempFile::new().unwrap();
     let plain = human_frame::idle("ann", "7", "same body");
     let owner = ("claude", "notice-test-pane", "abcdef12", "7");
-    history::register(owner, transcript.path(), 0, &plain).unwrap();
+    history::v2::seed_old_entry(owner, transcript.path(), 0, &plain).unwrap();
     let replay = record(
         "old-photo",
         &format!("[File uploaded] photo.png → /tmp/photo.png (24 bytes)\n{plain}"),

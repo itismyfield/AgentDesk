@@ -285,7 +285,7 @@ class Measurement:
                                  head=args.head, sha256=args.binary_sha256))
         self.verify()
         metrics = sample["metrics"]
-        if (type(metrics) is not dict or set(metrics) != {"activation_ns", "decode_ns", "owned_ns", "append_ns", "notice_ns", "queue_ns"}
+        if (type(metrics) is not dict or set(metrics) != {"activation_ns", "decode_ns", "owned_ns", "notice_ns", "queue_ns"}
                 or any(type(value) is not int or value < 0 for value in metrics.values())):
             raise InstanceError("invalid sample")
         lines = []

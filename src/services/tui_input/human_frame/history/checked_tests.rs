@@ -58,7 +58,7 @@ fn checked_observation_preserves_receipts_and_logical_session() {
     let logical = "AgentDesk-claude-checked-owner";
     let frame = super::super::idle("ann", "720101", "next request");
     let prompts = [frame.clone()];
-    register(
+    v2::seed_old_entry(
         ("claude", logical, "attempt", "720101"),
         native.path(),
         0,
@@ -69,17 +69,7 @@ fn checked_observation_preserves_receipts_and_logical_session() {
         observed_attempt_checked("claude", logical, &prompts, None),
         Ok(ObservedAttempt::Pending)
     ));
-    assert_eq!(
-        receipt(
-            "attempt",
-            native.path(),
-            0,
-            "user",
-            Some("native-row"),
-            &frame
-        ),
-        Some(true)
-    );
+    v2::seed_old_receipt("attempt", "user", "native-row").unwrap();
     assert!(matches!(
         observed_attempt_checked("claude", logical, &prompts, Some("native-row")),
         Ok(ObservedAttempt::Known(id)) if id == "attempt"
@@ -256,54 +246,27 @@ fn checked_observation_materializes_only_matching_history_before_judging_rows() 
 }
 
 #[test]
-fn checked_observation_keeps_append_suffix_and_receipt_until_file_replacement() {
+fn an_old_append_entry_stays_ours_by_its_exact_frame_until_and_after_its_row() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("native.jsonl");
-    std::fs::write(&file, "").unwrap();
-    let frame = "[User: ann (ID: 7)] suffix";
-    let prompt = format!("draft\n{frame}");
-    let session = "append-checked";
-    append::register(
-        (session, "appended", "7"),
-        &file,
-        0,
-        frame,
-        "target",
-        None,
-        true,
-    )
-    .unwrap();
-    let observe = |row: &str| {
-        observed_attempt_checked("codex", session, std::slice::from_ref(&prompt), Some(row))
-            .unwrap()
+    let native = tempfile::NamedTempFile::new().unwrap();
+    let (session, frame) = ("append-checked", "[User: ann (ID: 7)] queued");
+    v2::seed_old_entry(("codex", session, "appended", "7"), native.path(), 0, frame).unwrap();
+    let observe = |append: serde_json::Value, row: &str| {
+        let file = path().unwrap();
+        let mut history = v2::Registry::at(file.clone()).json().unwrap();
+        history["passive"][0]["entry"]["append"] = append;
+        std::fs::write(&file, history.to_string()).unwrap();
+        observed_attempt_checked("codex", session, &[frame.into()], Some(row)).unwrap()
     };
-    assert!(matches!(observe("row"), ObservedAttempt::Pending));
-    for (provider, owner) in [("claude", session), ("codex", "other")] {
-        let mut materialized = 0;
-        assert!(matches!(
-            observed_at_checked(
-                path(),
-                provider,
-                owner,
-                std::slice::from_ref(&prompt),
-                None,
-                || materialized += 1
-            ),
-            Ok(ObservedAttempt::None)
-        ));
-        assert_eq!(materialized, 0);
-    }
-    let record = serde_json::json!({"type":"event_msg","payload":{"type":"item_completed",
-        "item":{"type":"UserMessage","id":"row","content":[{"type":"text","text":prompt}]}}});
-    std::fs::write(&file, format!("{record}\n")).unwrap();
-    append::bind_record(session, &file, 0, &record).unwrap();
-    assert!(matches!(observe("row"), ObservedAttempt::Known(id) if id == "appended"));
-    assert!(matches!(observe("other"), ObservedAttempt::Pending));
-    #[cfg(unix)]
-    {
-        std::fs::rename(&file, dir.path().join("old")).unwrap();
-        std::fs::write(&file, format!("{record}\n")).unwrap();
-        assert!(matches!(observe("row"), ObservedAttempt::None));
-    }
+    let mut append = serde_json::json!({"frame_bytes": frame.len(), "separator": false,
+        "target_turn": "target", "message_id": 1, "admission": "admitted", "decision": null,
+        "incarnation": {"generation": null, "nonce": null, "session": null}, "receipt": null});
+    assert!(matches!(
+        observe(append.clone(), "row"),
+        ObservedAttempt::Pending
+    ));
+    append["receipt"] =
+        serde_json::json!({"row": "row", "start": 0, "prompt_hash": "hash", "turn": null});
+    v2::seed_old_receipt("appended", "codex", "row").unwrap();
+    assert!(matches!(observe(append, "row"), ObservedAttempt::Known(id) if id == "appended"));
 }

@@ -210,7 +210,6 @@ impl Registry {
         &self,
         cache: &mut Cache,
         pending: &mut PendingPublication,
-        keyless: bool,
     ) -> Result<bool, String> {
         use crate::services::discord::runtime_store::{
             AtomicWriteContext,
@@ -247,40 +246,17 @@ impl Registry {
             }
         };
         let candidate = blake3::hash(raw.as_bytes());
-        #[cfg(windows)]
-        let previous_generation = !stage.retired.is_empty();
-        let publish = || {
-            critical_publish_status(
-                &self.path,
-                &raw,
-                AtomicWriteContext::new("injected_frames_v2"),
-            )
-        };
-        #[cfg(windows)]
-        let published = if keyless {
-            crate::services::discord::runtime_store::durable_publish::publish_keyless_history(
-                &self.path, &raw,
-            )
-        } else {
-            publish()
-        };
-        #[cfg(not(windows))]
-        let published = publish();
-        if published.as_ref().is_ok_and(|status| {
-            *status == FlushStatus::Flushed || keyless && *status == FlushStatus::UnflushedPlatform
-        }) {
+        let published = critical_publish_status(
+            &self.path,
+            &raw,
+            AtomicWriteContext::new("injected_frames_v2"),
+        );
+        if matches!(
+            published,
+            Ok(FlushStatus::Flushed | FlushStatus::UnflushedPlatform)
+        ) {
             cache.published(stage.head, candidate)?;
-            #[cfg(not(windows))]
-            if published == Ok(FlushStatus::Flushed) {
-                journal::retire_files(stage.retired);
-            }
-            #[cfg(windows)]
-            if keyless {
-                journal::retire_files(stage.retired);
-                if previous_generation {
-                    cache.reap_orphans(&self.path);
-                }
-            }
+            journal::retire_files(stage.retired);
             return Ok(true);
         }
         cache.clear();
