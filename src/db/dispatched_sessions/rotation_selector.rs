@@ -25,25 +25,6 @@ pub async fn move_provider_selector_pg(
     .map_err(|error| format!("move session #{session_row_id} provider selector: {error}"))
 }
 
-pub(super) async fn set_selector(
-    executor: impl sqlx::PgExecutor<'_>,
-    session_row_id: i64,
-    session: &str,
-) -> sqlx::Result<()> {
-    sqlx::query(
-        "UPDATE sessions
-         SET claude_session_id = $2, raw_provider_session_id = $2,
-             claude_session_id_recorded_at = NOW()
-         WHERE id = $1
-           AND (claude_session_id, raw_provider_session_id) IS DISTINCT FROM ($2, $2)",
-    )
-    .bind(session_row_id)
-    .bind(session)
-    .execute(executor)
-    .await
-    .map(drop)
-}
-
 pub async fn store_provider_selector_pg(
     pool: &PgPool,
     session_key: &str,
@@ -75,7 +56,9 @@ pub async fn store_provider_selector_pg(
     if cleared {
         return Ok(false);
     }
-    set_selector(&mut *tx, id, session).await.map_err(failed)?;
+    super::hosted_execution::set_selector(&mut *tx, id, session)
+        .await
+        .map_err(failed)?;
     tx.commit().await.map_err(failed)?;
     Ok(true)
 }
