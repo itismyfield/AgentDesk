@@ -1004,7 +1004,7 @@ fn effort_suggestions_and_command_agree_on_each_codex_model_pg() {
         let said = rig.effort(&data, "ultra").await;
         assert_eq!(
             said,
-            "effort를 바꾸지 않았습니다: 현재 채널 모델은 effort `ultra`를 지원하지 않습니다. 모델은 그대로 유지됩니다."
+            "effort를 바꾸지 않았습니다: 현재 채널 모델이 지원하지 않는 effort입니다: `ultra`. 모델은 그대로 유지됩니다."
         );
         assert_eq!(effort_state(&data).await, (None, None));
         let model = data

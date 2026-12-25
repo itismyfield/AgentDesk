@@ -180,16 +180,19 @@ pub enum LiveSetting {
 
 pub struct SettingRequest<'a> {
     pub setting: LiveSetting,
+    pub channel_model: Option<&'a str>,
     pub logical_key: &'a str,
     pub provider_session: &'a str,
     pub current: &'a dyn Fn() -> Result<(), String>,
     pub timeout: Duration,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingApplied {
     pub setting: LiveSetting,
     pub changed: bool,
+    pub relaunch: Option<String>,
+    pub note: String,
 }
 
 pub struct CreateSpec<'a> {
