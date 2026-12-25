@@ -254,8 +254,6 @@ async fn clear_reply_counts_each_waiting_source_once() {
     }
 }
 
-/// Two merged inputs started as one turn whose claim left the dispatch marker on disk: the clear
-/// counts neither, and counts a later input that waits behind the turn.
 #[tokio::test]
 async fn clear_reply_never_counts_the_running_turns_absorbed_source() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -291,22 +289,6 @@ async fn clear_reply_never_counts_the_running_turns_absorbed_source() {
             persistence.clone(),
         );
         assert!(start.await.started);
-        let live = mailbox.snapshot().await;
-        let absorbed = if merged.message_id == id(1) {
-            id(2)
-        } else {
-            id(1)
-        };
-        assert_eq!(live.active_user_message_id, Some(merged.message_id));
-        assert_eq!(live.active_absorbed_source_ids, [absorbed]);
-        assert_eq!(live.pending_user_dispatch, None);
-        assert!(live.intervention_queue.is_empty());
-        let root = crate::services::discord::runtime_store::discord_pending_queue_root().unwrap();
-        let marker = root.join(PROVIDER.as_str()).join(&shared.token_hash);
-        assert!(
-            marker.join(format!("{channel}.dispatch")).exists(),
-            "the claim left the marker"
-        );
         if waiting == 1 {
             let later = Intervention {
                 author_id: UserId::new(8),

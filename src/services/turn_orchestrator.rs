@@ -2508,6 +2508,83 @@ mod actor_hydrate_regression_tests {
         }
     }
 
+    #[test]
+    fn claimed_merged_head_is_not_restored_by_an_unrelated_enqueue() {
+        let (_lock, _tmp, _env_guard) = locked_root();
+        run_async(async {
+            let channel = ChannelId::new(8_997_101);
+            let f = OrderFixture::new(channel.get(), "claimed-merged");
+            for id in [101, 102] {
+                let mut item = make_intervention(id, &format!("input {id}"), Instant::now());
+                item.merge_consecutive = true;
+                assert!(f.handle.enqueue(item, f.persistence.clone()).await.enqueued);
+            }
+            let taken = f.handle.take_next_soft(f.persistence.clone()).await;
+            let head = taken.intervention.unwrap();
+            let _lease = taken.dispatch_lease.unwrap();
+            assert_eq!(head.message_id, MessageId::new(102));
+            assert_eq!(
+                head.source_message_ids,
+                [MessageId::new(101), MessageId::new(102)]
+            );
+            ChannelMailboxRegistry::fail_next_marker_settle(channel);
+            assert!(f.claim(head.message_id).await);
+            f.enqueue(MessageId::new(103)).await;
+
+            let (disk, _) = load_channel_pending_queue_checked(
+                &f.persistence.provider,
+                &f.persistence.token_hash,
+                channel,
+            )
+            .unwrap();
+            let ids: Vec<_> = disk.iter().map(|item| item.message_id.get()).collect();
+            assert_eq!(ids, [103]);
+        });
+    }
+
+    #[test]
+    fn cancelled_return_is_not_recovered_from_a_failed_marker_removal() {
+        let (_lock, _tmp, _env_guard) = locked_root();
+        run_async(async {
+            let channel = ChannelId::new(8_997_201);
+            let f = OrderFixture::new(channel.get(), "cancelled-return");
+            let id = MessageId::new(201);
+            f.enqueue(id).await;
+            let taken = f.handle.take_next_soft(f.persistence.clone()).await;
+            let lease = taken.dispatch_lease.unwrap();
+            ChannelMailboxRegistry::fail_next_marker_settle(channel);
+            let returned = f
+                .handle
+                .restore_dequeued_head(
+                    taken.intervention.unwrap(),
+                    f.persistence.clone(),
+                    lease.clone(),
+                )
+                .await;
+            assert!(returned.enqueued && returned.persistence_error.is_none());
+            drop(lease);
+            let cancelled = f
+                .handle
+                .cancel_queued_primary_message(
+                    QueuedCancelTarget::SingleSelection(id),
+                    f.persistence.clone(),
+                )
+                .await;
+            assert!(cancelled.removed.is_some() && cancelled.persistence_error.is_none());
+            let (disk, _) = load_channel_pending_queue_checked(
+                &f.persistence.provider,
+                &f.persistence.token_hash,
+                channel,
+            )
+            .unwrap();
+            assert!(disk.is_empty());
+
+            let again = f.handle.take_next_soft(f.persistence).await;
+            assert!(again.persistence_error.is_none());
+            assert!(again.intervention.is_none());
+        });
+    }
+
     /// #5937 — three consecutive injections must reach the agent in fire order.
     /// ALPHA holds the slot, BRAVO queues behind it, and CHARLIE arrives after
     /// the slot frees but before the drain promotes BRAVO. Without the inbound
