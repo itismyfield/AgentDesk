@@ -307,6 +307,7 @@ async fn ended_fixture(
     owner.discord_token_hash.clone_from(&shared.token_hash);
     owner.logical_key = "fixture-pane".into();
     owner.owner_node = NODE.into();
+    owner.provider = shared.provider.as_str().into();
     let mut hosted = test_support::record(&owner, nonce, HostedState::Bound);
     hosted.location = Some(HostedLocation {
         host: "herdr".into(),
@@ -316,7 +317,9 @@ async fn ended_fixture(
         named_session: SESSION.into(),
         pane_id: PANE.into(),
     });
-    hosted.expected = Some(rig.expected(nonce));
+    let mut expected = rig.expected(nonce);
+    expected.binding_provider.clone_from(&owner.provider);
+    hosted.expected = Some(expected);
     test_support::insert_session(pool, &hosted).await;
     rig.show_panes(&[]);
     rig.exists(PROVIDER, false);
@@ -798,33 +801,17 @@ async fn claude_exit_mid_turn(row: RowAtNotice) {
             .with_writer(move || writer.try_clone().unwrap())
             .finish(),
     );
-    retry_channels(&shared).await;
+    crate::services::discord::turn_finalizer::active_supply::retry_channels(&shared).await;
     assert!(notices().await.is_empty(), "a live provider ends no turn");
 
     let path = &f.ticket.source.as_ref().unwrap().transcript;
     let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
     write!(file, "{answer}\n{{\"type\":\"").unwrap();
     file.write_all(&"한".as_bytes()[..2]).unwrap();
-    let context =
-        crate::services::tui_prompt_dedupe::binding_context::context_path("claude", &nonce)
-            .unwrap();
-    fs::create_dir_all(context.parent().unwrap()).unwrap();
-    let launch = crate::services::herdr_launch::HerdrLaunchCommand {
-        cwd: dir.clone(),
-        command: "bash -c 'exit 37'".into(),
+    exit_provider("claude", &nonce, &dir, &rig);
+    if !restarted {
+        released_by_its_writer(&shared, turn.channel_id).await;
     }
-    .with_exit_status(&context);
-    let status = std::process::Command::new("bash")
-        .arg("-c")
-        .arg(launch.command)
-        .current_dir(launch.cwd)
-        .status()
-        .unwrap();
-    assert_eq!(status.code(), Some(37));
-    rig.exists(
-        crate::services::session_host::herdr_socket_rig_tests::PROVIDER,
-        false,
-    );
     if matches!(row, RowAtNotice::Retired | RowAtNotice::Replaced) {
         use crate::services::{herdr_launch::retire::Scope, session_host::registry::retire};
         let ended = hosted_row(&shared, &pool, channel).await;
@@ -875,6 +862,265 @@ async fn claude_exit_mid_turn(row: RowAtNotice) {
         assert!(!notices[0].contains(recovery), "{}", notices[0]);
     }
     assert_eq!(active, Ok(false), "the exited provider's turn is released");
+}
+
+fn exit_provider(provider: &str, nonce: &str, cwd: &Path, rig: &HerdrRig) {
+    let context =
+        crate::services::tui_prompt_dedupe::binding_context::context_path(provider, nonce).unwrap();
+    fs::create_dir_all(context.parent().unwrap()).unwrap();
+    let launch = crate::services::herdr_launch::HerdrLaunchCommand {
+        cwd: cwd.to_path_buf(),
+        command: "bash -c 'exit 37'".into(),
+    }
+    .with_exit_status(&context);
+    let status = std::process::Command::new("bash")
+        .arg("-c")
+        .arg(launch.command)
+        .current_dir(launch.cwd)
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(37));
+    rig.exists(
+        crate::services::session_host::herdr_socket_rig_tests::PROVIDER,
+        false,
+    );
+}
+
+async fn released_by_its_writer(shared: &Arc<SharedData>, channel: ChannelId) {
+    use adk_test_support::test_support::wait::{WAIT_CAP, poll_within};
+    poll_within(
+        async || match shared.mailbox(channel).has_active_turn().await {
+            Ok(false) => Ok(()),
+            active => Err(format!("active turn: {active:?}")),
+        },
+        WAIT_CAP,
+        "the exited provider's turn ends without the periodic recovery pass",
+    )
+    .await
+    .unwrap();
+}
+
+struct NextCodexLaunch(Option<crate::domain::host_observation::EffortResume>);
+
+impl crate::services::codex::herdr_turn::CodexHerdrPorts for NextCodexLaunch {
+    fn launch_host(&self) -> Option<Arc<dyn crate::services::herdr_launch::HerdrLaunchHost>> {
+        None
+    }
+
+    fn attach(
+        &self,
+        _: &crate::db::dispatched_sessions::hosted_execution::HostedOwner,
+        _: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
+        _: &crate::services::tui_prompt_dedupe::binding_events::SourceId,
+        _: crate::services::claude::herdr_turn::Confirmed<'_>,
+    ) -> Result<bool, String> {
+        Err("no attach".into())
+    }
+
+    fn confirm_bound(
+        &self,
+        _: &crate::db::dispatched_sessions::hosted_execution::HostedOwner,
+        _: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
+        _: crate::services::claude::herdr_turn::Confirmed<'_>,
+    ) -> Result<(), String> {
+        Err("no bound".into())
+    }
+
+    fn owner_port(&self) -> crate::services::herdr_launch::OwnerPort {
+        crate::services::discord::HERDR_OWNER_PORT
+    }
+
+    fn effort_resume(
+        &self,
+    ) -> Result<Option<crate::domain::host_observation::EffortResume>, String> {
+        Ok(self.0.clone())
+    }
+}
+
+struct BindingLogRoot(Option<PathBuf>);
+
+impl BindingLogRoot {
+    fn enter(root: &Path) -> Self {
+        use crate::services::tui_prompt_dedupe::binding_events;
+        let previous = Self(binding_events::test_root());
+        binding_events::set_test_root(Some(root));
+        previous
+    }
+}
+
+impl Drop for BindingLogRoot {
+    fn drop(&mut self) {
+        crate::services::tui_prompt_dedupe::binding_events::set_test_root(self.0.as_deref());
+    }
+}
+
+fn started_codex(root: &Path, channel: u64) -> (String, String, PathBuf) {
+    use crate::services::tui_prompt_dedupe::{
+        self as dedupe,
+        binding_context::{CapturedContext, HookBindingEnvelope, PreparedIncarnation},
+        binding_events::HookSignal,
+    };
+    let native = uuid::Uuid::new_v4().to_string();
+    let sessions = root.join("codex/sessions");
+    let day = sessions.join("2026/12/25");
+    fs::create_dir_all(&day).unwrap();
+    let rollout = day.join(format!("rollout-{native}.jsonl"));
+    let now = chrono::Utc::now();
+    let meta = serde_json::json!({"type":"session_meta","timestamp":now,"payload":{
+        "id":native,"timestamp":now,"source":"cli","cwd":"/tmp","originator":"codex_cli_rs"}});
+    fs::write(&rollout, format!("{meta}\n")).unwrap();
+    let logical = "fixture-pane";
+    let prepared = PreparedIncarnation::prepare_at(
+        "codex",
+        logical,
+        Some(channel),
+        None,
+        false,
+        Some(sessions),
+    )
+    .unwrap();
+    crate::services::tmux_common::spawn_markers::stamp_spawn_markers(logical, Some(&prepared))
+        .unwrap();
+    let nonce = prepared.context.execution_nonce.clone();
+    dedupe::install_herdr_execution(logical, &nonce);
+    dedupe::register_codex_herdr_placeholder(logical, channel);
+    let hook = HookSignal {
+        event: "session_start".into(),
+        source: Some("startup".into()),
+        transcript_path: Some(rollout.display().to_string()),
+        received_at: now,
+        published_at: None,
+    };
+    let envelope = HookBindingEnvelope {
+        context: CapturedContext::Captured(prepared.context.into()),
+        observed: Default::default(),
+    };
+    assert!(dedupe::observe_codex_herdr_hook(&native, &hook, Some(&envelope)).is_some());
+    dedupe::release_herdr_execution(logical, &nonce);
+    let _ = dedupe::clear_tmux_runtime_binding(logical);
+    (nonce, native, rollout)
+}
+
+#[tokio::test]
+async fn a_codex_exit_mid_turn_resumes_its_thread_for_the_next_message_pg() {
+    use super::native_redesign_red::{r3_channel, r3_keyed, r3_reserve};
+    use crate::db::dispatched_sessions::hosted_execution::HostedLookup;
+    use crate::services::codex::herdr_turn::{CodexHerdrTurn, launch_of_for_test};
+    use crate::services::discord::{
+        commands::effort_restart::intent::herdr_resume,
+        turn_finalizer::{active_supply::canonical_host, native_prepare::fixtures::activate},
+    };
+    use serde_json::json;
+    use std::os::unix::fs::MetadataExt;
+
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().canonicalize().unwrap();
+    let _log = BindingLogRoot::enter(&root);
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let mut shared = b2b_shared(Some(pool.clone()));
+    Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Codex;
+    shared.settings.write().await.provider = ProviderKind::Codex;
+    activate(&shared, &root);
+    let rig = HerdrRig::start();
+    let _registry = rig.registry_on_this_thread();
+    let channel = 94830002;
+    let (nonce, native, rollout) = started_codex(&root, channel);
+    ended_fixture(&pool, &shared, &rig, channel, &nonce).await;
+    rig.exists(
+        crate::services::session_host::herdr_socket_rig_tests::PROVIDER,
+        true,
+    );
+
+    let meta = fs::metadata(&rollout).unwrap();
+    let source = crate::domain::human_input::native_source::Source {
+        target: json!({"host":"herdr","owner":"fixture-pane","root":rig.socket(),"execution_nonce":nonce}),
+        provider: "codex".into(),
+        session_id: native.clone(),
+        file: [meta.dev(), meta.ino()],
+        transcript: rollout.clone(),
+        offset: meta.len(),
+        binding_watermark: None,
+    };
+    let (id, key) = r3_reserve(&shared, channel, "mid-turn", &source, true, true).await;
+    let owners = shared.restart.native_channel_owners.get().unwrap();
+    owners
+        .bind_source_for_tests(channel, &id, source, 1)
+        .await
+        .unwrap();
+    let owner = r3_channel(&shared, channel).await;
+    let ticket = owner.lock().await.native_ticket(&id).unwrap();
+    let f = Fixture {
+        history: crate::services::tui_input::human_frame::history::v2::Registry::at(
+            root.join("runtime/injected_frames.json"),
+        ),
+        ticket,
+        input: serde_json::Value::Null,
+    };
+    let (turn, _) = b2b_active(&f, &shared).await;
+    r3_keyed(&shared, channel, &id, &key).await;
+    let mut file = fs::OpenOptions::new().append(true).open(&rollout).unwrap();
+    for row in [
+        json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"one"}}),
+        json!({"type":"response_item","payload":{"type":"message","role":"user",
+            "internal_chat_message_metadata_passthrough":{"turn_id":"one"},
+            "content":[{"type":"input_text","text":"한국어 원본 입력"}]}}),
+    ] {
+        writeln!(file, "{row}").unwrap();
+    }
+    let mut capture = SupplyCapture::new(&f, &root, true);
+    capture.poll(&shared).await;
+    let finish_writer = serve_writer(
+        channel,
+        &shared,
+        ShadowProvider::Codex,
+        capture.writer,
+        capture.bindings,
+    );
+
+    exit_provider("codex", &nonce, &root, &rig);
+    released_by_its_writer(&shared, turn.channel_id).await;
+    finish_writer().await;
+
+    let HostedLookup::Found(row) = canonical_host(&shared, &pool, turn.channel_id).await else {
+        panic!("canonical row");
+    };
+    let crate::db::dispatched_sessions::hosted_execution::HostedRecord::Known(record) = &row.record
+    else {
+        panic!("retired execution");
+    };
+    let next = NextCodexLaunch(herdr_resume(&shared, turn.channel_id).await.unwrap());
+    let launch = launch_of_for_test(
+        &CodexHerdrTurn {
+            pool: &pool,
+            owner: record.owner.clone(),
+            channel_id: channel,
+            endpoint: crate::services::herdr_launch::HerdrLaunchEndpoint {
+                execution_node: "test".into(),
+                config_key: "test".into(),
+                socket_addr: rig.socket().display().to_string(),
+                herdr_session: "test".into(),
+            },
+            row: Some(&row.record),
+            prompt: "next message",
+            working_dir: "/tmp",
+            system_prompt: None,
+            allowed_tools: &[],
+            model: None,
+            effort: None,
+            fast_mode: None,
+            compact_token_limit: None,
+            cancel: None,
+            bootstrap: false,
+        },
+        Some(&root.join("codex")),
+        &next,
+        crate::services::discord::HERDR_OWNER_PORT,
+    );
+    let launch = launch.map(|launch| (launch.resume, launch.expected_native_session_id));
+    pool.close().await;
+    db.drop().await;
+    assert_eq!(launch, Ok((true, Some(native))));
 }
 
 type PortReply<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;

@@ -5,6 +5,7 @@ use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
 use std::path::{Component, Path};
+use std::time::{Duration, Instant};
 
 #[derive(Debug)]
 pub enum StoreError {
@@ -117,15 +118,42 @@ impl PrivateDirectory {
         }
         Ok(Self { directory })
     }
-    pub fn lock(&self, filename: &str) -> Result<File, StoreError> {
+    pub fn lock(&self, filename: &str, wait: Duration) -> Result<File, StoreError> {
+        let name = name(filename)?;
+        let parent = self.directory.as_raw_fd();
         let file = open_at(
-            self.directory.as_raw_fd(),
-            &name(filename)?,
+            parent,
+            &name,
             libc::O_RDWR | libc::O_CREAT | libc::O_NONBLOCK,
         )
         .map_err(|_| StoreError::Open)?;
         private_file(&file)?;
-        file.try_lock().map_err(|_| StoreError::Open)?;
+        let start = Instant::now();
+        loop {
+            match file.try_lock() {
+                Ok(()) => break,
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    let remaining = wait.saturating_sub(start.elapsed());
+                    if remaining.is_zero() {
+                        return Err(StoreError::Open);
+                    }
+                    std::thread::park_timeout(remaining.min(Duration::from_millis(20)));
+                    if start.elapsed() >= wait {
+                        return Err(StoreError::Open);
+                    }
+                }
+                Err(_) => return Err(StoreError::Open),
+            }
+        }
+        private_file(&file)?;
+        let current = open_at(parent, &name, libc::O_RDWR | libc::O_NONBLOCK)
+            .map_err(|_| StoreError::Open)?;
+        private_file(&current)?;
+        let held = file.metadata().map_err(|_| StoreError::Read)?;
+        let entry = current.metadata().map_err(|_| StoreError::Read)?;
+        if (held.dev(), held.ino()) != (entry.dev(), entry.ino()) {
+            return Err(StoreError::Permissions);
+        }
         Ok(file)
     }
     pub fn read(&self, filename: &str) -> Result<Option<Vec<u8>>, StoreError> {
@@ -231,8 +259,8 @@ mod tests {
         assert!(dir.read("token").is_err());
         dir.write_atomic("token", b"new").unwrap();
         assert!(!other.path().join("outside").exists());
-        let _lock = dir.lock("owner").unwrap();
-        assert!(dir.lock("owner").is_err());
+        let _lock = dir.lock("owner", Duration::ZERO).unwrap();
+        assert!(dir.lock("owner", Duration::ZERO).is_err());
         std::fs::set_permissions(
             temp.path().join("token"),
             std::fs::Permissions::from_mode(0o644),

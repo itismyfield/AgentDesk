@@ -587,6 +587,7 @@ async fn acknowledge_native_selector(
     use crate::db::dispatched_sessions::rotation_selector::{
         SelectorClear, SelectorSnapshot, clear_absent_selector_pg, clear_selector_pg,
     };
+    use crate::services::tui_o::writer::physical_end;
     let provider = shared.provider.as_str();
     let token_hash = &shared.token_hash;
     let state = store.settlement();
@@ -606,8 +607,18 @@ async fn acknowledge_native_selector(
             SelectorResult::VerifiedAbsent
         }
         SelectorExpectation::Captured(value) => {
-            let snapshot: SelectorSnapshot =
+            let mut snapshot: SelectorSnapshot =
                 serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
+            if let Some(host) = &clear.fence().host
+                && let Some(bound) = physical_end::bound(
+                    &shared.provider,
+                    channel,
+                    &host.execution.owner.logical_key,
+                )?
+                && bound.nonce() == host.execution.execution_nonce
+            {
+                snapshot.bind(bound.session_id());
+            }
             if !snapshot.matches_scope(provider, token_hash, channel) {
                 return Ok(false);
             }

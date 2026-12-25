@@ -38,6 +38,8 @@ WatcherMayComplete == \/ WatcherScenario /\ (~Primary \/ Mode = "NoWatcherWorkGa
 Expected == IF EmptyBody THEN "EmptyResponse" ELSE "Delivered"
 
 JournalOnly == Mode = "Fixed" /\ Scenario \in {"Empty", "ForeignInputSource"}
+\* The bind that confirms the launch stores its session before the turn has any outcome.
+StoresAtBind == Primary /\ Mode = "Fixed"
 
 Init == /\ outcome = "None" /\ row = ~JournalOnly /\ cleared = FALSE
         /\ stage = "Pending" /\ ended = FALSE /\ recorded = FALSE
@@ -45,7 +47,8 @@ Init == /\ outcome = "None" /\ row = ~JournalOnly /\ cleared = FALSE
         /\ afterClear = FALSE /\ deleted = FALSE /\ acked = FALSE
         /\ booted = TRUE /\ crashed = FALSE
         /\ nativeWork = FALSE /\ watcherWork = FALSE /\ registry = "Free"
-        /\ selector = "Empty" /\ inputView = "Waiting" /\ residueListed = FALSE
+        /\ selector = (IF StoresAtBind THEN "Run" ELSE "Empty")
+        /\ inputView = "Waiting" /\ residueListed = FALSE
 
 Commit == /\ booted /\ outcome = "None"
           /\ outcome' = IF Scenario = "Cancelled" THEN "Cancelled" ELSE "Executed"
@@ -54,9 +57,9 @@ Commit == /\ booted /\ outcome = "None"
                          inputView, residueListed>>
 
 AdjacentClear == /\ ClearScenario /\ row /\ ~deleted /\ stage = "Pending"
-                 /\ row' = FALSE /\ cleared' = TRUE
+                 /\ row' = FALSE /\ cleared' = TRUE /\ selector' = "Empty"
                  /\ UNCHANGED <<outcome, stage, ended, recorded, rows, scope, sched, schedWrites,
-                                afterClear, deleted, acked, booted, crashed, nativeWork, watcherWork, registry, selector,
+                                afterClear, deleted, acked, booted, crashed, nativeWork, watcherWork, registry,
                          inputView, residueListed>>
 
 \* The watcher's terminal-commit epilogue clears the row it re-read by identity and nonce.
@@ -203,7 +206,9 @@ TranscriptEventuallyRecorded == (outcome = "Executed" /\ Primary /\ Readable /\ 
                                  /\ ~ClearScenario /\ ~EmptyBody) ~> rows = 1
 WorkEventuallyCompleted == (outcome = "Executed" /\ DispatchTurn) ~> WorkCount >= 1
 SelectorNotRevivedAfterClear == cleared => selector = "Empty"
-\* A fresh session's first turn is the only writer of its selector: the bridge postlude is skipped.
+\* A provider that exits during the first turn leaves the session the next message resumes.
+SelectorSurvivesUnfinishedTurn == (outcome = "Cancelled" /\ Primary /\ ~cleared) => selector = "Run"
+\* The turn's end stores only a session the run moved to after the bind.
 SelectorEventuallyStored == (outcome = "Executed" /\ Primary /\ Readable /\ WriteOk /\ ~ClearScenario)
                             ~> selector = "Run"
 InputDoneNeedsExactExecution == inputView = "Done" => (outcome = "Executed" /\ ExactInput /\ ~cleared)

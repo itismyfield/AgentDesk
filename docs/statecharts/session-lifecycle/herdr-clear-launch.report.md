@@ -20,7 +20,7 @@ requested clear contract also requires its later launch to start fresh.
 | `fence`, `ReadFence` | Adopted `sessions.provider_resume_fence` contract; `launched_source` entry | NULL is ordinary policy; active token bypasses both `judged()` calls |
 | `Judge`, `RepinRetired` | `claude/herdr_turn/handoff.rs:74`, `:95`, `:267`, `:329` | Durable native binding can override original None; seq21-like repinning writes the journal |
 | `Select`, `Launch`, `Launch2` | `handoff.rs:100`, `:132`; `claude_tui/session.rs:442` | Chosen ID and resume bit reach provider command construction |
-| `LaunchWritesSelector`, `ReadApi` | Provider SessionStart hook / selector API | Startup can rewrite selector before release; active fence still makes API return null |
+| `LaunchWritesSelector`, `ReadApi` | Provider SessionStart hook, `bind_published_source_pg` / selector API | Startup can rewrite selector before release; active fence still makes API return null |
 | `FreshVerified`, `Release` | Verified SessionStart (`handoff.rs:138`), captured-token CAS | Only verified fresh startup releases that same token |
 | `ClearAgain`, `WrongTokenRelease` | Second clear before the earlier release | New token survives stale release |
 | `SecondRestart`, `Rollover` | Existing restart/native-binding policy | After release, resume verified S or its legitimate later session transition |

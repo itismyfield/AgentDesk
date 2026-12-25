@@ -241,7 +241,7 @@ pub struct FailedStop {
     pub session_id: String,
     pub transcript: std::path::PathBuf,
     pub error: Option<String>,
-    pub prompt_id: Option<String>,
+    pub prompt_id: String,
     pub published_at: chrono::DateTime<chrono::Utc>,
 }
 
@@ -259,7 +259,7 @@ pub(super) async fn record_failed_stop(
     headers: &HeaderMap,
     payload: &Value,
     ingress: IngressOutcome,
-) -> IngressOutcome {
+) -> (IngressOutcome, bool) {
     let Some((context, published_at)) = super::hook_event::original_context(headers)
         .zip(super::activity_published_at(headers))
         .filter(|(context, at)| {
@@ -268,19 +268,25 @@ pub(super) async fn record_failed_stop(
                 && current_context("claude", context)
         })
     else {
-        return ingress;
+        return (ingress, false);
     };
-    let (Some(channel), Some(session_id), Some(transcript)) = (
+    let (Some(channel), Some(session_id), Some(transcript), Some(prompt_id)) = (
         context.channel_id,
         payload["session_id"].as_str(),
         payload["transcript_path"]
             .as_str()
             .map(std::path::PathBuf::from),
+        payload["prompt_id"]
+            .as_str()
+            .filter(|id| !id.trim().is_empty()),
     ) else {
-        return ingress;
+        return (ingress, false);
     };
-    if payload["agent_id"].is_string() || payload["agent_transcript_path"].is_string() {
-        return ingress;
+    if payload["agent_id"].is_string()
+        || payload["agent_transcript_path"].is_string()
+        || !before_pin(&context, channel, session_id, &transcript)
+    {
+        return (ingress, false);
     }
     let stop = FailedStop {
         channel,
@@ -288,8 +294,15 @@ pub(super) async fn record_failed_stop(
         execution_nonce: context.execution_nonce,
         session_id: session_id.to_owned(),
         transcript,
-        error: payload["error"].as_str().map(str::to_owned),
-        prompt_id: payload["prompt_id"].as_str().map(str::to_owned),
+        error: payload["error"].as_str().map(|code| match code {
+            "rate_limit"
+            | "model_not_found"
+            | "authentication_failed"
+            | "oauth_org_not_allowed"
+            | "cloud_credential_error" => code.to_owned(),
+            _ => "unknown".to_owned(),
+        }),
+        prompt_id: prompt_id.to_owned(),
         published_at,
     };
     let prepared = match PREPARE_FAILED_STOP.get() {
@@ -304,16 +317,19 @@ pub(super) async fn record_failed_stop(
         Err(error) => Err(error),
     };
     match recorded {
-        Ok(closed) => tracing::info!(channel, session_id, closed, "Claude failed stop observed"),
+        Ok(closed) => {
+            tracing::info!(channel, session_id, closed, "Claude failed stop observed");
+            (ingress, closed)
+        }
         Err(error) if chrono::Utc::now() - published_at < TRANSCRIPT_FLUSH_WINDOW => {
             tracing::debug!(channel, session_id, %error, "Claude failed stop held");
-            return IngressOutcome::NotDurable(NotDurableReason::Append);
+            (IngressOutcome::NotDurable(NotDurableReason::Append), false)
         }
         Err(error) => {
             tracing::warn!(channel, session_id, %error, "Claude failed stop closed no turn");
+            (ingress, false)
         }
     }
-    ingress
 }
 
 fn classify_skip(

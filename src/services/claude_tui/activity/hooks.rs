@@ -97,7 +97,12 @@ pub(in crate::services::claude_tui) fn observe_hook<'a>(
     super::poll::start();
     let stop = matches!(kind, HookEventKind::Stop | HookEventKind::StopFailure);
     let final_stop = stop && !continuing;
-    let prompt_id = payload["prompt_id"].as_str();
+    let prompt_id = payload["prompt_id"]
+        .as_str()
+        .filter(|id| !id.trim().is_empty());
+    if *kind == HookEventKind::StopFailure && prompt_id.is_none() {
+        return None;
+    }
     if *kind == HookEventKind::UserPromptSubmit || (final_stop && source.is_none()) {
         let id = prompt_id.filter(|id| after_startup && !id.is_empty())?;
         let prompt = Prompt {

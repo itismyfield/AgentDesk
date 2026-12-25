@@ -63,6 +63,23 @@ pub(crate) fn model_name(raw: &str) -> Option<&str> {
     .then_some(name)
 }
 
+pub(crate) fn claude_model_name(id: &str) -> String {
+    let digits = |part: &str, lengths: std::ops::RangeInclusive<usize>| {
+        lengths.contains(&part.len()) && part.bytes().all(|byte| byte.is_ascii_digit())
+    };
+    let parts = id.split('-').collect::<Vec<_>>();
+    if let ["claude", family, major, minor, date @ ..] = parts.as_slice()
+        && let Some(initial) = family.chars().next().filter(char::is_ascii_lowercase)
+        && digits(major, 1..=2)
+        && digits(minor, 1..=2)
+        && (date.is_empty() || matches!(date, [date] if digits(date, 8..=8)))
+    {
+        let initial = initial.to_ascii_uppercase();
+        return format!("{initial}{} {major}.{minor}", &family[1..]);
+    }
+    id.to_owned()
+}
+
 fn effort_name(raw: &str) -> Option<&str> {
     let effort = raw.trim();
     (!effort.is_empty()
