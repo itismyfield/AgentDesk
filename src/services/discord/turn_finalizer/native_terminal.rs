@@ -5,9 +5,11 @@ use crate::domain::human_input::native_source::Ticket;
 use crate::services::discord::SharedData;
 use crate::services::discord::herdr_terminate::{ExecutionEnd, execution_end};
 use crate::services::discord::recovery_engine::host_reconcile::claude_row;
+use crate::services::discord::runtime_bootstrap::o_writer_host::shadow_of;
+use crate::services::provider::ProviderKind;
 use crate::services::tui_input::human_frame::history::v2::{Source, native::Disposition};
 use crate::services::tui_o::shadow::capture::{Fingerprint, MAX_PARTIAL_BYTES, SourceCapture};
-use crate::services::tui_o::shadow::{ShadowProvider, SourceBinding, SourceId};
+use crate::services::tui_o::shadow::{SourceBinding, SourceId};
 use crate::services::tui_o::writer::input_facts::native::terminal::{RawWitness, Tail, raw_closer};
 use crate::services::tui_o::writer::input_facts::native::{
     Evidence, Observation, Projection, Registration,
@@ -24,19 +26,11 @@ fn source_id(source: &Source) -> SourceId {
     }
 }
 
-fn shadow_provider(source: &Source) -> Option<ShadowProvider> {
-    match source.provider.as_str() {
-        "codex" => Some(ShadowProvider::Codex),
-        "claude" => Some(ShadowProvider::Claude),
-        _ => None,
-    }
-}
-
 pub(crate) fn answered(ticket: &Ticket, registrations: &[Registration]) -> Option<Evidence> {
     let source = ticket.source.as_ref()?;
     let binding = SourceBinding {
         channel_id: ticket.channel_id,
-        provider: shadow_provider(source)?,
+        provider: shadow_of(&ProviderKind::from_str(&source.provider)?)?,
         source: source_id(source),
     };
     let end = std::fs::metadata(&source.transcript).ok()?.len();
@@ -59,7 +53,7 @@ pub(crate) fn unanswered(source: Option<Source>, hash: &str) -> Option<bool> {
     let source = source?;
     let mut capture = SourceCapture::open(source_id(&source), source.offset).ok()?;
     let end = capture.file_len().ok()?;
-    let provider = shadow_provider(&source)?;
+    let provider = shadow_of(&ProviderKind::from_str(&source.provider)?)?;
     let (mut found, mut output) = (false, false);
     while capture.read_through() < end {
         let before = capture.read_through();
