@@ -1,4 +1,4 @@
-use std::sync::{Arc, atomic::Ordering};
+use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
 use futures::future::BoxFuture;
@@ -104,9 +104,7 @@ impl RoutineBotHttpPort for HealthRegistry {
 }
 
 fn ready_owner(owner: &SharedData) -> Result<(Arc<Http>, &PgPool)> {
-    if !owner.restart.reconcile_done.load(Ordering::Acquire)
-        || owner.restart.restart_pending.load(Ordering::Acquire)
-    {
+    if !super::routine_ports::owner_reconciled(owner) {
         bail!("routine channel owner is not reconciled");
     }
     let pool = owner
