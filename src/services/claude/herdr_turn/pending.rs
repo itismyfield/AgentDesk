@@ -15,7 +15,8 @@ pub(super) fn pending_source(
     let nonce = &record.execution_nonce;
     let adopted = record.location.is_none() && record.expected.is_none();
     let context = execution_context("claude", nonce)?;
-    let parent = context.claude_thread_writer_parent();
+    let parent = context.thread_parent();
+    let resumed = parent.is_some() && context.launch_mode == "resume";
     if let Some(parent) = parent {
         if record.owner != turn.owner
             || context.channel_id != Some(turn.channel_id)
@@ -31,7 +32,7 @@ pub(super) fn pending_source(
     }
     if adopted && unplaced_resolved(turn, runtime, ports, nonce)? == Resolution::Retired {
         if parent.is_some() {
-            let plan = successor(turn, runtime, nonce)?;
+            let plan = successor(turn, runtime, nonce, !resumed)?;
             let child = Some((plan, turn.child_original()?));
             return handoff::launch_planned(turn, runtime, ports, child);
         }
@@ -94,7 +95,7 @@ pub(super) fn pending_source(
         };
         return Err(refused(cause, detail));
     }
-    attach(turn, runtime, ports, nonce, (&session_id, false))
+    attach(turn, runtime, ports, nonce, (&session_id, resumed))
 }
 
 /// Pending execution `nonce` read again once its probe recorded the evidence it lacked.
@@ -257,6 +258,7 @@ fn successor(
     turn: &HerdrTurn<'_>,
     runtime: &Handle,
     nonce: &str,
+    require_unsent: bool,
 ) -> Result<crate::services::herdr_launch::ChildLaunchPlan, String> {
     let HostedLookup::Found(row) = runtime.block_on(load(turn.pool, &turn.owner)) else {
         return Err("child retirement unreadable".into());
@@ -274,6 +276,6 @@ fn successor(
         row: Some(row),
         bootstrap: false,
     };
-    turn.checked_child_plan(&plan, key.as_deref(), true)?
+    turn.checked_child_plan(&plan, key.as_deref(), require_unsent)?
         .ok_or_else(|| "child successor route changed".into())
 }

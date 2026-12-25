@@ -406,7 +406,10 @@ pub(super) fn launch_planned(
         let (selection, resumed) = select_operator(turn, &overlay, &operator.target)
             .map_err(|error| launch_error("operator_resume", error))?;
         (selection, Decision::resume(resumed))
-    } else if child.is_some() || turn.force_fresh || fence.is_some() {
+    } else if child.as_ref().is_some_and(|child| !child.resumes())
+        || turn.force_fresh
+        || fence.is_some()
+    {
         Default::default()
     } else if stale {
         let prior = switched.map(|spent| spent.session.as_str());

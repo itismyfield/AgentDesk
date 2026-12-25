@@ -30,10 +30,13 @@ impl BindingContext {
     }
 
     pub(crate) fn thread_parent(&self) -> Option<u64> {
-        if self.provider == "codex" && matches!(self.launch_mode.as_str(), "fresh" | "resume") {
+        if !matches!(self.launch_mode.as_str(), "fresh" | "resume") {
+            return None;
+        }
+        if self.provider == "codex" {
             return Self::codex_thread_parent(self.channel_id, self.source_policy.as_deref());
         }
-        self.claude_thread_writer_parent()
+        self.claude_policy_parent()
     }
 
     pub(crate) fn codex_thread_parent(channel: Option<u64>, policy: Option<&str>) -> Option<u64> {
@@ -46,7 +49,14 @@ impl BindingContext {
     }
 
     pub(crate) fn claude_thread_writer_parent(&self) -> Option<u64> {
-        if self.provider != "claude" || self.launch_mode != "fresh" {
+        if self.launch_mode != "fresh" {
+            return None;
+        }
+        self.claude_policy_parent()
+    }
+
+    fn claude_policy_parent(&self) -> Option<u64> {
+        if self.provider != "claude" {
             return None;
         }
         self.source_policy

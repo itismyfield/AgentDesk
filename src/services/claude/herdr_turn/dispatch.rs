@@ -23,7 +23,6 @@ pub fn execute_planned(
         &turn.owner,
         &turn.endpoint,
         turn.row,
-        turn.force_fresh,
         "child execution predecessor changed",
     )?;
     let _launching = clear_epoch::Launching::enter(&turn.owner)?;
