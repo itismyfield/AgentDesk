@@ -10,6 +10,7 @@ pub(super) mod herdr_settings;
 
 use super::super::{Context, Error, SharedData, check_auth};
 use super::config::{effective_provider_for_channel, fallback_channel_name_for_feature_toggle};
+use super::effort_capability::DEFAULT_EFFORT;
 
 const COMPACT: &str = "/compact";
 
@@ -44,7 +45,7 @@ pub(super) async fn effort_save_notice(
         return restart(shared, token, channel_id, provider, level).await;
     }
     if let Some(command) = command
-        && level != "ultra"
+        && !matches!(level, DEFAULT_EFFORT | "ultra")
     {
         return match save_dormant_effort(shared, token, channel_id, level).await {
             Some(Ok(_)) => format!("effort를 `{level}`로 저장했습니다. 다음 글부터 적용됩니다."),
@@ -57,6 +58,7 @@ pub(super) async fn effort_save_notice(
     }
     let applies = match method {
         AcpOption => "다음 턴부터 적용됩니다.",
+        Hosted(_) if level == DEFAULT_EFFORT => "다음 세션부터 적용됩니다.",
         Hosted(_) => "다음 Claude TUI 기동부터 적용합니다.",
     };
     match super::config::update_channel_effort(shared, token, channel_id, provider, level).await {
@@ -239,12 +241,13 @@ async fn autocomplete_effort(
         levels.map(|level| (level.clone(), level)).collect()
     })
     .await
+    .add_string_choice(DEFAULT_EFFORT, DEFAULT_EFFORT)
 }
 
 #[poise::command(slash_command, rename = "effort")]
 pub(in crate::services::discord) async fn cmd_effort(
     ctx: Context<'_>,
-    #[description = "Level this channel's model supports (ultra where available)"]
+    #[description = "채널의 effort 단계 또는 기본값(채널 설정 해제)"]
     #[autocomplete = "autocomplete_effort"]
     level: String,
 ) -> Result<(), Error> {

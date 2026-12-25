@@ -241,7 +241,7 @@ assertions: []
             base_url = "http://agentdesk.test"
 
         args = Namespace(
-            cell="codex-tui",
+            cell="antigravity-acp",
             channel_id="42",
             thread_channel_id=None,
             reset_before_each=False,
@@ -279,7 +279,7 @@ assertions: []
             }
             for allow_flag, allow_env in ((False, "1"), (True, None)):
                 args = Namespace(
-                    cell="claude-tui",
+                    cell="antigravity-acp",
                     channel_id="42",
                     thread_channel_id=None,
                     reset_before_each=False,
@@ -314,7 +314,7 @@ assertions: []
             base_url = "http://agentdesk.test"
 
         args = Namespace(
-            cell="claude-tui",
+            cell="antigravity-acp",
             channel_id="42",
             thread_channel_id=None,
             reset_before_each=False,
@@ -352,7 +352,7 @@ assertions: []
             base_url = "http://agentdesk.test"
 
         args = Namespace(
-            cell="codex-tui",
+            cell="antigravity-acp",
             channel_id="42",
             thread_channel_id=None,
             reset_before_each=False,
@@ -387,7 +387,7 @@ assertions: []
             base_url = "http://agentdesk.test"
 
         args = Namespace(
-            cell="claude-tui",
+            cell="antigravity-acp",
             channel_id="42",
             thread_channel_id=None,
             reset_before_each=False,
@@ -1603,7 +1603,7 @@ class ScenarioTeardown(unittest.TestCase):
                 return {"id": "1"}
 
         args = Namespace(
-            cell="claude-tui",
+            cell="antigravity-acp",
             channel_id="42",
             thread_channel_id=None,
             reset_before_each=False,
@@ -1689,7 +1689,7 @@ class ScenarioTeardown(unittest.TestCase):
                 return {"id": str(len(self.control_messages))}
 
         args = Namespace(
-            cell="claude-tui",
+            cell="antigravity-acp",
             channel_id="42",
             thread_channel_id=None,
             reset_before_each=False,
@@ -1749,7 +1749,7 @@ class ScenarioTeardown(unittest.TestCase):
                 return {"id": "101"}
 
         args = Namespace(
-            cell="codex-tui",
+            cell="antigravity-acp",
             channel_id="42",
             thread_channel_id=None,
             reset_before_each=False,
@@ -1808,7 +1808,7 @@ class ScenarioTeardown(unittest.TestCase):
                 return {"id": "101"}
 
         args = Namespace(
-            cell="claude-tui",
+            cell="antigravity-acp",
             channel_id="42",
             thread_channel_id=None,
             reset_before_each=False,
@@ -1881,7 +1881,7 @@ class ScenarioTeardown(unittest.TestCase):
                 return {"id": "101"}
 
         args = Namespace(
-            cell="codex-tui",
+            cell="antigravity-acp",
             channel_id="42",
             thread_channel_id=None,
             reset_before_each=False,
@@ -1944,7 +1944,7 @@ class ScenarioTeardown(unittest.TestCase):
                 return {"id": "101"}
 
         args = Namespace(
-            cell="codex-tui",
+            cell="antigravity-acp",
             channel_id="42",
             thread_channel_id=None,
             reset_before_each=False,
@@ -1998,7 +1998,7 @@ class ScenarioTeardown(unittest.TestCase):
                 raise RuntimeError("dispatch refused before provider contact")
 
         args = Namespace(
-            cell="codex-tui",
+            cell="antigravity-acp",
             channel_id="42",
             thread_channel_id=None,
             reset_before_each=False,
@@ -2054,7 +2054,7 @@ class ScenarioTeardown(unittest.TestCase):
                 return {"id": "101"}
 
         args = Namespace(
-            cell="codex-tui",
+            cell="antigravity-acp",
             channel_id="42",
             thread_channel_id=None,
             reset_before_each=False,
@@ -2109,7 +2109,7 @@ class ScenarioTeardown(unittest.TestCase):
                 return []
 
         args = Namespace(
-            cell="codex-tui",
+            cell="antigravity-acp",
             channel_id="42",
             thread_channel_id=None,
             reset_before_each=False,
@@ -2147,7 +2147,7 @@ class _OutcomeFixture:
         self.addCleanup(self.stack.close)
         self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
         self.args = Namespace(
-            cell="claude-tui", channel_id="99", thread_channel_id=None,
+            cell="antigravity-acp", channel_id="99", thread_channel_id=None,
             base_url="http://agentdesk.test", scenarios=str(self.root), filter=None,
             output=str(self.root / "run"), phase_deadline_s=None, dry_run=False,
             reset_before_each=False, allow_destructive=True,
@@ -2168,13 +2168,13 @@ class _OutcomeFixture:
         self.blocked = self.stub(driver.subprocess, "run", side_effect=AssertionError("real process forbidden"))
         self.stub(driver.urllib.request, "urlopen", side_effect=AssertionError("real network forbidden"))
         self.stub(driver.lease, "acquire", side_effect=lambda *a, **k: contextlib.nullcontext())
-        self.stub(driver.lease, "_read_lease", return_value={"run_id": "claude-tui-run"})
+        self.stub(driver.lease, "_read_lease", return_value={"run_id": "antigravity-acp-run"})
         self.stub(driver, "_arm_phase_deadline", return_value="inert")
         self.stub(driver, "_disarm_phase_deadline")
         self.stub(driver.time, "sleep")
         self.stub(driver, "reset_channel_state", side_effect=AssertionError("reset forbidden"))
         self.idle = self.stub(driver, "assert_cell_idle", return_value={"status": "idle"})
-        self.detail = self.stub(driver, "_read_health_detail", return_value=_health_detail(_idle_mailbox("99", "claude")))
+        self.detail = self.stub(driver, "_read_health_detail", return_value=_health_detail(_idle_mailbox("99", driver.cell_provider(self.args.cell))))
         self.api = self.stub(driver, "_read_api_json", side_effect=lambda base, path, **k: (200, {"cluster_standby": False, "status": "healthy", "ok": True, "fully_recovered": True}) if path == "/api/health" else (200, {"sessions": []}))
         self.stub(driver, "parse_args", return_value=self.args)
         self.stub(driver.discord, "DiscordClient", return_value=self.client)
@@ -2192,7 +2192,7 @@ class _OutcomeFixture:
         output = io.StringIO()
         with patch.object(driver, "load_scenarios", return_value=list(scenarios)), contextlib.redirect_stdout(output):
             rc = driver.main()
-        report = json.loads((self.root / "run/report.claude-tui.json").read_text())
+        report = json.loads((self.root / "run/report.antigravity-acp.json").read_text())
         self.blocked.assert_not_called()
         return rc, report, output.getvalue()
 
@@ -2410,7 +2410,7 @@ class HarnessOutcomeContract(_OutcomeFixture, unittest.TestCase):
     def test_wrong_type_503_status_is_unreadable_through_actual_restart(self):
         for status in ([], {}, None, 1, False, 3.5):
             with self.subTest(status=status):
-                payload = {**_health_detail(_idle_mailbox("99", "claude")), "status": status}
+                payload = {**_health_detail(_idle_mailbox("99", driver.cell_provider(self.args.cell))), "status": status}
                 self._assert_unreadable_restart_response(FakeResponse(503, payload))
 
     def test_http_body_interrupts_still_propagate(self):
@@ -2434,7 +2434,7 @@ class HarnessOutcomeContract(_OutcomeFixture, unittest.TestCase):
             rc, report, output = self.main_result(self.scenario("E-SELECTED"), self.scenario("E-NEXT"))
         self.assertEqual((rc, [row["id"] for row in report["scenarios"]]), (1, ["E-SELECTED"]))
         row = report["scenarios"][0]
-        self.assertEqual((row["cell"], row["provider"], row["runtime"]), ("claude-tui", "claude", "tui"))
+        self.assertEqual((row["cell"], row["provider"], row["runtime"]), ("antigravity-acp", "antigravity", "acp"))
         self.assertIn("E-SELECTED phase unevaluable", row["reason"])
         self.assertEqual(report["totals"]["unevaluable"], 1)
         self.assert_unevaluable(row)
@@ -2576,7 +2576,7 @@ class HarnessOutcomeContract(_OutcomeFixture, unittest.TestCase):
                     self.client.send_prompt.assert_not_called()
 
     def test_placeholder_absence_and_read_errors_reach_classified_first_guard(self):
-        provider = Path(self.args.queue_runtime_root) / "discord_queued_placeholders" / "claude"
+        provider = Path(self.args.queue_runtime_root) / "discord_queued_placeholders" / driver.cell_provider(self.args.cell)
         target = provider / "token/99.json"
         target.parent.mkdir(parents=True)
         original_stat, original_iter, original_read = Path.stat, Path.iterdir, Path.read_text
@@ -2628,14 +2628,14 @@ class HarnessOutcomeContract(_OutcomeFixture, unittest.TestCase):
 
     def test_readable_503_health_keeps_product_and_restart_guards(self):
         busy = _health_detail(_busy_mailbox("88", "codex"), status="unhealthy")
-        idle = _health_detail(_idle_mailbox("99", "claude"))
+        idle = _health_detail(_idle_mailbox("99", "antigravity"))
         for detail, refused in ((busy, True), ({**idle, "global_finalizing": 1}, True), (idle, False)):
             with self.subTest(refused=refused, finalizing=detail["global_finalizing"]), patch.object(driver, "_read_health_detail", side_effect=self.real_detail), patch.object(driver, "_read_api_json", side_effect=self.real_api), patch.object(driver.urllib.request, "urlopen", _fake_urlopen_for({"/api/health/detail": [(503, detail)], "/api/sessions": [(200, {"sessions": []})]})):
                 if refused:
                     with self.assertRaises(assertions.AssertionError) as caught:
-                        driver._guard_no_foreign_active_turns(self.args.base_url, "99", "claude-tui", finalizing_drain_timeout_s=0)
+                        driver._guard_no_foreign_active_turns(self.args.base_url, "99", "antigravity-acp", finalizing_drain_timeout_s=0)
                     self.assertNotIsInstance(caught.exception, driver.HarnessEvidenceError)
-                else: driver._guard_no_foreign_active_turns(self.args.base_url, "99", "claude-tui")
+                else: driver._guard_no_foreign_active_turns(self.args.base_url, "99", "antigravity-acp")
         for status, payload, path in ((503, {"error": "offline"}, "/api/health"), (503, {"status": "healthy", "ok": True, "fully_recovered": True}, "/api/health/detail"), (502, idle, "/api/health/detail"), (503, idle, "/api/sessions")):
             with self.subTest(status=status, path=path), patch.object(driver.urllib.request, "urlopen", return_value=FakeResponse(status, payload)):
                 with self.assertRaises(driver.HarnessEvidenceError): self.real_api(self.args.base_url, path)
@@ -2761,7 +2761,7 @@ class PhasePartialEvidenceContract(_OutcomeFixture, unittest.TestCase):
         original_print = print
         def observe(*parts, **kwargs):
             if "→ fail" in " ".join(map(str, parts)):
-                self.assertEqual(json.loads((self.root / "run/report.claude-tui.json").read_text())["totals"]["fail"], 1)
+                self.assertEqual(json.loads((self.root / "run/report.antigravity-acp.json").read_text())["totals"]["fail"], 1)
             original_print(*parts, **kwargs)
         with patch("builtins.print", side_effect=observe):
             rc, report, _ = self.main_result(self.scenario("E-FIRST"), self.scenario("E-SECOND"))

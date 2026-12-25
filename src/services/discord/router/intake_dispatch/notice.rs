@@ -5,6 +5,7 @@ use dashmap::DashMap;
 
 use super::{IntakeSubmission, message_handler};
 use crate::services::cluster::intake_router_hook::IntakeBlockedReason;
+use crate::services::discord::outbound::completed_turn_ledger::settle_without_turn;
 
 const BLOCK_NOTICE_INTERVAL: Duration = Duration::from_secs(60);
 static BLOCK_NOTICE_AT: LazyLock<DashMap<(String, u64), Instant>> = LazyLock::new(DashMap::new);
@@ -126,7 +127,10 @@ pub(super) async fn notify_blocked_intake(
     };
     let channel = submission.request.channel_id;
     let provider = submission.provider.as_str();
-    if !claim_blocked_notice_slot((provider.to_owned(), channel.get()), Instant::now()) {
+    let discarded = super::queue_discards(reason);
+    if !discarded
+        && !claim_blocked_notice_slot((provider.to_owned(), channel.get()), Instant::now())
+    {
         return;
     }
     let (cause, held) = match notice {
@@ -152,19 +156,36 @@ pub(super) async fn notify_blocked_intake(
     )
     .await
     {
-        Ok(message) => tracing::info!(
-            provider,
-            channel_id = channel.get(),
-            input_id = submission.request.user_msg_id.get(),
-            notice_id = message.id.get(),
-            reason = cause.unwrap_or(code),
-            reason_class,
-            notice_kind,
-            "intake_notice_posted"
-        ),
+        Ok(message) => {
+            tracing::info!(
+                provider,
+                channel_id = channel.get(),
+                input_id = submission.request.user_msg_id.get(),
+                notice_id = message.id.get(),
+                reason = cause.unwrap_or(code),
+                reason_class,
+                notice_kind,
+                "intake_notice_posted"
+            );
+            if discarded {
+                settle_refused(submission);
+            }
+        }
         Err(error) => {
             tracing::warn!(%error, "[intake_dispatch] failed to send blocked-intake notice")
         }
+    }
+}
+
+fn settle_refused(submission: &IntakeSubmission) {
+    let request = &submission.request;
+    let ids = std::iter::once(request.user_msg_id)
+        .chain(request.source_message_ids.iter().copied())
+        .map(|id| id.get());
+    let channel_id = request.channel_id.get();
+    if let Err(error) = settle_without_turn(&submission.provider, channel_id, ids) {
+        tracing::warn!(channel_id, input_id = request.user_msg_id.get(), %error,
+            "refused input is not settled; catch-up may recover it");
     }
 }
 

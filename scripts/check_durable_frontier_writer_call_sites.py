@@ -115,9 +115,9 @@ EXPECTED_CALL_SITES: dict[str, dict[str, int]] = {
     "record_merged_alias": {
         "src/services/discord/queue_io/turn_admission.rs": 1,
     },
-    # Queued agy inputs the user cancelled; catch-up must not run them again.
-    "settle_agy_cancellations": {
+    "settle_without_turn": {
         "src/services/discord/queue_io.rs": 1,
+        "src/services/discord/router/intake_dispatch/notice.rs": 1,
     },
 }
 
