@@ -192,7 +192,7 @@ pub(super) async fn mailbox_take_next_automatic_under_transition(
 ) -> MailboxTakeNextSoftOutcome {
     let release = super::queue_io::QueueReleaseWatch::observe(shared, provider, channel);
     if (shared.router_ports.promote_readiness_blocked)(shared, provider, channel).await {
-        release.arm(None, "hosted_queue_hold_released");
+        release.arm("hosted_queue_hold_released");
         return MailboxTakeNextSoftOutcome::default();
     }
     #[cfg(unix)]

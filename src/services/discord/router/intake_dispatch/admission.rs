@@ -339,21 +339,20 @@ pub(super) async fn admit_after_remote_check(
                 .await
             {
                 Ok(true) => None,
-                Ok(false) => Some(IntakeAdmission::DeferredOpenRoute {
-                    target_instance_id: target_instance_id.clone(),
-                    wake_at: None,
-                    prepared_uploads: Vec::new(),
-                }),
+                Ok(false) => Some(target_instance_id.clone()),
                 Err(error) => {
                     tracing::warn!(%error, route_id, "[intake_dispatch] stale route retirement failed; retaining fence");
-                    Some(dependency_refusal(IntakeBlockedReason::postgres("stale route retirement", error)))
+                    Some(target_instance_id.clone())
                 }
             }
         }
         _ => None,
     };
-    let mut admission = if let Some(retained) = retained_fence {
-        retained
+    let mut admission = if let Some(target_instance_id) = retained_fence {
+        IntakeAdmission::DeferredOpenRoute {
+            target_instance_id,
+            prepared_uploads: Vec::new(),
+        }
     } else {
         admission_for_decision(
             authority_channel_opt_in,
@@ -430,26 +429,9 @@ pub(super) fn admission_for_decision(
             IntakeAdmission::Local(LocalAdmissionPermit::for_submission(submission))
         }
         IntakeRouterDecision::DeferredOpenRoute {
-            target_instance_id,
-            open_route_status,
-            open_route_age_secs,
-            resolved_owner,
-            ..
+            target_instance_id, ..
         } => IntakeAdmission::DeferredOpenRoute {
             target_instance_id,
-            wake_at: (open_route_status == Some(IntakeOutboxStatus::Pending)
-                && resolved_owner == ResolvedSessionOwner::LiveLocal
-                && matches!(
-                    authority_channel_opt_in,
-                    OwnerAuthorityChannelOptIn::NotOptedIn
-                ))
-            .then(|| open_route_age_secs.filter(|age| *age < forward_pre_claim_timeout_secs))
-            .flatten()
-            .and_then(|age| {
-                tokio::time::Instant::now().checked_add(std::time::Duration::from_secs(
-                    forward_pre_claim_timeout_secs - age,
-                ))
-            }),
             prepared_uploads: Vec::new(),
         },
         IntakeRouterDecision::Blocked { reason } => IntakeAdmission::Blocked { reason },

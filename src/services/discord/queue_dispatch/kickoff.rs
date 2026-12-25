@@ -37,7 +37,7 @@ async fn kickoff_idle_queue_channel_inner(
         channel_id.get(),
         session_runtime::known_thread_parent(channel_id),
     ) {
-        release.arm(None, "queued_route_policy_released");
+        release.arm("queued_route_policy_released");
         return IdleQueueKickoffChannelOutcome::default();
     }
     // An owner's queue is driven by its owner after a completion, never dequeued here.
@@ -61,7 +61,7 @@ async fn kickoff_idle_queue_channel_inner(
         Ok(Ok(_)) => {}
         Ok(Err(reason)) => {
             tracing::info!(%channel_id, %reason, "queue routing policy held input");
-            release.arm(None, "queued_route_policy_released");
+            release.arm("queued_route_policy_released");
             return IdleQueueKickoffChannelOutcome::default();
         }
         Err(error) => {
@@ -206,7 +206,7 @@ async fn kickoff_idle_queue_channel_inner(
             )
             .await;
             if restored.enqueued && restored.persistence_error.is_none() {
-                release.arm(None, "queued_start_dependency_released");
+                release.arm("queued_start_dependency_released");
             } else {
                 let reason = restored
                     .refusal_reason
@@ -289,21 +289,28 @@ pub async fn kickoff_idle_queues(
     .await
 }
 
+pub(in crate::services::discord) async fn idle_channels(
+    shared: &SharedData,
+    provider: &ProviderKind,
+) -> Vec<ChannelId> {
+    let mut channels = Vec::new();
+    for (channel, snapshot) in shared.mailboxes.snapshot_all().await {
+        #[cfg(unix)]
+        if snapshot.v2_queue.is_some() {
+            continue;
+        }
+        if idle_queue_channel_has_kickable_backlog(shared, provider, channel, &snapshot).await {
+            channels.push(channel);
+        }
+    }
+    channels
+}
+
 pub async fn kickoff_idle_queues_with_deps(
     deps: &IntakeDeps<'_>,
     provider: &ProviderKind,
 ) -> usize {
-    let shared = deps.shared;
-    // Collect channels with queued items that are idle (no active turn). Dequeue only
-    // after the routing guard passes so a rejected channel stays preserved on disk/in memory.
-    let mailbox_snapshots = shared.mailboxes.snapshot_all().await;
-    let mut channels_to_kick: Vec<ChannelId> = Vec::new();
-    for (channel_id, snapshot) in mailbox_snapshots {
-        if idle_queue_channel_has_kickable_backlog(shared, provider, channel_id, &snapshot).await {
-            channels_to_kick.push(channel_id);
-        }
-    }
-
+    let channels_to_kick = idle_channels(deps.shared, provider).await;
     if channels_to_kick.is_empty() {
         return 0;
     }

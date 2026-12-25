@@ -37,12 +37,13 @@ pub const VALVE_CLEARED_DISPATCH_MARKER_GRACE: Duration = Duration::from_secs(60
 
 pub(super) fn set_pending_user_dispatch(
     state: &mut ChannelMailboxState,
-    message_id: MessageId,
-    source_message_ids: &[MessageId],
+    head: &Intervention,
     on_drop: super::DispatchReleased,
     wake: super::QueueWake,
 ) -> Arc<DispatchLease> {
-    let sources = source_message_ids
+    let message_id = head.message_id;
+    let sources = head
+        .source_message_ids
         .iter()
         .copied()
         .chain([message_id])
@@ -53,13 +54,15 @@ pub(super) fn set_pending_user_dispatch(
     // window. `queued_message_ids()` unions primary + sources while the entry
     // is queued; the reservation must preserve that same union or the catch-up
     // scan re-recovers an absorbed id and runs its content a second time.
-    state.pending_user_dispatch_source_ids = source_message_ids.to_vec();
+    state
+        .pending_user_dispatch_source_ids
+        .clone_from(&head.source_message_ids);
     state.pending_user_dispatch_orphaned_at =
         Some(Instant::now() + PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER);
     state.pending_user_dispatch_wake = Some(wake);
     state.pending_user_dispatch_lease = Some(Arc::downgrade(&lease));
     state.pending_user_dispatch_persistence = state.last_persistence.clone();
-    state.pending_user_dispatch_consumed = false;
+    state.pending_user_dispatch_uploads = Some(head.pending_uploads.clone());
     // Only reached after this head's marker was written, so the marker file is this actor's own.
     if let Some(persistence) = &state.last_persistence {
         let namespace = super::remint_fence::namespace(persistence);
@@ -86,7 +89,7 @@ pub(super) fn clear_pending_user_dispatch(state: &mut ChannelMailboxState) -> Op
     state.pending_user_dispatch_wake = None;
     state.pending_user_dispatch_lease = None;
     state.pending_user_dispatch_persistence = None;
-    state.pending_user_dispatch_consumed = false;
+    state.pending_user_dispatch_uploads = None;
     cleared
 }
 
@@ -266,7 +269,7 @@ pub(super) fn abandon_pending_dispatch_reservation(
     operation: &str,
 ) -> bool {
     if state.pending_user_dispatch == Some(user_message_id) {
-        state.pending_user_dispatch_consumed = true;
+        state.pending_user_dispatch_uploads = None;
     }
     if !consume_pending_dispatch_marker_if_matches(state, channel_id, user_message_id, operation) {
         return false;
@@ -291,25 +294,12 @@ impl ChannelMailboxState {
     }
 }
 
-pub(super) fn settle_once_at_expiry(
-    expires: Instant,
-    lease: std::sync::Weak<DispatchLease>,
-    mailbox: tokio::sync::mpsc::WeakUnboundedSender<super::ChannelMailboxMsg>,
-) {
-    tokio::spawn(async move {
-        tokio::time::sleep_until(expires.into()).await;
-        if let Some(sender) = mailbox.upgrade() {
-            let _ = sender.send(super::ChannelMailboxMsg::DispatchDropped(lease, None));
-        }
-    });
-}
-
 pub(super) fn release_unclaimed(state: &mut ChannelMailboxState, channel_id: ChannelId) -> bool {
     let Some(message) = state.pending_user_dispatch else {
         return false;
     };
     let operation = "dispatch_lease_dropped";
-    if !state.pending_user_dispatch_consumed {
+    if let Some(uploads) = state.pending_user_dispatch_uploads.clone() {
         let Some(persistence) = state.pending_user_dispatch_persistence.clone() else {
             return false;
         };
@@ -322,7 +312,8 @@ pub(super) fn release_unclaimed(state: &mut ChannelMailboxState, channel_id: Cha
             &persistence.token_hash,
             channel_id,
         ) {
-            Ok(Some((marker, over))) if marker.message_id == message => {
+            Ok(Some((mut marker, over))) if marker.message_id == message => {
+                marker.pending_uploads = uploads;
                 let restored = merge_pending_dispatch_marker_into_state(
                     state,
                     channel_id,

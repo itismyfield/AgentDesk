@@ -558,7 +558,7 @@ pub(super) async fn handle_text_message(
                         route,
                     ).await?;
                     if let Some(release) = release {
-                        release.arm(None, "session_expiry_released");
+                        release.arm("session_expiry_released");
                     }
                     return Ok(IntakeExecution::Executed);
                 }

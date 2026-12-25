@@ -46,9 +46,6 @@ use crate::services::tui_prompt_dedupe::binding_context::execution_context;
 use crate::services::turn_host::{self, TurnHost};
 use crate::services::turn_summary_line::quota::Quota;
 
-mod resident_hold;
-pub use resident_hold::resident_setup_released;
-
 pub struct Placement {
     pub(super) execution: ExecutionPlan,
     pub(super) launch: Arc<RelayLaunch>,

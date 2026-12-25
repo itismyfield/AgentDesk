@@ -144,7 +144,7 @@ async fn decision_original_leaves_the_queue_unrun_unless_its_event_is_open_pg() 
 
 #[tokio::test]
 async fn held_input_wakes_when_its_blocked_route_changes_pg() {
-    use crate::services::discord::pg_wakeup::{self, Topic};
+    use crate::services::discord::pg_wakeup;
     use crate::services::discord::{IdleQueueKickoffChannelOutcome, queue_io};
     let _root = crate::services::discord::health::test_support::isolated_runtime_root();
     let db = TestPostgresDb::create().await;
@@ -173,9 +173,7 @@ async fn held_input_wakes_when_its_blocked_route_changes_pg() {
     .execute(&pool)
     .await
     .unwrap();
-    let hub = pg_wakeup::subscribe(&pool, Topic::Outbox);
-    let mut listening = pg_wakeup::dashboard_listening(&pool);
-    listening.wait_for(|on| *on).await.unwrap();
+    let hub = pg_wakeup::listening_for_tests(&pool).await;
     let (kicked, mut kicks) = tokio::sync::mpsc::unbounded_channel();
     let hook =
         queue_io::set_idle_queue_kick_hook_for_tests(std::sync::Arc::new(move |_, _, at, _| {

@@ -11,11 +11,7 @@ use crate::services::discord::router::intake_dispatch::replay_admission::{
     self as admission, StartStop,
 };
 #[cfg(unix)]
-use crate::services::tui_o::ownership;
-#[cfg(unix)]
-use crate::services::tui_o::writer::agy_delivery::{
-    SettledInput, custody_open, resident_setup_released,
-};
+use crate::services::tui_o::writer::agy_delivery::SettledInput;
 
 type Checked = Result<(), Result<IntakeExecution, Error>>;
 
@@ -78,7 +74,7 @@ async fn stop(
     let requeued =
         defer_unstarted_turn(shared, provider, turn, cancel_token, requeue_here, reason).await;
     if requeued {
-        release.arm(None, reason);
+        release.arm(reason);
     }
     if requeued || !requeue_here {
         return Ok(outcome);
@@ -115,11 +111,6 @@ pub(in crate::services::discord::router::message_handler) const TRANSITION_BUSY:
     "agy recorded channel transition busy";
 
 #[cfg(unix)]
-const EXECUTION_UNSETTLED: &str = "agy recorded execution is still unsettled";
-#[cfg(unix)]
-const WRITER_NOT_READY: &str = "agy recorded writer is not ready";
-
-#[cfg(unix)]
 impl From<SetupError> for HeadlessTurnStartError {
     fn from(error: SetupError) -> Self {
         let reason = error.to_string();
@@ -150,9 +141,9 @@ fn setup_failure_reason(error: &str) -> &'static str {
         "cli_launch_failed" => "CLI 실행 실패/미발견",
         "setup_incomplete" => "세션 초기화 미완료",
         "agy recorded turn awaits custody recovery" => "세션 준비 시간 초과",
-        EXECUTION_UNSETTLED => "앞 실행 기록이 정리되지 않음",
+        "agy recorded execution is still unsettled" => "앞 실행 기록이 정리되지 않음",
         TRANSITION_BUSY => "채널 세션 전환 진행 중",
-        WRITER_NOT_READY => "세션 출력 준비 안 됨",
+        "agy recorded writer is not ready" => "세션 출력 준비 안 됨",
         _ => "실행 준비 중 내부 오류",
     }
 }
@@ -248,61 +239,20 @@ pub(in crate::services::discord::router::message_handler) async fn hand_back_set
         return Err(format!("agy setup handback; channel {channel} refused the requeue").into());
     }
     let snapshot = crate::services::discord::mailbox_snapshot(shared, held).await;
-    let kick = || {
-        schedule_deferred_idle_queue_kickoff_immediate(shared.clone(), provider.clone(), held, hold)
-    };
-    match (
-        automatic_progression(shared, &provider, held, &snapshot),
-        &error,
-    ) {
-        (AutomaticQueueProgression::Eligible(next), _) if next.get() != state.user_msg_id => kick(),
-        (
-            AutomaticQueueProgression::BlockedByCappedRetries
-            | AutomaticQueueProgression::BlockedByUnreadableRetryState,
-            _,
-        ) => {}
-        (_, SetupError::Failed(why)) if why == TRANSITION_BUSY => {
+    match automatic_progression(shared, &provider, held, &snapshot) {
+        AutomaticQueueProgression::Eligible(next) if next.get() != state.user_msg_id => {
+            schedule_deferred_idle_queue_kickoff_immediate(
+                shared.clone(),
+                provider.clone(),
+                held,
+                hold,
+            );
+        }
+        AutomaticQueueProgression::BlockedByCappedRetries => {}
+        _ if matches!(&error, SetupError::Failed(why) if why == TRANSITION_BUSY) => {
             kick_after_transition(shared, &provider, held, held, hold);
         }
-        (_, SetupError::Failed(why)) if why == WRITER_NOT_READY => {
-            let mut owner = ownership::gate(provider.as_str()).subscribe();
-            let reconciled = shared
-                .restart
-                .reconcile_done
-                .load(std::sync::atomic::Ordering::Acquire);
-            let ready = reconciled && owner.borrow().epoch().is_some();
-            release.arm_until(
-                async move {
-                    while !ready && owner.changed().await.is_ok() {
-                        if owner.borrow().epoch().is_some() {
-                            return;
-                        }
-                    }
-                },
-                hold,
-            );
-        }
-        (_, SetupError::Failed(why)) if why != EXECUTION_UNSETTLED => {
-            let (pool, token_hash) = (shared.pg_pool.clone(), shared.token_hash.clone());
-            release.arm_until(
-                async move {
-                    let released = match &pool {
-                        Some(pool) => {
-                            resident_setup_released(pool, &token_hash, &held.to_string()).await
-                        }
-                        None => Err("agy session store is unavailable".into()),
-                    };
-                    if let Err(error) = released {
-                        tracing::warn!(channel, %error, "agy input waits for its session row");
-                        std::future::pending::<()>().await;
-                    }
-                },
-                hold,
-            );
-        }
-        (_, SetupError::TimerWoken) => release.arm(None, hold),
-        _ if custody_open(channel) => release.arm(None, hold),
-        _ => kick(),
+        _ => release.arm(hold),
     }
     let outcome = match state.intake_outbox_id {
         Some(_) => IntakeExecution::Executed,

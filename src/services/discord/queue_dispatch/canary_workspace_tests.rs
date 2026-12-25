@@ -160,6 +160,10 @@ async fn restored_workspace_wakes_the_parked_canary_pg() {
     let canary = ChannelId::new(CANARY_CHANNEL);
     fixture.shared.core.lock().await.sessions.remove(&canary);
     break_workspace(&fixture);
+    let _hub = crate::services::discord::pg_wakeup::listening_for_tests(
+        fixture.shared.pg_pool.as_ref().unwrap(),
+    )
+    .await;
     let (kicked, mut kicks) = tokio::sync::mpsc::unbounded_channel();
     let _hook = queue_io::set_idle_queue_kick_hook_for_tests(Arc::new(move |_, _, at, _| {
         let kicked = kicked.clone();

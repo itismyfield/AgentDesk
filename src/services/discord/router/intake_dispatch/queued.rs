@@ -64,7 +64,7 @@ impl QueuedRestoreOwner {
         if !restored.enqueued || restored.persistence_error.is_some() {
             tracing::error!(provider = self.provider.as_str(), channel_id = self.channel_id.get(),
                 refusal_reason = ?restored.refusal_reason, persistence_error = ?restored.persistence_error,
-                "queued input return failed; dispatch marker retains custody");
+                "queued input return failed");
         }
         if let Some(held) = held_channel {
             super::super::super::queue_io::kick_after_transition(
@@ -75,7 +75,7 @@ impl QueuedRestoreOwner {
                 "queued_transition_busy_restored",
             );
         } else {
-            release.arm(None, "queued_host_release");
+            release.arm("queued_host_release");
         }
         super::super::IntakeExecution::Deferred
     }
@@ -168,22 +168,16 @@ pub(crate) async fn admit_queued_intake(
             }
         }
     }
-    let route_wait = match &admission {
-        IntakeAdmission::DeferredOpenRoute { wake_at, .. } => Some(*wake_at),
-        IntakeAdmission::ReplayDeferred(_)
-        | IntakeAdmission::Blocked { .. }
-        | IntakeAdmission::WriterBlocked { .. } => Some(None),
-        _ => None,
-    };
+    let route_wait = matches!(
+        &admission,
+        IntakeAdmission::DeferredOpenRoute { .. }
+            | IntakeAdmission::ReplayDeferred(_)
+            | IntakeAdmission::Blocked { .. }
+            | IntakeAdmission::WriterBlocked { .. }
+    );
     let writer_boot = matches!(&admission, IntakeAdmission::DeferredWriterBoot(..));
     let transient = match &admission {
         IntakeAdmission::Transient(reason, _) => Some(*reason),
-        IntakeAdmission::WriterBlocked {
-            cause,
-            reason: super::IntakeBlockedReason::RoutingDependencyFailed { .. },
-        } if *cause != super::writer_hold::LOCAL_INPUT_EXCLUDED => {
-            Some(super::TransientIntake::WriterStarting)
-        }
         _ => None,
     };
     let local_permit = match admission {
@@ -241,10 +235,8 @@ pub(crate) async fn admit_queued_intake(
                 );
                 return QueuedAdmissionDisposition::RejectedRestore;
             }
-            if restored.persistence_error.is_none()
-                && let Some(deadline) = route_wait
-            {
-                release.arm(deadline, "queued_route_released");
+            if restored.persistence_error.is_none() && route_wait {
+                release.arm("queued_route_released");
             }
             if writer_boot
                 && crate::services::tui_o::writer::host::channel_accepts(channel_id.get())

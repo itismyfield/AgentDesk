@@ -1009,10 +1009,7 @@ enum ChannelMailboxMsg {
         persistence: QueuePersistenceContext,
         reply: oneshot::Sender<HasPendingSoftQueueResult>,
     },
-    DispatchDropped(
-        std::sync::Weak<DispatchLease>,
-        Option<mpsc::WeakUnboundedSender<ChannelMailboxMsg>>,
-    ),
+    DispatchDropped(std::sync::Weak<DispatchLease>),
     TakeNextSoft {
         on_drop: DispatchReleased,
         wake: QueueWake,
@@ -1218,7 +1215,8 @@ struct ChannelMailboxState {
     claim_log: claim_observation::ClaimLog,
     pending_user_dispatch_lease: Option<std::sync::Weak<DispatchLease>>,
     pending_user_dispatch_persistence: Option<QueuePersistenceContext>,
-    pending_user_dispatch_consumed: bool,
+    pending_user_dispatch_uploads:
+        Option<crate::services::cluster::attachment_transfer::uploads::PendingUploads>,
     pending_user_dispatch_wake: Option<QueueWake>,
     pending_user_dispatch_orphaned_at: Option<Instant>,
     inbound_stall_ends_at: Option<Instant>,
@@ -1748,18 +1746,15 @@ fn input_mailbox_step(
             }
             let _ = reply.send(pending_result);
         }
-        ChannelMailboxMsg::DispatchDropped(lease, settle_later) => {
+        ChannelMailboxMsg::DispatchDropped(lease) => {
             if state
                 .pending_user_dispatch_lease
                 .as_ref()
                 .is_some_and(|saved| saved.ptr_eq(&lease))
-                && !state.wake_after_release(|state| {
-                    dispatch_reservation::release_unclaimed(state, channel_id)
-                })
-                && let Some(mailbox) = settle_later
-                && let Some(expires) = state.pending_user_dispatch_orphaned_at
             {
-                dispatch_reservation::settle_once_at_expiry(expires, lease, mailbox);
+                state.wake_after_release(|state| {
+                    dispatch_reservation::release_unclaimed(state, channel_id)
+                });
             }
         }
         ChannelMailboxMsg::TakeNextSoft {
@@ -1800,17 +1795,6 @@ fn input_mailbox_step(
             let previous_queue = state.intervention_queue.clone();
             let next_result = take_unsettled(&mut state, channel_id, primary_message_id);
             let queue_len_after = state.intervention_queue.len();
-            // #3167 BLOCKER-2 — capture the dispatched head id BEFORE the
-            // intervention is moved into the reply, so we can reserve the
-            // dequeue→claim window against a racing Background start.
-            let dispatched_head = next_result.intervention.as_ref().map(|i| i.message_id);
-            // #5191: the merged head answers for every absorbed id too;
-            // capture them alongside the primary for the same reason.
-            let dispatched_head_sources = next_result
-                .intervention
-                .as_ref()
-                .map(|i| i.source_message_ids.clone())
-                .unwrap_or_default();
             let marker_error = if let Some(intervention) = next_result.intervention.as_ref() {
                 save_channel_pending_dispatch_marker(
                     &persistence.provider,
@@ -1871,14 +1855,8 @@ fn input_mailbox_step(
                 // #3167 BLOCKER-2 — a head was handed out for dispatch but
                 // the slot is not claimed until `intake_turn` runs. Reserve
                 // the window so a Background start cannot slip in ahead.
-                if let Some(head) = dispatched_head {
-                    let dispatch_lease = set_pending_user_dispatch(
-                        &mut state,
-                        head,
-                        &dispatched_head_sources,
-                        on_drop,
-                        wake,
-                    );
+                if let Some(head) = next_result.intervention.as_ref() {
+                    let dispatch_lease = set_pending_user_dispatch(&mut state, head, on_drop, wake);
                     TakeNextSoftResult {
                         selection_stale: false,
                         intervention: next_result.intervention,

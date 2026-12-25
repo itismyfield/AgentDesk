@@ -5,18 +5,15 @@ use poise::serenity_prelude::ChannelId;
 use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
 use crate::ui::ai_screen::HistoryItem;
 
-#[derive(Default)]
 pub struct CoreState {
-    pub canary_recheck: std::sync::Arc<tokio::sync::Notify>,
     pub sessions: HashMap<ChannelId, EngineSession>,
 }
 
 impl CoreState {
     pub fn session_entry(&mut self, channel_id: ChannelId) -> &mut EngineSession {
-        self.sessions.entry(channel_id).or_insert_with(|| {
-            self.canary_recheck.notify_one();
-            EngineSession::new(channel_id)
-        })
+        self.sessions
+            .entry(channel_id)
+            .or_insert_with(|| EngineSession::new(channel_id))
     }
 }
 

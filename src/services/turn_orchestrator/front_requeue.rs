@@ -93,9 +93,6 @@ pub(super) fn restore_dequeued(
             persistence_error: None,
         };
     }
-    if let Some(error) = absorb_disk_queue_error(state, channel_id, &persistence) {
-        return RequeueInterventionResult::absorb_failed(error);
-    }
     let identity_ids = intervention_identity_ids(&intervention);
     let authorized_pending_restore = dispatch_lease.as_ref().and_then(|lease| {
         let pending = state.pending_user_dispatch?;
@@ -107,6 +104,14 @@ pub(super) fn restore_dequeued(
             && original.token_hash == persistence.token_hash)
             .then_some(pending)
     });
+    if authorized_pending_restore.is_some()
+        && let Some(uploads) = &mut state.pending_user_dispatch_uploads
+    {
+        uploads.clone_from(&intervention.pending_uploads);
+    }
+    if let Some(error) = absorb_disk_queue_error(state, channel_id, &persistence) {
+        return RequeueInterventionResult::absorb_failed(error);
+    }
     if preserve_marker && authorized_pending_restore.is_none() {
         return RequeueInterventionResult {
             enqueued: false,

@@ -5,9 +5,8 @@ use std::time::{Duration, Instant};
 use poise::serenity_prelude::MessageId;
 
 use super::{
-    ActiveTurnKind, ChannelMailboxState, VALVE_CLEARED_DISPATCH_MARKER_GRACE,
-    clear_pending_user_dispatch, pending_dispatch_lease_is_orphaned,
-    record_valve_cleared_pending_dispatch,
+    ActiveTurnKind, ChannelMailboxState, clear_pending_user_dispatch,
+    pending_dispatch_lease_is_orphaned, record_valve_cleared_pending_dispatch,
 };
 
 pub(super) const INBOUND_ORDER_FAIL_OPEN_AFTER: Duration = Duration::from_secs(3 * 60);
@@ -85,16 +84,8 @@ fn background_defers_claim(state: &ChannelMailboxState, turn_kind: ActiveTurnKin
 }
 
 fn retire_stalled_pending_dispatch(state: &mut ChannelMailboxState) {
-    let wake = state.pending_user_dispatch_wake.take();
     if let Some(cleared_id) = clear_pending_user_dispatch(state) {
         record_valve_cleared_pending_dispatch(state, cleared_id);
-        if let Some(wake) = wake {
-            let deadline = tokio::time::Instant::now() + VALVE_CLEARED_DISPATCH_MARKER_GRACE;
-            tokio::spawn(async move {
-                tokio::time::sleep_until(deadline).await;
-                wake();
-            });
-        }
     }
 }
 

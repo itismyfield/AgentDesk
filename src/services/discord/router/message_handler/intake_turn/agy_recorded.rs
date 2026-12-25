@@ -2099,59 +2099,6 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread", start_paused = true)]
-    async fn held_input_wakes_when_its_agy_setup_hold_ends() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
-        let cases: [(&str, SetupError, bool); 4] = [
-            ("writer", "agy recorded writer is not ready".into(), true),
-            (
-                "transition",
-                "agy recorded channel transition busy".into(),
-                true,
-            ),
-            ("held relay", "pending_rpc".into(), false),
-            ("previous turn", SetupError::PreviousTurnOpen, true),
-        ];
-        for (index, (case, error, wakes)) in cases.into_iter().enumerate() {
-            let channel = ChannelId::new(10_196_901 + index as u64);
-            let (shared, state, cancel) = unsettled_input(
-                channel,
-                MessageId::new(10_196_911 + index as u64),
-                None,
-                None,
-            )
-            .await;
-            shared.http.cached_bot_token.set("fixture".into()).unwrap();
-            let (mut kicks, _hook) = kicks_at(channel);
-            let held = (case == "transition")
-                .then(|| UnplacedLease::try_acquire(shared.as_ref(), channel).unwrap());
-            super::super::intake_turn::replay_start::hand_back_setup(
-                &shared,
-                &state,
-                &cancel,
-                Duration::ZERO,
-                error,
-                |_, _, _| std::future::ready(Ok(MessageId::new(1))),
-            )
-            .await
-            .unwrap();
-            let gate = (case == "writer").then(|| ownership::gate("antigravity"));
-            if gate.is_some() || held.is_some() {
-                tokio::time::sleep(Duration::from_secs(1)).await;
-                assert!(kicks.try_recv().is_err(), "{case}: early");
-            }
-            drop(held);
-            if let Some(gate) = &gate {
-                gate.acquired();
-            }
-            let woke = tokio::time::timeout(Duration::from_secs(61), kicks.recv()).await;
-            assert_eq!(woke.is_ok(), wakes, "{case}");
-            if let Some(gate) = gate {
-                gate.close();
-            }
-        }
-    }
-
-    #[tokio::test(flavor = "current_thread", start_paused = true)]
     async fn input_behind_a_capped_agy_setup_runs_next() {
         use crate::services::discord::{busy_followup_retry_store as retry, mailbox_snapshot};
         use crate::services::turn_orchestrator::ChannelMailboxRegistry;
@@ -2223,6 +2170,7 @@ mod tests {
             if stored {
                 test_support::insert_session(&pool, &pending).await;
             }
+            let _hub = crate::services::discord::pg_wakeup::listening_for_tests(&pool).await;
             let (mut kicks, _hook) = kicks_at(channel);
             super::super::intake_turn::replay_start::hand_back_setup(
                 &shared,
@@ -2253,143 +2201,6 @@ mod tests {
                 .await
                 .expect("the session row change wakes the held input");
         }
-        pool.close().await;
-        db.drop().await;
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn held_input_wakes_when_its_resident_relay_goes_quiet_pg() {
-        check_resident_release(false).await;
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn held_input_wakes_when_its_resident_relay_dies_pg() {
-        check_resident_release(true).await;
-    }
-
-    async fn check_resident_release(dies: bool) {
-        use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
-        use crate::db::dispatched_sessions::hosted_execution::{
-            HostedOwner, HostedState, test_support,
-        };
-        use crate::services::agy_acp::{
-            Launch,
-            plan::RecordedStdio,
-            relay::{
-                Prefix, Record,
-                launch::{RelayLaunch, serve},
-            },
-        };
-        use crate::services::herdr_launch::HerdrLaunchEndpoint;
-        use crate::services::session_host::herdr::contract::ServerWitness;
-
-        let _root = crate::config::TestRuntimeRootGuard::new();
-        let work = tempfile::tempdir_in("/tmp").unwrap();
-        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
-        let channel = ChannelId::new(10_196_931);
-        let (shared, state, cancel) = unsettled_input(
-            channel,
-            MessageId::new(10_196_932),
-            None,
-            Some(pool.clone()),
-        )
-        .await;
-        let owner = HostedOwner {
-            provider: ProviderKind::Antigravity.as_str().into(),
-            discord_token_hash: shared.token_hash.clone(),
-            runtime_root: work.path().display().to_string(),
-            ..test_support::owner(&channel.to_string())
-        };
-        let update = |status| {
-            format!(
-                r#"printf '%s\n' '{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s","update":{{"sessionUpdate":"tool_call_update","toolCallId":"late","status":"{status}"}}}}}}'"#
-            )
-        };
-        let script = format!(
-            "{}\nuntil [ -e release ]; do sleep 0.05; done\n{}\nIFS= read -r stop",
-            update("in_progress"),
-            update("completed")
-        );
-        let provider = Launch {
-            program: "/bin/sh".into(),
-            resolution: None,
-            args: vec!["-c".into(), script],
-            cwd: work.path().to_owned(),
-            env: Vec::new(),
-            unset_env: Vec::new(),
-        };
-        let launch = RelayLaunch::prepare(
-            &work.path().join("ar"),
-            RecordedStdio {
-                logical_channel: channel.get(),
-                endpoint: HerdrLaunchEndpoint {
-                    execution_node: owner.owner_node.clone(),
-                    config_key: "fixture".into(),
-                    socket_addr: "/tmp/herdr-test.sock".into(),
-                    herdr_session: "fixture".into(),
-                },
-                owner: owner.clone(),
-                identity: SessionIdentityKind::DiscordChannel,
-                execution_nonce: uuid::Uuid::new_v4(),
-                witness: ServerWitness::for_test(1),
-            },
-            &provider,
-            "fixture".into(),
-            std::path::Path::new("/bin/false"),
-        )
-        .unwrap();
-        let mut bound = test_support::record(&owner, &launch.plan().nonce(), HostedState::Bound);
-        bound.expected.as_mut().unwrap().binding_provider = owner.provider.clone();
-        bound.source_ref.initial_source = launch.cancel_source();
-        test_support::insert_session(&pool, &bound).await;
-        let spec = launch.dir().parent().unwrap().join("spec.json");
-        let serving = tokio::spawn(async move { serve(&spec).await });
-        tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-                let Ok(mut log) = Prefix::open(launch.dir(), launch.header()) else {
-                    continue;
-                };
-                let end = log.durable_end().unwrap();
-                if std::iter::from_fn(|| log.next_until(end).unwrap())
-                    .any(|entry| matches!(entry.record, Record::Inbound { .. }))
-                {
-                    break;
-                }
-            }
-        })
-        .await
-        .expect("the resident's open tool is recorded");
-
-        let (mut kicks, _hook) = kicks_at(channel);
-        super::super::intake_turn::replay_start::hand_back_setup(
-            &shared,
-            &state,
-            &cancel,
-            Duration::ZERO,
-            "activity_not_quiet".into(),
-            |_, _, _| std::future::ready(Ok(MessageId::new(1))),
-        )
-        .await
-        .unwrap();
-        assert!(
-            tokio::time::timeout(Duration::from_millis(500), kicks.recv())
-                .await
-                .is_err(),
-            "the relay is still busy"
-        );
-        if dies {
-            serving.abort();
-        } else {
-            std::fs::write(work.path().join("release"), b"").unwrap();
-        }
-        tokio::time::timeout(Duration::from_secs(5), kicks.recv())
-            .await
-            .expect("the relay's own quiet state or end wakes the held input");
-        std::fs::write(work.path().join("release"), b"").unwrap();
-        serving.abort();
-        drop(shared);
         pool.close().await;
         db.drop().await;
     }

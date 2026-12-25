@@ -70,7 +70,7 @@ impl QueuedRestoreOwner {
             .into());
         }
         if let Some(release) = handoff.release {
-            release.arm(None, "session_expiry_released");
+            release.arm("session_expiry_released");
         } else {
             queue_io::schedule_race_loss_requeue_post_enqueue_idle_recheck(
                 deps.shared.clone(),

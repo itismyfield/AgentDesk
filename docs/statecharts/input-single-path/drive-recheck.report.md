@@ -66,7 +66,7 @@ mailbox commit은 drive의 관측을 갱신한다. 선두가 사라지면 이전
 | retry due는 host 준비와 독립적으로 소비된다 | [InputDriveRecheck](InputDriveRecheck.tla)의 `ExactDue`와 `QueueEventuallyDelivered` |
 | 빈 drive가 종료되고 퇴역한 actor의 타이머가 새 actor에 영향을 주지 않는다 | [InputDriveLifecycle](InputDriveLifecycle.tla)의 `EmptyEventuallyStops`, `NoTimerWithoutLiveWork`, `NoForeignRequest` |
 
-K05 Lifecycle의 [Before](InputDriveLifecycleBefore.cfg)는 마지막 host/route/dispatch lease 해제의 wake가 없어 `ReadyEventuallyJudged`를 위반한다(3회 TLC: 7.7초). [After](InputDriveLifecycleAfter.cfg)는 해제에서 등록한 요청을 worker 종료와 owner 인수 사이에도 잃지 않는다(3회 TLC: 8.6초, 위반 없음). 두 cfg만 검사했고 기대 목록 일치 2/2, `STEP_RC=0`이다. [제품 진입점](native-attribution.entrypoints.md#8997-k05--inputdrivelifecycle-booleans과-제품-진입점)에서 모델 전이를 실제 경계와 대조한다.
+Lifecycle의 [Before](InputDriveLifecycleBefore.cfg)는 `ReadyEventuallyJudged`의 반례를, [After](InputDriveLifecycleAfter.cfg)는 재판정을 통한 진행을 검사한다.
 
 ## #8323 외부 Claude 턴
 

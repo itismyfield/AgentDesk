@@ -160,7 +160,6 @@ pub(crate) enum IntakeAdmission {
     ReplayDeferred(replay_admission::ReplayDefer),
     DeferredOpenRoute {
         target_instance_id: String,
-        wake_at: Option<tokio::time::Instant>,
         prepared_uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,
     },
     Blocked {

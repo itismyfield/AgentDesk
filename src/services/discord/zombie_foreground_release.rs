@@ -115,21 +115,28 @@ pub async fn release_cancelled_child_turn(
     surface: &'static str,
     expected: Option<&Arc<CancelToken>>,
 ) -> ZombieForegroundReleaseOutcome {
-    let mut waiting = None;
+    let mut watch = None;
     let result = release_with_evidence(shared, provider, channel_id, surface, |snapshot| {
         let token = snapshot
             .cancel_token
             .as_ref()
             .filter(|current| expected.is_none_or(|expected| Arc::ptr_eq(current, expected)));
-        let evidence = collect_zombie_foreground_evidence(provider, token);
-        if evidence.active_turn_cancelled && evidence.tui_structurally_idle == Some(false) {
-            waiting = token.cloned();
+        watch = token.and_then(|token| {
+            token
+                .child_exit_watch()
+                .map(|(generation, exited)| (token.clone(), generation, exited))
+        });
+        let mut evidence = collect_zombie_foreground_evidence(provider, token);
+        if let Some((token, generation, _)) = &watch
+            && token.child_exit_matches(*generation)
+        {
+            evidence.tui_structurally_idle = Some(true);
         }
         evidence
     })
     .await;
-    if let Some(token) = waiting
-        && let Some((generation, mut exited)) = token.child_exit_watch()
+    if result.verdict == Some(ZombieForegroundVerdict::HoldTuiNotIdle)
+        && let Some((token, generation, mut exited)) = watch
     {
         let done = shared.mailboxes.turn_finished(channel_id);
         let (shared, provider) = (shared.clone(), provider.clone());

@@ -286,7 +286,9 @@ pub fn make_shared_data_for_tests_with_ports(
     let tmux_relay_coords = Arc::new(dashmap::DashMap::new());
     let mut prepared_bot_state = None;
     let engine_runtime = EngineRuntime::new(ProviderKind::Claude, 9, pg_pool, Vec::new(), || {
-        let core = tokio::sync::Mutex::new(CoreState::default());
+        let core = tokio::sync::Mutex::new(CoreState {
+            sessions: std::collections::HashMap::new(),
+        });
         let mailboxes = ChannelMailboxRegistry::default();
         let settings = tokio::sync::RwLock::new(DiscordBotSettings::default());
         let api_timestamps = dashmap::DashMap::new();

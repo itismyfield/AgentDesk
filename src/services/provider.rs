@@ -256,11 +256,18 @@ impl CancelToken {
 
     pub fn child_exit_watch(&self) -> Option<(u64, tokio::sync::watch::Receiver<u64>)> {
         let generation = self.child_reap_generation();
-        (generation != 0).then(|| (generation, self.child_exited.subscribe()))
+        (generation != 0 && self.unhosted_child())
+            .then(|| (generation, self.child_exited.subscribe()))
     }
 
     pub fn child_exit_matches(&self, generation: u64) -> bool {
-        self.child_reap_generation() == generation && *self.child_exited.borrow() == generation
+        self.unhosted_child()
+            && self.child_reap_generation() == generation
+            && *self.child_exited.borrow() == generation
+    }
+
+    fn unhosted_child(&self) -> bool {
+        self.herdr_interrupt_state().is_none() && self.tmux_session_name().is_none()
     }
 
     #[cfg(any(test, feature = "test-support"))]

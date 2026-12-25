@@ -69,6 +69,7 @@ struct DeferredHookBacklogGuard {
     slot: Arc<BackstopSlot>,
 }
 
+const DEFERRED_IDLE_QUEUE_BACKSTOP_DELAY: std::time::Duration = std::time::Duration::from_secs(60);
 pub const DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY: std::time::Duration =
     std::time::Duration::from_secs(2);
 pub fn deferred_idle_queue_initial_presleep(immediate: bool) -> std::time::Duration {
@@ -191,16 +192,8 @@ impl QueueReleaseWatch {
         }
     }
 
-    pub fn arm(self, deadline: Option<tokio::time::Instant>, reason: &'static str) {
-        self.arm_until(
-            async move {
-                match deadline {
-                    Some(at) => tokio::time::sleep_until(at).await,
-                    None => std::future::pending().await,
-                }
-            },
-            reason,
-        );
+    pub fn arm(self, reason: &'static str) {
+        self.arm_until(std::future::pending(), reason);
     }
 
     pub fn arm_until(
@@ -292,6 +285,20 @@ pub fn spawn_turn_completion_idle_queue_listener(shared: Arc<SharedData>, provid
     // registration is either delivered to `rx` or observed by that snapshot.
     let mut rx = super::turn_completion_events::subscribe_turn_completion_events(shared.as_ref());
     super::task_supervisor::spawn_observed("turn_completion_idle_queue_listener", async move {
+        let sweep = async {
+            let period = DEFERRED_IDLE_QUEUE_BACKSTOP_DELAY;
+            let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                ticks.tick().await;
+                for channel in queue_dispatch::kickoff::idle_channels(&shared, &provider).await {
+                    schedule_deferred_idle_queue_kickoff_immediate(
+                        shared.clone(), provider.clone(), channel, "idle_queue_backstop",
+                    );
+                }
+            }
+        };
+        let completions = async {
         let _ =
             reconcile_all_ready_idle_queues(&shared, &provider, "turn_completion_listener_start")
                 .await;
@@ -348,6 +355,11 @@ pub fn spawn_turn_completion_idle_queue_listener(shared: Arc<SharedData>, provid
                     break;
                 }
             }
+        }
+        };
+        tokio::select! {
+            _ = sweep => {},
+            () = completions => {},
         }
     });
 }

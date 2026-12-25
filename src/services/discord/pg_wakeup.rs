@@ -270,6 +270,16 @@ pub fn subscribe_dashboard(
     })
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub async fn listening_for_tests(pool: &PgPool) -> Subscription {
+    let subscription = subscribe(pool, Topic::Outbox);
+    dashboard_listening(pool)
+        .wait_for(|ready| *ready)
+        .await
+        .unwrap();
+    subscription
+}
+
 pub fn dashboard_listening(pool: &PgPool) -> watch::Receiver<bool> {
     hub(pool).listening.subscribe()
 }

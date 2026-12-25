@@ -124,6 +124,7 @@ async fn held_until_release(id: u64, completion: bool) {
     let provider = ProviderKind::Claude;
     let channel = ChannelId::new(id);
     let message = MessageId::new(id + 1);
+    let ready_at = tokio::time::Instant::now() + std::time::Duration::from_secs(120);
     shared
         .mailbox(channel)
         .replace_queue(
@@ -138,7 +139,7 @@ async fn held_until_release(id: u64, completion: bool) {
             if at != channel {
                 return None;
             }
-            let delivered = if reason == "source_released" {
+            let delivered = if reason == "source_released" || tokio::time::Instant::now() >= ready_at {
                 let taken = shared
                     .mailbox(at)
                     .take_next_soft(queue_persistence_context(&shared, &provider, at))
@@ -185,6 +186,7 @@ async fn held_until_release(id: u64, completion: bool) {
         Some(None)
     );
     yield_backstop_tasks().await;
+    tokio::time::advance(std::time::Duration::from_secs(59)).await;
     yield_backstop_tasks().await;
     assert_eq!(
         mailbox_snapshot(&shared, channel).await.intervention_queue[0].message_id,
@@ -194,12 +196,15 @@ async fn held_until_release(id: u64, completion: bool) {
         rx.try_recv(),
         Err(tokio::sync::mpsc::error::TryRecvError::Empty)
     ));
-    schedule_deferred_idle_queue_kickoff_immediate(
-        shared.clone(),
-        provider,
-        channel,
-        "source_released",
-    );
+    if completion {
+        tokio::time::advance(std::time::Duration::from_secs(1)).await;
+        assert_eq!(tokio::time::timeout(std::time::Duration::from_millis(20), rx.recv()).await.unwrap(), Some(None));
+        tokio::time::advance(std::time::Duration::from_secs(60)).await;
+    } else {
+        schedule_deferred_idle_queue_kickoff_immediate(
+            shared.clone(), provider, channel, "source_released",
+        );
+    }
     assert_eq!(
         tokio::time::timeout(std::time::Duration::from_millis(20), rx.recv())
             .await
@@ -356,9 +361,11 @@ async fn race_loss_recheck_fences_on_transition_without_parking_a_waiter_5170() 
                 hook_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 let taken =
                     mailbox_take_next_automatic_intervention(&shared, &provider, channel).await;
-                Some(IdleQueueKickoffChannelOutcome {
-                    started: taken.intervention.is_some(),
-                })
+                let input = taken.intervention.unwrap();
+                let started = mailbox_try_start_turn(
+                    &shared, channel, Arc::new(CancelToken::new()), input.author_id, input.message_id,
+                ).await;
+                Some(IdleQueueKickoffChannelOutcome { started })
             })
         }));
 
@@ -417,7 +424,7 @@ async fn race_loss_recheck_fences_on_transition_without_parking_a_waiter_5170() 
     let released = mailbox_snapshot(&shared, channel_id).await;
     assert_eq!(kick_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert!(released.intervention_queue.is_empty());
-    assert_eq!(released.pending_user_dispatch, Some(queued_msg));
+    assert_eq!(released.active_user_message_id, Some(queued_msg));
     assert!(
         !shared
             .restart
@@ -471,19 +478,6 @@ fn scoped_runtime_root() -> ScopedRuntimeRoot {
     }
 }
 
-/// #4270 pin — sustained-busy convergence over the PRODUCTION defer
-/// sequence (`take_next_soft` promote → `mailbox_restore_dequeued_head`
-/// with the promote's own dispatch lease + slow-backstop arm, exactly what
-/// the `dispatch_queued_turn` promote gate runs — see
-/// `router::intake_dispatch::queued`'s deferred-admission arm): repeated
-/// cycles converge to a SINGLE queue entry and a SINGLE coalesced slow
-/// backstop (no accumulation / oscillation), and never fire a fast kick.
-///
-/// #5181/#4797 note: the front-restore is lease-AUTHORIZED. Since #4811 the
-/// lease-less `mailbox_requeue_intervention_front` is refused with
-/// `SourceIdPendingOrActive` once the promote has reserved
-/// `pending_user_dispatch`, so threading the promote's lease through is what
-/// makes the defer preserve the follow-up instead of dropping it.
 #[tokio::test(flavor = "current_thread")]
 async fn promote_defer_requeue_converges_no_oscillation_across_cycles_4270() {
     let _root = scoped_runtime_root();

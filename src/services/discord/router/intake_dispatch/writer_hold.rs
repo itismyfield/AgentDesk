@@ -1,8 +1,6 @@
 use super::{IntakeAdmission, IntakeBlockedReason, IntakeDeps, IntakeRoute, IntakeSubmission};
 use crate::services::tui_o::cutover::intake_route;
 
-pub(super) const LOCAL_INPUT_EXCLUDED: &str = "local_input_excluded";
-
 pub(crate) async fn admit_text_intake(
     deps: &IntakeDeps<'_>,
     submission: &IntakeSubmission,
@@ -18,7 +16,7 @@ pub(crate) async fn admit_text_intake(
     .await
     {
         Ok(true) => IntakeAdmission::WriterBlocked {
-            cause: LOCAL_INPUT_EXCLUDED,
+            cause: "local_input_excluded",
             reason: IntakeBlockedReason::RoutingDependencyFailed {
                 detail: crate::config::remote_agents::LOCAL_BLOCKED.into(),
             },

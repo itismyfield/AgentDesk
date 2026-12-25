@@ -56,7 +56,6 @@ enum Request {
         header: Header,
         end: u64,
     },
-    Progress(u64),
     Intent(Value),
     Accept(Action),
     Frontier,
@@ -229,10 +228,6 @@ pub(super) async fn serve(mut socket: Server, shared: Shared) -> io::Result<()> 
             .await?;
         return write(&mut socket, &Reply::Frontier(end)).await;
     }
-    if let Request::Progress(end) = first {
-        let progress = shared.with(|state| Ok(state.progress.subscribe())).await?;
-        return write_growth(&mut socket, progress, end).await;
-    }
     let (header, vacant, steering) = match first {
         Request::Attach(header) => (header, false, true),
         Request::AttachWithoutSteering(header) => (header, false, false),
@@ -256,7 +251,7 @@ pub(super) async fn serve(mut socket: Server, shared: Shared) -> io::Result<()> 
         loop {
             let req = read(&mut socket).await?;
             if let Request::After(end) = req {
-                let progress = shared
+                let mut progress = shared
                     .with(move |state| {
                         if end > state.frontier(epoch)? {
                             return Err(invalid("agy relay reader has a foreign frontier"));
@@ -264,7 +259,13 @@ pub(super) async fn serve(mut socket: Server, shared: Shared) -> io::Result<()> 
                         Ok(state.progress.subscribe())
                     })
                     .await?;
-                write_growth(&mut socket, progress, end).await?;
+                let next = tokio::select! {
+                    next = progress.wait_for(|frontier| frontier.end > end) => {
+                        next.map_err(|_| invalid("agy relay progress ended"))?.end
+                    }
+                    closed = wait_disconnected(&socket) => return closed,
+                };
+                write(&mut socket, &Reply::Frontier(next)).await?;
                 continue;
             }
             let outcome = shared
@@ -287,7 +288,6 @@ pub(super) async fn serve(mut socket: Server, shared: Shared) -> io::Result<()> 
                     | Request::Steer(_)
                     | Request::RetireQuiet { .. }
                     | Request::Retire { .. }
-                    | Request::Progress(_)
                     | Request::After(_) => Err(invalid("connection already attached")),
                 })
                 .await;
@@ -318,20 +318,6 @@ pub(super) async fn serve(mut socket: Server, shared: Shared) -> io::Result<()> 
         })
         .await?;
     result
-}
-
-async fn write_growth(
-    socket: &mut Server,
-    mut progress: tokio::sync::watch::Receiver<super::Progress>,
-    end: u64,
-) -> io::Result<()> {
-    let next = tokio::select! {
-        next = progress.wait_for(|frontier| frontier.end > end) => {
-            next.map_err(|_| invalid("agy relay progress ended"))?.end
-        }
-        closed = wait_disconnected(socket) => return closed,
-    };
-    write(socket, &Reply::Frontier(next)).await
 }
 
 async fn wait_disconnected(socket: &Server) -> io::Result<()> {
@@ -458,15 +444,6 @@ pub(crate) async fn fence_steering(
         }
     })
     .await?
-}
-
-pub(super) async fn progressed(dir: &Path, end: u64) -> io::Result<u64> {
-    let mut socket = connect(dir).await?;
-    write(&mut socket, &Request::Progress(end)).await?;
-    match read(&mut socket).await? {
-        Reply::Frontier(next) => Ok(next),
-        _ => Err(invalid("unexpected relay progress reply")),
-    }
 }
 
 pub(crate) async fn retire_idle(dir: &Path, header: Header, end: u64) -> io::Result<bool> {

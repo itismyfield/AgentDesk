@@ -22,16 +22,7 @@ pub async fn parked(shared: &Arc<SharedData>, provider: &ProviderKind, channel: 
     if core.sessions.contains_key(&channel) || workspace.as_ref().is_some_and(|at| at.is_dir()) {
         return false;
     }
-    let attached = core.canary_recheck.clone();
-    release.arm_until(
-        async move {
-            tokio::select! {
-                () = attached.notified() => {}
-                () = directory_ready(workspace) => {}
-            }
-        },
-        "canary_workspace_ready",
-    );
+    release.arm_until(directory_ready(workspace), "canary_workspace_ready");
     true
 }
 
