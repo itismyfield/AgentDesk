@@ -4,6 +4,7 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError, atomic::Ordering};
 use sqlx::PgPool;
 use tokio::{runtime::Handle, sync::OwnedMutexGuard};
 
+use super::super::tui_prompt_relay::herdr_source::independent_reconnects;
 use super::herdr_attach::HerdrSourceAttach;
 use super::host_reconcile::{HostReconcile, reconcile_hosted};
 use crate::db::dispatched_session_canonical_identity::{
@@ -204,6 +205,28 @@ fn has_herdr_execution(channel: u64, provider: &ProviderKind) -> bool {
         .is_some()
 }
 
+pub(in crate::services::discord) fn reconnect_batches<T: Sync>(
+    rows: &[T],
+    independent: impl Fn(&[T]) -> bool,
+    run: impl Fn(&T) + Sync,
+) -> bool {
+    rows.chunks(8).fold(true, |ok, batch| {
+        std::thread::scope(|scope| {
+            let jobs = batch.iter().map(|row| {
+                let run = &run;
+                scope.spawn(move || run(row))
+            });
+            let joined =
+                |ok, task: std::thread::ScopedJoinHandle<'_, ()>| task.join().is_ok() && ok;
+            if independent(batch) {
+                jobs.collect::<Vec<_>>().into_iter().fold(true, joined)
+            } else {
+                jobs.fold(true, joined)
+            }
+        }) && ok
+    })
+}
+
 fn reconnect_pass(
     shared: &Arc<crate::services::discord::SharedData>,
     provider: &ProviderKind,
@@ -279,21 +302,24 @@ fn reconnect_pass(
         .collect();
     root_replaced::prune(&rows);
     let before = with_pass(store, |pass| pass.results.clone());
-    let mut after = BTreeMap::new();
+    let collected = Mutex::new((BTreeMap::new(), BTreeMap::new(), BTreeMap::new()));
+    let collect = || collected.lock().unwrap_or_else(PoisonError::into_inner);
+    let remember = |id, result| {
+        collect().0.insert(id, result);
+    };
     let runtimes = shared
         .health_registry()
         .map(|registry| runtime.block_on(registry.all_shared_for_provider(provider)))
         .unwrap_or_default();
-    let mut completed = BTreeMap::new();
-    let mut complete = |record: &HostedExecution, actor: &Arc<SharedData>| {
+    let complete = |record: &HostedExecution, actor: &Arc<SharedData>| {
         if let (Some(provider), Ok(channel)) = (
             ProviderKind::from_str(&record.owner.provider),
             record.owner.channel_id.parse::<u64>(),
         ) {
-            completed.insert(channel, (provider, actor.clone()));
+            collect().2.insert(channel, (provider, actor.clone()));
         }
     };
-    for row in rows.iter().filter(|row| codex_row(&row.record) == codex) {
+    let run = |&row: &&HostedObservation| {
         let record = match &row.record {
             HostedRecord::Known(record) => record,
             _ => {
@@ -303,12 +329,12 @@ fn reconnect_pass(
                     reconnect: Reconnect::Unknown,
                     candidate: None,
                 };
-                after.insert(row.session_id(), unknown);
-                continue;
+                remember(row.session_id(), unknown);
+                return;
             }
         };
         if record.owner.provider != provider.as_str() {
-            continue;
+            return;
         }
         let nonce = record.execution_nonce.clone();
         let seen = before
@@ -331,11 +357,11 @@ fn reconnect_pass(
         let Some((actor, pool)) =
             actor.and_then(|actor| actor.pg_pool.as_ref().map(|pool| (actor, pool)))
         else {
-            after.insert(row.session_id(), fresh((Reconnect::Unknown, None)));
-            continue;
+            remember(row.session_id(), fresh((Reconnect::Unknown, None)));
+            return;
         };
         if record.external().is_some() && record.state == HostedState::Retired {
-            continue;
+            return;
         }
         if record.state == HostedState::Retired {
             if runtime.block_on(root_replaced::recover_retired(actor, pool, row, None))
@@ -345,9 +371,9 @@ fn reconnect_pass(
                     complete(record, actor);
                 }
             } else {
-                after.insert(row.session_id(), fresh((Reconnect::Withheld, None)));
+                remember(row.session_id(), fresh((Reconnect::Withheld, None)));
             }
-            continue;
+            return;
         }
         let result = if let Some(candidate) = root_replaced::candidate_for(row) {
             fresh((Reconnect::RootReplaced, Some(candidate)))
@@ -378,14 +404,14 @@ fn reconnect_pass(
         };
         if result.reconnect == Reconnect::Retired {
             complete(record, actor);
-            continue;
+            return;
         }
         if let Some(candidate) = &result.candidate
             && runtime.block_on(root_replaced::recover(actor, pool, candidate, None))
                 == Recovery::Retired
         {
             complete(record, actor);
-            continue;
+            return;
         }
         if matches!(
             result.reconnect,
@@ -393,12 +419,26 @@ fn reconnect_pass(
         ) && let Ok(id) = record.owner.channel_id.parse()
             && let Some(route) = thread_host::reattach_route(id)
         {
-            quiet
-                .admitted
-                .push((id, (**record).clone(), route, result.reconnect));
+            collect().1.insert(
+                row.session_id(),
+                (id, (**record).clone(), route, result.reconnect),
+            );
         }
-        after.insert(row.session_id(), result);
+        remember(row.session_id(), result);
+    };
+    let selected: Vec<_> = rows
+        .iter()
+        .filter(|row| codex_row(&row.record) == codex)
+        .collect();
+    if !force {
+        selected.iter().for_each(&run);
+    } else if !reconnect_batches(&selected, independent_reconnects, &run) {
+        panic!("herdr reconnect row panicked");
     }
+    let (after, admitted, completed) = collected
+        .into_inner()
+        .unwrap_or_else(PoisonError::into_inner);
+    quiet.admitted = admitted.into_values().collect();
     let settled = settled && after.len() == quiet.admitted.len();
     with_pass(store, |pass| {
         if settled {
