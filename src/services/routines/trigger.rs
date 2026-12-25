@@ -118,7 +118,7 @@ fn check_output(
     if !metadata.is_file() || !executable {
         return Err("not_executable");
     }
-    capture(isolated_command(&path, &root), input)
+    capture(isolated_command(&path, &root)?, input)
 }
 
 pub(super) fn capture(
@@ -146,7 +146,7 @@ pub(super) fn capture(
     }
 }
 
-fn isolated_command(program: &Path, cwd: &Path) -> Command {
+fn isolated_command(program: &Path, cwd: &Path) -> Result<Command, &'static str> {
     let mut command = Command::new(program);
     command
         .current_dir(cwd)
@@ -155,7 +155,13 @@ fn isolated_command(program: &Path, cwd: &Path) -> Command {
     if let Some(home) = std::env::var_os("HOME") {
         command.env("HOME", home);
     }
-    command
+    #[cfg(unix)]
+    {
+        let user =
+            crate::utils::home_path::effective_login_user().ok_or("login_user_unavailable")?;
+        command.env("USER", &user).env("LOGNAME", &user);
+    }
+    Ok(command)
 }
 
 #[cfg(all(test, unix))]
@@ -163,7 +169,21 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::time::{Duration, Instant};
 
-    use super::run_check;
+    use super::{isolated_command, run_check};
+
+    #[test]
+    fn a_routine_check_receives_the_effective_login_identity() {
+        let cwd = tempfile::tempdir().unwrap();
+        let mut command = isolated_command(std::path::Path::new("/bin/sh"), cwd.path()).unwrap();
+        let status = command
+            .args([
+                "-c",
+                r#"test "$USER" = "$(/usr/bin/id -un)" && test "$LOGNAME" = "$USER""#,
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
     use crate::services::routines::RoutineScriptLoader;
 
     #[test]

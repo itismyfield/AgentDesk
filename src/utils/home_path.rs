@@ -4,6 +4,23 @@ pub fn current_home_dir() -> Option<PathBuf> {
     dirs::home_dir()
 }
 
+pub fn effective_login_user() -> Option<String> {
+    if !cfg!(unix) {
+        return None;
+    }
+    let output = std::process::Command::new("/usr/bin/id")
+        .arg("-un")
+        .env_clear()
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let user = String::from_utf8(output.stdout).ok()?;
+    let user = user.trim();
+    (!user.is_empty()).then(|| user.to_owned())
+}
+
 pub fn env_first_home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .filter(|value| !value.is_empty())

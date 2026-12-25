@@ -201,15 +201,21 @@ fn detect_json_token_source(path: &str, keys: &[&str]) -> Option<String> {
     }
 }
 
-fn claude_keychain_command() -> std::process::Command {
-    let mut command = std::process::Command::new("security");
-    command.args([
-        "find-generic-password",
-        "-s",
-        "Claude Code-credentials",
-        "-w",
-    ]);
+fn claude_keychain_command() -> Option<std::process::Command> {
+    let user = crate::utils::home_path::effective_login_user()?;
+    let mut command = std::process::Command::new("/usr/bin/security");
     command
+        .args([
+            "find-generic-password",
+            "-s",
+            "Claude Code-credentials",
+            "-a",
+            &user,
+            "-w",
+        ])
+        .env("USER", &user)
+        .env("LOGNAME", &user);
+    Some(command)
 }
 
 pub(crate) fn readiness_credential_present(
@@ -218,7 +224,7 @@ pub(crate) fn readiness_credential_present(
     capture: impl FnOnce(std::process::Command) -> Result<Option<Vec<u8>>, ()>,
 ) -> Result<bool, ()> {
     let mut failed = false;
-    let file = detect_provider_file_auth(provider, || match capture(claude_keychain_command()) {
+    let file = detect_provider_file_auth(provider, || match capture(claude_keychain_command()?) {
         Ok(bytes) => bytes.and_then(parse_claude_keychain_token),
         Err(()) => {
             failed = true;
@@ -235,7 +241,7 @@ pub(crate) fn readiness_credential_present(
 }
 
 fn read_claude_keychain_token() -> Option<String> {
-    let output = claude_keychain_command().output().ok()?;
+    let output = claude_keychain_command()?.output().ok()?;
     if !output.status.success() {
         return None;
     }
@@ -294,6 +300,35 @@ mod tests {
 
     fn env_guard() -> MutexGuard<'static, ()> {
         ENV_LOCK.lock().unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn claude_keychain_lookup_selects_only_the_effective_login_account() {
+        let command = claude_keychain_command().unwrap();
+        let user = crate::utils::home_path::effective_login_user().unwrap();
+        let args = command.get_args().collect::<Vec<_>>();
+        assert!(
+            args.windows(2)
+                .any(|pair| pair[0] == "-a" && pair[1] == user.as_str())
+        );
+        let mut fake = std::process::Command::new("/bin/sh");
+        fake.args([
+            "-c",
+            r#"
+            selected=unknown
+            while [ "$#" -gt 0 ]; do
+                if [ "$1" = -a ]; then shift; selected="$1"; fi
+                shift
+            done
+            test "$selected" = "$EXPECTED_LOGIN"
+        "#,
+            "fake-security",
+        ])
+        .args(command.get_args())
+        .env_clear()
+        .env("EXPECTED_LOGIN", user);
+        assert!(fake.status().unwrap().success());
     }
 
     #[test]

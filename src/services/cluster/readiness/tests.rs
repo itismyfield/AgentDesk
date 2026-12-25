@@ -56,11 +56,41 @@ fn claude_login_presence_is_metadata_only_and_fails_closed() {
         claude_login_metadata_command, metadata_command_present,
     };
     let command = claude_login_metadata_command();
-    assert_eq!(command.get_program(), "/usr/bin/security");
-    assert_eq!(
-        command.get_args().collect::<Vec<_>>(),
-        ["find-generic-password", "-s", "Claude Code-credentials"]
-    );
+    #[cfg(unix)]
+    {
+        let command = command.unwrap();
+        let user = crate::utils::home_path::effective_login_user().unwrap();
+        assert_eq!(command.get_program(), "/usr/bin/security");
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            [
+                "find-generic-password",
+                "-s",
+                "Claude Code-credentials",
+                "-a",
+                user.as_str()
+            ]
+        );
+        for login_present in [true, false] {
+            let mut fake = std::process::Command::new("/bin/sh");
+            fake.args(["-c", r#"
+                selected=unknown
+                while [ "$#" -gt 0 ]; do
+                    if [ "$1" = -a ]; then shift; selected="$1"; fi
+                    shift
+                done
+                if [ "$selected" = unknown ] && [ "$selected" != "$EXPECTED_LOGIN" ]; then exit 0; fi
+                test "$selected" = "$EXPECTED_LOGIN" && test "$LOGIN_PRESENT" = yes
+            "#, "fake-security"])
+                .args(command.get_args())
+                .env_clear()
+                .env("EXPECTED_LOGIN", &user)
+                .env("LOGIN_PRESENT", if login_present { "yes" } else { "no" });
+            assert_eq!(metadata_command_present(&mut fake), login_present);
+        }
+    }
+    #[cfg(not(unix))]
+    assert!(command.is_none());
     let (shell, flag) = if cfg!(windows) {
         ("cmd", "/C")
     } else {
