@@ -4,6 +4,7 @@ use crate::db::dispatched_session_canonical_identity::{
 };
 use crate::db::dispatched_sessions::hosted_execution::test_support::{TOKEN, owner, record, wire};
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookupKey, load_hosted_execution_pg};
+use crate::services::session_host::HostKind;
 use serde_json::json;
 
 const CHANNEL: u64 = 69_180_001;

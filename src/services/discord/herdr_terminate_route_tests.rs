@@ -182,7 +182,7 @@ fn act_route_marker_lost_provider_running_retires_by_pane_pg() {
 fn act_route_by_pane_refuses_other_host_or_other_execution_pg() {
     let name = "act_route_by_pane_refuses_other_host_or_other_execution_pg";
     with_node(name, Stored::Bound, async |rig, node| {
-        std::fs::write(node.marker(), "process").unwrap();
+        std::fs::write(node.marker(), "rex").unwrap();
         let (status, reply) = node.terminate_by_pane().await;
         assert_eq!(status, StatusCode::CONFLICT, "{reply}");
         let detail = reply["detail"].as_str().unwrap();

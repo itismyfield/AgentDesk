@@ -5,7 +5,7 @@ const ALERT_REASON_FRESH: std::time::Duration = std::time::Duration::from_secs(1
 mod o_witness;
 mod transition_log;
 
-pub(in crate::services::discord) use o_witness::{OWitness, classify_relay_stall, o_owns};
+pub(in crate::services::discord) use o_witness::{OWitness, classify_relay_stall};
 pub(in crate::services::discord) use transition_log::{Transition, TransitionLog};
 
 #[cfg(not(test))]
