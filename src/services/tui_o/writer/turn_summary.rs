@@ -529,7 +529,7 @@ impl TurnSummaryRun {
     }
 }
 
-pub(super) fn timestamp(value: &Value) -> Option<DateTime<Utc>> {
+fn timestamp(value: &Value) -> Option<DateTime<Utc>> {
     value.get("timestamp")?.as_str()?.parse().ok()
 }
 

@@ -258,10 +258,8 @@ fn assert_stale_backlog_ledger(harness: &Harness) {
             ledger.excluded(&key(format!("answer-{turn}:0"), UnitKind::Body)),
             Some("stale_backlog")
         );
+        assert_posted_footer(harness, format!("tool-{turn}:0#turn_end"));
     }
-    let first = key("tool-1:0#turn_end".into(), UnitKind::Tool);
-    assert_eq!(ledger.excluded(&first), Some("stale_backlog"));
-    assert_posted_footer(harness, "tool-2:0#turn_end".into());
 }
 
 fn spool_backlog(harness: &Harness) {
@@ -326,12 +324,11 @@ async fn stale_backlog_case(channel: u64, case: BacklogCase) {
             .collect::<Vec<_>>(),
         ["first final answer", "second final answer"]
     );
-    assert!(
-        posts
-            .iter()
-            .any(|post| post.contains("진행 표시 5건을 생략")),
-        "one notice states the number omitted: {posts:?}"
-    );
+    let footers = posts
+        .iter()
+        .filter(|post| post.starts_with("-# ⏱️ 8초 ("))
+        .count();
+    assert_eq!(footers, 2, "{posts:?}");
     assert_stale_backlog_ledger(&harness);
 
     if matches!(case, BacklogCase::OpenCard | BacklogCase::LateResult) {
@@ -392,8 +389,48 @@ async fn stale_backlog_case(channel: u64, case: BacklogCase) {
 }
 
 #[tokio::test(start_paused = true)]
-async fn boot_posts_two_ended_answers_and_only_the_last_footer() {
+async fn boot_posts_two_ended_answers_with_footers_and_excludes_four_stale_progress_units() {
+    crate::services::tui_o::writer::boot::capture();
     stale_backlog_case(8_801_101, BacklogCase::FirstBoot).await;
+    let excluded: Vec<_> = crate::services::tui_o::writer::boot::events()
+        .into_iter()
+        .filter(|event| event.stage == "stale_backlog")
+        .map(|event| event.details.replay.excluded)
+        .collect();
+    assert_eq!(excluded, [4]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_turn_answered_across_a_restart_posts_its_answer_and_footer_without_a_notice() {
+    let _live = crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    );
+    for (channel, tools) in [(8_801_111, true), (8_801_112, false)] {
+        let (harness, path, bindings) = live_card_fixture(channel);
+        let _scene = stale_scene(channel, &harness);
+        let spawn = || spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
+        let (stop, task) = spawn();
+        append(&path, &backlog_prompt(1));
+        drain_backlog_actor().await;
+        halt(stop, task).await;
+        assert!(harness.port.posts().is_empty());
+
+        if tools {
+            append(&path, &bare_tool("tool-1", "Read"));
+        }
+        append(&path, &row("answer-1", "R1E5-OK"));
+        append_backlog_stop(&path, 1, None);
+        let (stop, task) = spawn();
+        drain_backlog_actor().await;
+        halt(stop, task).await;
+        let posts = harness.port.posts();
+        let [answer, footer] = &posts[..] else {
+            panic!("tools={tools}: {posts:?}");
+        };
+        assert_eq!(answer, "R1E5-OK", "tools={tools}");
+        assert!(footer.starts_with("-# ⏱️ 8초 ("), "tools={tools}: {footer}");
+        assert_eq!(harness.alarms.taken(), [], "tools={tools}");
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -479,7 +516,7 @@ async fn failed_turn_with_quota(channel: u64, reset: Option<i64>) {
         "second answer",
         error,
         "계정 사용량 한도에 도달했어요.",
-        "진행 표시 4건을 생략",
+        "-# ⏱️ 8초 (",
     ] {
         let shown = posts.iter().filter(|post| post.contains(text)).count();
         assert_eq!(shown, 1, "{text}: {posts:?}");
@@ -497,7 +534,7 @@ async fn failed_turn_with_quota(channel: u64, reset: Option<i64>) {
             .map(|_| "재설정 시각은 2100-01-01 09:00:37 KST입니다.")
             .as_slice(),
     );
-    assert_eq!(posts.len(), 6, "{posts:?}");
+    assert_eq!(posts.len(), 5, "{posts:?}");
     let last_completed = card_key(&harness, "tool-1")
         .native_key
         .replace("#card", "#turn_end");
@@ -506,7 +543,7 @@ async fn failed_turn_with_quota(channel: u64, reset: Option<i64>) {
 }
 
 #[tokio::test(start_paused = true)]
-async fn second_boot_reposts_neither_excluded_progress_nor_answers_or_notice() {
+async fn second_boot_reposts_neither_excluded_progress_nor_answers_or_footers() {
     stale_backlog_case(8_801_102, BacklogCase::SecondBoot).await;
 }
 
@@ -527,7 +564,6 @@ async fn boot_excludes_stale_progress_when_claude_binding_session_id_is_empty() 
     use crate::services::tui_o::writer::local_retry;
     use crate::services::tui_o::writer::pieces::{Derived, PieceWork};
     use crate::services::tui_o::writer::test_support::{BOT, Reply, piece};
-    use chrono::Utc;
 
     let harness = Harness::new();
     harness.gate.acquired();
@@ -548,7 +584,7 @@ async fn boot_excludes_stale_progress_when_claude_binding_session_id_is_empty() 
         notice_origin: None,
         reply: None,
     });
-    for (item, held) in [(piece("held-body", answer), false), (footer, true)] {
+    for item in [piece("held-body", answer), footer] {
         harness
             .port
             .replies
@@ -565,15 +601,9 @@ async fn boot_excludes_stale_progress_when_claude_binding_session_id_is_empty() 
             Step::LeaseBusy
         );
         let step = writer.retry_local_with_boot_hold(due, true).await;
-        assert_eq!(step, if held { Step::LeaseBusy } else { Step::Done });
-        assert_eq!(harness.port.posts().len(), before + 1 + usize::from(!held));
+        assert_eq!(step, Step::Done);
+        assert_eq!(harness.port.posts().len(), before + 2);
     }
-    assert_eq!(
-        writer
-            .retry_local(Utc::now() + chrono::Duration::days(1))
-            .await,
-        Step::Done
-    );
     assert_eq!(
         harness.port.posts(),
         [answer, answer, "-# ⏱️ 7초 (00:55)", "-# ⏱️ 7초 (00:55)"]
@@ -697,8 +727,13 @@ async fn released_confirmation_case(channel: u64, rebound: bool) {
     }
 
     let posts = harness.port.posts();
+    assert_eq!(posts.len(), 6, "{posts:?}");
+    let answers: Vec<_> = posts
+        .iter()
+        .filter(|post| !post.starts_with("-# "))
+        .collect();
     assert_eq!(
-        posts[..3],
+        answers,
         [
             "blocked answer",
             "first final answer",
@@ -706,9 +741,7 @@ async fn released_confirmation_case(channel: u64, rebound: bool) {
         ],
         "{posts:?}"
     );
-    assert_eq!(posts.len(), 5, "{posts:?}");
-    assert!(posts[3].starts_with("-# ⏱️ 8초 ("), "{posts:?}");
-    assert!(posts[4].contains("진행 표시 6건을 생략"), "{posts:?}");
+    assert_posted_footer(&harness, "blocked:0#turn_end".into());
     assert_stale_backlog_ledger(&harness);
     assert!(!task.is_finished());
     halt(stop, task).await;
@@ -762,17 +795,16 @@ async fn released_confirmation_excludes_progress_of_a_turn_whose_process_died() 
     }
 
     let posts = harness.port.posts();
-    assert_eq!(posts.len(), 4, "{posts:?}");
+    assert_eq!(posts.len(), 3, "{posts:?}");
     assert_eq!(posts[0], "blocked answer");
     assert_eq!(posts[2], "answer before the process died", "{posts:?}");
-    assert!(posts[3].contains("진행 표시 2건을 생략"), "{posts:?}");
     assert_posted_footer(&harness, "blocked:0#turn_end".into());
     assert!(!task.is_finished());
     halt(stop, task).await;
 }
 
 #[tokio::test(start_paused = true)]
-async fn restart_posts_only_the_footer_of_the_last_turn_ended_while_down() {
+async fn restart_posts_the_footer_of_every_turn_ended_while_down() {
     let channel = 8_801_110;
     let _live = crate::config_live_reload::test_live_guard(
         crate::config::test_env_lock::acquire_shared_test_env_lock(),
@@ -792,9 +824,10 @@ async fn restart_posts_only_the_footer_of_the_last_turn_ended_while_down() {
         drain_backlog_actor().await;
         let posts = harness.port.posts();
         assert_eq!(posts.len(), 4, "{posts:?}");
-        assert_eq!(posts[..2], ["first final answer", "second final answer"]);
-        assert!(posts[2].starts_with("-# ⏱️ 8초 ("), "{posts:?}");
-        assert!(posts[3].contains("진행 표시 5건을 생략"), "{posts:?}");
+        assert_eq!(posts[0], "first final answer");
+        assert!(posts[1].starts_with("-# ⏱️ 8초 ("), "{posts:?}");
+        assert_eq!(posts[2], "second final answer");
+        assert!(posts[3].starts_with("-# ⏱️ 8초 ("), "{posts:?}");
         assert_stale_backlog_ledger(&harness);
         halt(stop, task).await;
     }
