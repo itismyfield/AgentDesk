@@ -8,6 +8,7 @@ pub(in crate::services::discord) use reports::{
     build_health_report, build_queue_report, build_status_report,
 };
 
+/// /health — Show runtime health summary
 #[poise::command(slash_command, rename = "health")]
 pub(in crate::services::discord) async fn cmd_health(ctx: Context<'_>) -> Result<(), Error> {
     let user_id = ctx.author().id;
@@ -28,6 +29,7 @@ pub(super) async fn run_health(ctx: Context<'_>) -> Result<(), Error> {
     send_long_message_ctx(ctx, &text).await
 }
 
+/// /status — Show concise per-channel runtime state
 #[poise::command(slash_command, rename = "status")]
 pub(in crate::services::discord) async fn cmd_status(ctx: Context<'_>) -> Result<(), Error> {
     let user_id = ctx.author().id;
@@ -47,6 +49,7 @@ pub(super) async fn run_status(ctx: Context<'_>) -> Result<(), Error> {
     send_long_message_ctx(ctx, &text).await
 }
 
+/// /queue — Show pending intervention queue state
 #[poise::command(slash_command, rename = "queue")]
 pub(in crate::services::discord) async fn cmd_queue(
     ctx: Context<'_>,

@@ -113,6 +113,7 @@ fn build_slash_help_messages(
 #[path = "help_tests.rs"]
 mod tests;
 
+/// /help — Show every registered slash command and the command risk tiers
 #[poise::command(slash_command, rename = "help")]
 pub(in crate::services::discord) async fn cmd_help(ctx: Context<'_>) -> Result<(), Error> {
     let messages =

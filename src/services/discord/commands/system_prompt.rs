@@ -93,6 +93,7 @@ where
     })
 }
 
+/// /system-prompt — 현재 세션에 주입된 system prompt 전문을 확인합니다
 #[poise::command(slash_command, rename = "system-prompt")]
 pub(in crate::services::discord) async fn cmd_system_prompt(ctx: Context<'_>) -> Result<(), Error> {
     ctx.defer().await?;

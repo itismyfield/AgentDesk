@@ -402,6 +402,10 @@ async fn clear_channel_session_state_with_audit(
     clear_teardown::finish(http, shared, provider, channel_id, report).await
 }
 
+/// /stop — Cancel in-progress AI request
+///
+/// Interrupts the current turn while preserving its session. Native TUI turns
+/// remain observed until termination before mailbox cancellation is published.
 #[poise::command(slash_command, rename = "stop")]
 pub(in crate::services::discord) async fn cmd_stop(ctx: Context<'_>) -> Result<(), Error> {
     let user_id = ctx.author().id;
@@ -498,6 +502,9 @@ pub(super) fn parse_queued_message_id(raw: &str) -> Option<MessageId> {
         .map(MessageId::new)
 }
 
+/// /cancel-queued [message_id] — Pick one waiting input, or omit the ID to clear waiting inputs.
+///
+/// Running turns and inputs already being delivered continue normally.
 #[poise::command(slash_command, rename = "cancel-queued")]
 pub(in crate::services::discord) async fn cmd_cancel_queued(
     ctx: Context<'_>,
@@ -566,6 +573,7 @@ pub(in crate::services::discord) async fn cmd_cancel_queued(
     Ok(())
 }
 
+/// /clear — Clear AI conversation history
 #[poise::command(slash_command, rename = "clear")]
 pub(in crate::services::discord) async fn cmd_clear(ctx: Context<'_>) -> Result<(), Error> {
     ctx.defer().await?;

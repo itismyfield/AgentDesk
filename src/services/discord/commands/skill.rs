@@ -219,6 +219,7 @@ async fn dispatch_confirmed_skill(
     Ok(())
 }
 
+/// /skill <skill> [args] — Run a provider skill
 #[poise::command(slash_command, rename = "skill")]
 pub(in crate::services::discord) async fn cmd_skill(
     ctx: Context<'_>,

@@ -146,7 +146,11 @@ class GitIntegrationTests(unittest.TestCase):
         self.root = Path(self._tmp.name)
         self.addCleanup(self._tmp.cleanup)
         (self.root / "scripts").mkdir()
-        for name in ("check_comment_only_change.py", "rust_lex.py"):
+        for name in (
+            "check_comment_only_change.py", "env_descriptions.py", "generate_cli_reference.py",
+            "generate_env_reference.py", "generate_inventory_docs.py", "rust_cfg.py", "rust_lex.py",
+            "strip_comments.py",
+        ):
             (self.root / "scripts" / name).write_bytes(
                 (REPO_ROOT / "scripts" / name).read_bytes()
             )

@@ -11,6 +11,7 @@ enum UsagePeriod {
     Month,
 }
 
+/// /usage — Show a text summary of token/rate-limit usage
 #[poise::command(slash_command, rename = "usage")]
 pub(in crate::services::discord) async fn cmd_usage(
     ctx: Context<'_>,

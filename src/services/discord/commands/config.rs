@@ -531,6 +531,7 @@ enum AllowAllAction {
     Status,
 }
 
+/// /allowall <on|off|status> — Allow every Discord user to use this bot (owner only)
 #[poise::command(slash_command, rename = "allowall")]
 pub(in crate::services::discord) async fn cmd_allowall(
     ctx: Context<'_>,

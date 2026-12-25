@@ -369,6 +369,7 @@ pub(super) async fn run_text_restart(
     .await
 }
 
+/// Restart the current provider session immediately.
 #[poise::command(slash_command, rename = "restart")]
 pub(in crate::services::discord) async fn cmd_restart(ctx: Context<'_>) -> Result<(), Error> {
     run_restart(ctx, "/restart").await

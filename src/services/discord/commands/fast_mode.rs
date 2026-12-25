@@ -49,6 +49,7 @@ pub(super) fn feature_scope_notice(shared_with_parent: bool) -> &'static str {
     }
 }
 
+/// /fast — Toggle native fast mode for the current provider session
 #[poise::command(slash_command, rename = "fast")]
 pub(in crate::services::discord) async fn cmd_fast(ctx: Context<'_>) -> Result<(), Error> {
     let user_id = ctx.author().id;

@@ -13,6 +13,7 @@ use super::super::{Context, Error, check_auth};
 
 const RESUME_SESSION_KEY_UNRESOLVED: &str = "이 채널의 session_key를 만들 수 없어요. agentdesk.yaml 채널 바인딩에 이 채널의 이름이나 별칭이 있는지 확인하거나, 일반 메시지를 한 번 보내 세션을 연 뒤 다시 시도해 주세요.";
 
+/// Rebind this channel to a previous provider session (empty = auto-select).
 #[poise::command(slash_command, rename = "resume")]
 pub(in crate::services::discord) async fn cmd_resume(
     ctx: Context<'_>,
