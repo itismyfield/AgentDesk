@@ -520,8 +520,11 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
     );
     assert!(mailbox.enqueue(queued, persistence).await.enqueued);
 
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
     let mut config = crate::config::Config::default();
     config.server.auth_token = Some(TOKEN.into());
+    config.server.port = address.port();
     let owner_app = app_with(config.clone(), Some(pool.clone()), Some(registry), node);
     let route = format!("/turns/{channel}/cancel");
     let bearer = format!("Bearer {TOKEN}");
@@ -564,8 +567,6 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
             .contains("session/cancel")
     );
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
     let _loopback = allow_loopback_for_test(address);
     let origin_url = format!("http://{address}");
     config.cluster.nodes.insert(

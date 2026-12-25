@@ -1093,6 +1093,21 @@ async fn routine_schedule_notifies_and_deadline_ignores_claimed_rows_pg() {
     .await
     .unwrap();
     let placement_store = &store;
+    let held = store
+        .claim_placed_due_runs(1, |(_, agent, ..)| async move {
+            if agent.is_none() {
+                return Ok(false);
+            }
+            crate::db::global_stop::stop(placement_store.pool(), None).await?;
+            Ok(true)
+        })
+        .await
+        .unwrap();
+    assert!(
+        held.is_empty(),
+        "global stop during placement must prevent the claim"
+    );
+    crate::db::global_stop::resume(&pool).await.unwrap();
     let claimed = store
         .claim_placed_due_runs(1, |(id, agent, ..)| async move {
             Ok(agent.is_some()
@@ -1810,6 +1825,33 @@ async fn automations_isolate_requesters_and_stop_leaves_nothing_live_pg() {
     let claimed = store.claim_due_runs(10).await.unwrap().into_iter();
     let claimed: std::collections::BTreeSet<_> = claimed.map(|run| run.routine_id).collect();
     assert_eq!(claimed, set(&[watch_b.as_str(), &unknown]));
+
+    shared.settings.write().await.owner_user_id = Some(user_a);
+    let control = "/api/automations/control";
+    let from_turn = async |action: &str, expected: &Value| {
+        let body = json!({"scope":"all", "action":action, "caller_channel_id":"8540001"});
+        let (status, answer) = call("POST", control, body).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+        assert_eq!(answer["error"], "global_stop_local_operator_only");
+        let (_, listed) = call("GET", "/api/automations", Value::Null).await;
+        assert_eq!(&listed["global_stop"], expected);
+    };
+    from_turn("stop", &Value::Null).await;
+    let (status, stopped) = call("POST", control, json!({"scope":"all", "action":"stop"})).await;
+    assert_eq!(status, StatusCode::OK, "{stopped}");
+    assert!(stopped["global_stop"].is_object());
+    from_turn("resume", &stopped["global_stop"]).await;
+    for extra in [
+        json!({"id":"turn:8540001:11"}),
+        json!({"requester_user_id":user_a.to_string()}),
+    ] {
+        let mut body = extra;
+        body["action"] = json!("stop");
+        body["scope"] = json!("all");
+        body["caller_channel_id"] = json!("8540001");
+        let (status, answer) = call("POST", control, body).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+    }
     pool.close().await;
     db.drop().await;
 }

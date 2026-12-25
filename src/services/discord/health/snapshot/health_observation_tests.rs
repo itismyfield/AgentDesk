@@ -666,3 +666,51 @@ async fn a_restarted_runtime_counts_its_stored_turn_until_it_settles() {
         }
     }
 }
+
+#[tokio::test]
+async fn a_global_stop_reaches_a_restarted_native_turn_without_a_mailbox_pg() {
+    use crate::services::discord::runtime_bootstrap::test_fixture::StoredRuntime;
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use axum::{Json, Router, extract::Path, routing::post};
+
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let stored = StoredRuntime::at(root.path());
+    let previous = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    stored.attach(&previous);
+    let running = channel(6_871_320_000, 2);
+    let (_, plan) = planned_attempt(&previous.provider, &previous, running);
+    store_event(&previous, running, plan).await;
+    crate::db::global_stop::stop(&pool, None).await.unwrap();
+    let restarted = stored.restart(previous);
+    assert!(restarted.mailbox_peek(running).is_none());
+    restarted
+        .restart
+        .reconcile_done
+        .store(true, std::sync::atomic::Ordering::Release);
+
+    let (cancel, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let app = Router::new().route(
+        "/api/turns/{channel}/cancel",
+        post(move |Path(id): Path<u64>| async move {
+            cancel.send(id).unwrap();
+            Json(serde_json::json!({"ok":true}))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let follow = discord::global_stop::follow(&restarted);
+    let watcher = tokio::spawn(discord::internal_api::with_scoped_for_tests(
+        port, None, follow,
+    ));
+    assert_eq!(
+        await_within(received.recv(), WAIT_CAP).await,
+        Some(running.get())
+    );
+    watcher.abort();
+    server.abort();
+    pool.close().await;
+    db.drop().await;
+}
