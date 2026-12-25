@@ -40,6 +40,7 @@ struct Room {
     trusted: BTreeSet<String>,
     limited: BTreeSet<String>,
     resting: BTreeSet<Uuid>,
+    capped: BTreeSet<Uuid>,
     online: BTreeSet<String>,
 }
 
@@ -86,7 +87,30 @@ async fn each_wakeup<F: Future<Output = Result<Option<DateTime<Utc>>>>>(
 
 impl Room {
     fn active(&self, run: &Run) -> bool {
-        working(run) && !self.resting.contains(&run.id)
+        working(run) && !self.parked(run)
+    }
+
+    fn parked(&self, run: &Run) -> bool {
+        self.resting.contains(&run.id) || self.capped.contains(&run.id)
+    }
+
+    fn cap(&mut self, opened: &[Open]) {
+        let mut active: HashMap<&str, BTreeSet<Uuid>> = HashMap::new();
+        let items = opened.iter().filter(|open| open.item.eval.is_none());
+        let runs =
+            items.flat_map(|open| open.case.runs.iter().map(move |run| (&open.project, run)));
+        for (project, run) in runs.clone() {
+            if run.state != State::Reserved && working(run) {
+                active.entry(&project.id).or_default().insert(run.item_uid);
+            }
+        }
+        let capped = runs.filter(|(project, run)| {
+            let cap = project.max_active_items.max(0) as usize;
+            let active = active.entry(&project.id).or_default();
+            let reserved = run.state == State::Reserved && run.owner == Owner::Server;
+            reserved && !runs::admits(active, cap, run)
+        });
+        self.capped = capped.map(|(_, run)| run.id).collect();
     }
 
     fn rests(&self, config: &Config, open: &Open, run: &Run) -> bool {
@@ -166,7 +190,7 @@ impl Room {
                 .and_then(|tool| tool.resource.as_ref());
             let taken = self.open.iter().filter(|run| {
                 run.resource.as_ref() == name
-                    && !self.resting.contains(&run.id)
+                    && !self.parked(run)
                     && (run.resource_held
                         || run.state == State::Reserved
                         || run.check_after.is_none())
@@ -181,7 +205,7 @@ impl Room {
         Ok(self
             .open
             .iter()
-            .filter(|run| run.agent() == Some(by) && !self.resting.contains(&run.id))
+            .filter(|run| run.agent() == Some(by) && !self.parked(run))
             .filter(|run| {
                 by.lane.is_none()
                     || run.resource_held
@@ -210,8 +234,7 @@ impl Engine {
         };
         for open in &opened {
             for run in open.case.runs.iter().filter(ours) {
-                let rested = room.resting.contains(&run.id);
-                let tended = self.tend(config, open, run, &offline, &mut slots, rested);
+                let tended = self.tend(config, open, run, &offline, &mut slots, &room);
                 let tended = tokio::time::timeout(TEND_LIMIT, tended).await;
                 if let Err(error) = tended.map_err(Error::from).flatten() {
                     tracing::warn!(run = %run.id, %error, "project run not advanced");
@@ -309,6 +332,7 @@ impl Engine {
                 open.case.runs.iter().filter(|run| run.open()).cloned(),
             );
         }
+        room.cap(opened);
         Ok(room)
     }
 
@@ -319,7 +343,7 @@ impl Engine {
         run: &Run,
         offline: &BTreeSet<String>,
         slots: &mut usize,
-        resting: bool,
+        room: &Room,
     ) -> Result<()> {
         if run.executor == Executor::Decision {
             if open.item.eval.is_some() {
@@ -334,8 +358,10 @@ impl Engine {
         if stopped && run.evidence["cancel"].is_null() {
             return cancel(&self.pool, config, run).await;
         }
+        let full = *slots == 0 && threaded(run) || room.capped.contains(&run.id);
+        let resting = room.resting.contains(&run.id);
         if self
-            .watch(config, open, run, offline, *slots == 0, resting)
+            .watch(config, open, run, offline, full, resting)
             .await?
         {
             return Ok(());
