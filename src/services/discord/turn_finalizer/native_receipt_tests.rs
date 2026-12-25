@@ -2618,15 +2618,16 @@ async fn switch_busy_inputs(codex: bool, crash: bool, torn: bool) {
     use crate::services::discord::queue_io::input_owner::restart_seed::{
         Admitted, PROMPT, Seed, Target,
     };
+    use crate::services::discord::runtime_store::{
+        allocate_process_generation, set_process_generation_for_tests,
+    };
     use crate::services::discord::turn_finalizer::active_supply::settle_restart;
     use crate::services::turn_orchestrator::{
         queued_head::v2::Fault, restart_operation::Operation,
     };
     let runtime = crate::config::TestRuntimeRootGuard::new();
-    assert_ne!(
-        crate::services::discord::runtime_store::allocate_process_generation(),
-        0
-    );
+    set_process_generation_for_tests(None);
+    assert_ne!(allocate_process_generation(), 0);
     let root = runtime.path().canonicalize().unwrap();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -2774,6 +2775,7 @@ async fn switch_busy_inputs(codex: bool, crash: bool, torn: bool) {
             .await
             .unwrap()
     );
+    set_process_generation_for_tests(None);
     pool.close().await;
     db.drop().await;
 }

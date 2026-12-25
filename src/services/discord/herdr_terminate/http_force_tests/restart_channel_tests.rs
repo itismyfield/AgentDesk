@@ -2183,7 +2183,6 @@ fn recover_terminal(test: &str, recovery: Recovery) {
                 assert_eq!(items(&node).await, ["later"]);
                 assert!(launched.lock().unwrap().is_empty());
                 discord.allow_channel(CHANNEL);
-                active_supply::retry_channels(&node.shared).await;
                 vec!["later"]
             }
             Recovery::Arrival => {
