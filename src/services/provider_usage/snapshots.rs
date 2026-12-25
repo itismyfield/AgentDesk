@@ -28,6 +28,13 @@ pub fn is_deferring(provider: &str, danger_pct: Option<u64>, now: i64) -> bool {
     with_pressure(|map| is_deferring_snapshot(map.get(provider), danger_pct, now))
 }
 
+pub fn is_at_work_line(provider: &str, pct: u64, free_sec: i64, now: i64) -> bool {
+    with_pressure(|map| {
+        map.get(provider)
+            .is_some_and(|snapshot| snapshot.at_work_line(pct, free_sec, i64::MAX, now))
+    })
+}
+
 pub fn is_deferring_snapshot(
     snapshot: Option<&ProviderPressureSnapshot>,
     danger_pct: Option<u64>,
