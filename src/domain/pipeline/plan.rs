@@ -15,6 +15,7 @@ const RETRY_MINUTES: [i64; 3] = [1, 5, 15];
 const REPOST_MINUTES: i64 = 60;
 const RECENT_ROUNDS: usize = 3;
 const NO_CANDIDATE: &str = "no_candidate";
+const ONLY_MAKERS_LEFT: &str = "only_makers_left";
 
 pub struct Desk<'a> {
     pub owner: Owner,
@@ -483,7 +484,14 @@ impl Case {
         let seen = slot.input.iter().flat_map(|input| self.ancestors(input));
         let seen = seen.map(|index| &self.runs[index]);
         let seen = seen.filter(|run| works && blamed.contains(&*run.stage_id));
-        let makers: Vec<_> = seen.filter_map(Run::agent).collect();
+        let handed_over = |made: &Run, old: &Run| {
+            old.beside(made) && old.attempt < made.attempt && old.withdrew_at_limit()
+        };
+        let makers = seen.flat_map(|made| {
+            let before = self.runs.iter().filter(move |old| handed_over(made, old));
+            before.chain([made])
+        });
+        let makers: Vec<_> = makers.filter_map(Run::agent).collect();
         let past = || self.runs.iter().rev().filter(|run| run.at(&stage.id, key));
         let mut rounds = past().filter(|run| works && run.worked());
         let previous = rounds.find(|run| !run.ended(Outcome::Errored));
@@ -496,6 +504,9 @@ impl Case {
                 |run: &&Run| run.ended(Outcome::NotStarted) && run.check_after > Some(self.now);
             let full = mine().find(full);
             let own = makers.iter().any(|maker| maker.subject() == by.subject());
+            if own && reason == NO_CANDIDATE {
+                reason = ONLY_MAKERS_LEFT;
+            }
             if own || previous.is_some() && by.rework == Some(false) {
                 continue;
             }

@@ -1109,6 +1109,36 @@ fn a_review_out_of_quota_never_goes_to_the_model_that_wrote_the_commit() {
 }
 
 #[test]
+fn a_model_that_handed_its_work_over_at_its_limit_never_reviews_the_result() {
+    let mut flow = implementing(None, |_, _, by| Ok(usize::from(by.provider == "codex")));
+    assert_eq!(implementer(&flow), lane("lane_wsl", "claude"));
+    let mut limited = full_lane();
+    limited["limited"] = json!(true);
+    limited["handle"] = json!({"session": "already-started"});
+    flow.settle(flow.only("implement"), limited).unwrap();
+    flow.plan();
+    assert_eq!(implementer(&flow), lane("lane_wsl", "codex"));
+    flow.load = |stage, _, by| match (&*stage.id, &*by.provider) {
+        ("review", "antigravity") => Err("provider_paused"),
+        _ => Ok(0),
+    };
+    for place in ["implement", "precheck", "pre_devverify"] {
+        flow.pass(place);
+    }
+    flow.pass("review");
+    let waits = |flow: &mut Flow| {
+        let waiting = flow.plan().waiting.into_iter();
+        let mut waiting = waiting.filter(|by| by.stage == "review");
+        waiting.next().map(|by| by.reason)
+    };
+    assert_eq!(waits(&mut flow), Some("provider_paused"));
+    assert_eq!(flow.works("review"), 0);
+    let reviewers = flow.case.definition.roles.get_mut("reviewer").unwrap();
+    reviewers.retain(|by| by.provider != "antigravity");
+    assert_eq!(waits(&mut flow), Some("only_makers_left"));
+}
+
+#[test]
 fn a_full_lane_gives_the_work_away_and_a_waiting_tool_gives_up_its_resource() {
     let mut flow = implementing(None, |_, _, by| Ok(usize::from(by.provider == "codex")));
     let first = flow.only("implement");

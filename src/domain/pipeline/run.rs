@@ -295,6 +295,10 @@ impl Run {
         verdict.is_some_and(|verdict| verdict.report["limited"] == true)
     }
 
+    pub(super) fn withdrew_at_limit(&self) -> bool {
+        self.ended(Outcome::NotStarted) && self.started_at.is_some() && self.limited()
+    }
+
     pub fn worked(&self) -> bool {
         self.kind == Kind::Work && !self.voided()
     }
