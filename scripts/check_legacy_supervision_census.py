@@ -31,7 +31,7 @@ INSTALLER_REFERENCE = re.compile(r'\binclude\s*!\s*\([^;]*?\)|#\[.*?\]', re.S)
 # "*" pins a whole file.
 PROTECTED = {
     'src/cli/dcserver.rs': {'handle_dcserver': '0d0417d77566a681514ce8e4445bb2e4b786b1e23783faa7a44b316b46e3029b'},
-    'src/services/discord/runtime_bootstrap.rs': {'run_bot': 'd01ab829352eaa0f5dbfe676276346e3f6c2977c67c8c470829c9ffd9b72264d',
+    'src/services/discord/runtime_bootstrap.rs': {'run_bot': 'c4cb365ce0ab56518709e397c35ea493aca7c979d1ea900e9e8abbfec178cfa9',
         'start_standby_runtime': '780795f297daaf144c5c76aedaf3a0e0032949cdee6f859088950f6a7c101b78'},
     'src/services/discord/runtime_bootstrap/native_input.rs': {
         'prepare_native_boot': 'bd3b516b98501a9940ecacdaf7f6190ca42b5ff4509f857a76b51a9ba5efca2a'},

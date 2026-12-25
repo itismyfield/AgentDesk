@@ -71,6 +71,9 @@ async fn mailbox_try_start_turn_ordered(
     user_message_id: MessageId,
     claim: AdmissionClaim,
 ) -> TryStartTurnResult {
+    if matches!(claim, AdmissionClaim::Kinded(..)) && shared.restart.input_grants.stopped() {
+        return TryStartTurnResult::default();
+    }
     let persistence = queue_persistence_context(shared, &shared.provider, channel_id);
     let turn_nonce = cancel_token.turn_nonce().map(str::to_owned);
     let logged = match &claim {

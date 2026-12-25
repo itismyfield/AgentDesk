@@ -166,6 +166,74 @@ async fn rest_queue_routing_preserves_thread_parent_and_dm_policy() {
 }
 
 #[tokio::test]
+async fn a_global_stop_keeps_the_waiting_input_and_resume_starts_it_once() {
+    use crate::services::cluster::intake_turn::IntakeExecution;
+    use crate::services::discord::shared_data::make_shared_data_for_tests_with_ports;
+    use crate::services::discord::shared_data::test_fixture::{ROUTER_PORTS, RUNTIME_PORTS};
+    use crate::services::discord::shared_state::{QueuedRun, RouterPorts};
+    use crate::services::turn_orchestrator::queued_head::root_test_support::human;
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let ports = RouterPorts {
+        admit_and_finish_queued: |deps, admission, _| {
+            Box::pin(async move {
+                let started = mailbox_try_start_turn_behind_queue(
+                    deps.shared,
+                    admission.channel_id,
+                    Arc::new(CancelToken::new()),
+                    admission.request_owner,
+                    admission.intervention.message_id,
+                    None,
+                );
+                assert!(started.await);
+                QueuedRun::Finished(Ok(IntakeExecution::Executed))
+            })
+        },
+        ..ROUTER_PORTS
+    };
+    let shared =
+        make_shared_data_for_tests_with_ports(None, Default::default(), ports, RUNTIME_PORTS);
+    shared.settings.write().await.allowed_channel_ids = vec![42002];
+    let token = "worker-queue-test-token".to_string();
+    shared.http.cached_bot_token.set(token).unwrap();
+    let (http, _, server) = mock_discord().await;
+    let mut transport = QueueTransport::from_runtime(&shared).unwrap();
+    transport.http = http;
+    let (channel, provider) = (ChannelId::new(42002), ProviderKind::Claude);
+    let persistence = queue_persistence_context(&shared, &provider, channel);
+    let mailbox = shared.mailbox(channel);
+    let waiting = human(42011, 42010, "waits through the stop");
+    mailbox.replace_queue(vec![waiting], persistence).await;
+    let deps = transport.intake_deps(&shared);
+    let kick = async || {
+        crate::services::discord::kickoff_idle_queue_channel(&deps, &provider, channel)
+            .await
+            .started
+    };
+
+    shared.restart.input_grants.set_stopped(true);
+    assert!(!kick().await);
+    let direct = mailbox_try_start_turn_behind_queue(
+        &shared,
+        ChannelId::new(42004),
+        Arc::new(CancelToken::new()),
+        UserId::new(42010),
+        MessageId::new(42012),
+        None,
+    );
+    assert!(!direct.await, "a new input starts nothing either");
+    assert_eq!(mailbox.snapshot().await.intervention_queue.len(), 1);
+
+    shared.restart.input_grants.set_stopped(false);
+    assert!(kick().await);
+    assert!(!kick().await);
+    let after = mailbox.snapshot().await;
+    assert!(after.intervention_queue.is_empty());
+    assert_eq!(after.active_user_message_id, Some(MessageId::new(42011)));
+    server.abort();
+}
+
+#[tokio::test]
 async fn rest_queue_rejected_by_changed_policy_keeps_durable_head_and_lease_free() {
     let root = tempfile::tempdir().unwrap();
     let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());

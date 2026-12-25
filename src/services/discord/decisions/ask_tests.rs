@@ -199,11 +199,13 @@ mod forum {
     use axum::response::{IntoResponse, Response};
     use axum::routing::{get, post};
     use axum::{Json, Router};
+    use futures::future::BoxFuture;
     use poise::serenity_prelude as serenity;
     use serde_json::{Value, json};
     use sqlx::PgPool;
     use uuid::Uuid;
 
+    use super::super::runtime::DecisionRuntime;
     use super::super::{Ask, discussion, followup, worker};
     use crate::db::decisions::requests::{self, Lifecycle, PublicationState, RequestRow};
     use crate::db::decisions::{self, AttemptState, discussion as store};
@@ -211,6 +213,7 @@ mod forum {
     use crate::domain::bot_role::UtilityBotRole;
     use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
     use crate::services::discord::{self, SharedData, health::HealthRegistry};
+    use crate::services::provider::ProviderKind;
 
     const GUILD: u64 = 500;
     const CATEGORY: u64 = 600;
@@ -1780,6 +1783,72 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
             assert_eq!((forum.archived, forum.locked), (true, true));
         }
         assert!(rig.drain().await.is_empty());
+        rig.close().await;
+    }
+
+    struct Courier {
+        registry: Arc<HealthRegistry>,
+        delivered: Mutex<Vec<String>>,
+    }
+
+    impl DecisionRuntime for Courier {
+        fn bound<'a>(
+            &'a self,
+            logical: serenity::ChannelId,
+            provider: &'a ProviderKind,
+        ) -> BoxFuture<'a, Result<Arc<SharedData>, discord::Error>> {
+            self.registry.bound(logical, provider)
+        }
+
+        fn command(&self) -> BoxFuture<'_, Result<Arc<serenity::Http>, discord::Error>> {
+            self.registry.command()
+        }
+
+        fn deliver<'a>(
+            &'a self,
+            pool: &'a PgPool,
+            _: (serenity::ChannelId, serenity::ChannelId),
+            _: &'a ProviderKind,
+            pending: Vec<(Uuid, String)>,
+        ) -> BoxFuture<'a, Result<(), discord::Error>> {
+            Box::pin(async move {
+                for (event, text) in pending {
+                    assert!(decisions::reserve_first_attempt(pool, event, "taken").await?);
+                    self.delivered.lock().unwrap().push(text);
+                }
+                Ok(())
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn decision_answer_is_only_stored_during_a_global_stop_and_delivered_once_after_it_pg() {
+        let rig = Rig::new().await;
+        let courier = Courier {
+            registry: rig.registry.clone(),
+            delivered: Mutex::default(),
+        };
+        let sweep = async || {
+            worker::sweep(&rig.pool, &courier, &rig.shared)
+                .await
+                .unwrap()
+        };
+        let id = rig.ask().await;
+        sweep().await;
+        rig.shared.restart.input_grants.set_stopped(true);
+        let open = rig.read(id).await;
+        let chosen = click(&open, OWNER, &open.button_handles[1], 800);
+        let answer = discussion::select(&chosen, &rig.shared).await.unwrap();
+        assert_eq!(answer, discussion::Selection::Recorded);
+        sweep().await;
+        assert!(courier.delivered.lock().unwrap().is_empty());
+        let stored = store::pending(&rig.pool, id).await.unwrap();
+        assert_eq!(stored.len(), 1);
+
+        rig.shared.restart.input_grants.set_stopped(false);
+        sweep().await;
+        sweep().await;
+        assert_eq!(*courier.delivered.lock().unwrap(), [stored[0].1.clone()]);
         rig.close().await;
     }
 
