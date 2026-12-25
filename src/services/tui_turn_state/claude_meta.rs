@@ -1,7 +1,9 @@
 //! Claude's standard transcript walk can reach a completed reply or running tool beneath session
 //! markers. A busy writer's walk also reaches a prompt or tool result still owed a reply.
 use super::*;
-use crate::services::agent_protocol::claude_record::{ClaudeKind as Kind, ClaudeRecord};
+use crate::services::agent_protocol::claude_record::{
+    ClaudeKind as Kind, ClaudeRecord, LocalCommand,
+};
 use std::collections::BTreeSet;
 use std::sync::Mutex;
 
@@ -116,7 +118,11 @@ fn window(
         super::completion_scan::claude_classifier_stopped(&window)?;
         let settled =
             torn || scan.open || scan.floor > 0 || window.window_covers_file || decides(&window);
-        (settled && window.lines.is_empty() == records.is_empty())
+        let uncompacted = window.window_covers_file
+            && !complete
+                .iter()
+                .any(|row| ClaudeRecord::new(row).kind == Kind::CompactBoundary);
+        (settled && (uncompacted || window.lines.is_empty() == records.is_empty()))
             .then_some(Some((window, scan.open, compacted)))
     })
     .flatten()
@@ -214,20 +220,23 @@ fn scan_compactions(records: &[Value]) -> (Vec<bool>, CompactionScan) {
     let mut scan = CompactionScan::default();
     let mut start: usize = 0;
     let mut closed = vec![false; records.len()];
-    let by_hand = |opened: &Value| {
-        opened["compactMetadata"]["trigger"] == "manual"
-            || local_caveat(ClaudeRecord::new(opened).user_text())
-    };
     for (index, row) in records.iter().map(ClaudeRecord::new).enumerate() {
         match compaction.step(row) {
-            CompactionStep::Broken if by_hand(&records[start]) => {
-                scan.floor = index;
+            CompactionStep::Broken => {
                 scan.manual = false;
+                if records[start]["compactMetadata"]["trigger"] == "manual" {
+                    scan.floor = index;
+                }
             }
             CompactionStep::Open => start = index,
             CompactionStep::Closed => closed[start..index].fill(true),
             CompactionStep::ManualClosed => {
-                closed[start..=index].fill(true);
+                let turnless = records[..start]
+                    .iter()
+                    .zip(&closed)
+                    .all(|(row, skip)| *skip || ClaudeRecord::new(row).preserves_turn_end());
+                let from = if turnless { 0 } else { start };
+                closed[from..=index].fill(true);
                 scan.manual = true;
             }
             CompactionStep::Quiet => closed[index] = row.kind != Kind::PermissionMode,
@@ -342,7 +351,7 @@ impl IdleCompaction {
                 Step::Inside
             }
             Self::Command { prompt, compact }
-                if row.local_output()
+                if (row.local_output() || LocalCommand::output(row.raw))
                     && (!*compact || compact_stdout(text))
                     && (prompt.is_null()
                         || row.raw["promptId"].is_null()

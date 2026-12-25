@@ -163,6 +163,7 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
                 let native = tail.native.take();
                 tail = before.take()?;
                 tail.native = native;
+                tail.empty |= start == 0 && tail.activity == 0 && tail.terminal == 0;
                 after_mode = false;
                 line.clear();
                 continue;
