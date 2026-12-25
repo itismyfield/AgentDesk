@@ -4,8 +4,6 @@ mod card_claim;
 mod inline_claim;
 pub(super) mod monitor;
 pub(super) use inline_claim::claim_event;
-mod retired_metadata;
-pub(super) use retired_metadata::claim_retired_metadata;
 mod retention;
 mod terminal_footer;
 
