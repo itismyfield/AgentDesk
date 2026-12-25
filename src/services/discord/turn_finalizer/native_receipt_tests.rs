@@ -898,24 +898,43 @@ async fn an_unfinished_turn_looks_its_session_up_once_and_an_idle_channel_never_
         .await
         .unwrap();
     };
+    let owned_by = async |owner: u64| {
+        sqlx::query(
+            "UPDATE sessions SET hosted_execution =
+                jsonb_set(hosted_execution, '{owner,channel_id}', to_jsonb($1::text))",
+        )
+        .bind(owner.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+    };
+    let asked_again = async |reason: &str| {
+        poll_within(
+            async || match checked().await {
+                (0, _) => Err("the row is not asked for again yet".to_owned()),
+                _ => Ok(()),
+            },
+            WAIT_CAP,
+            reason,
+        )
+        .await
+        .unwrap();
+    };
     assert!(port.inner.retry_pending());
+    owned_by(channel + 7).await;
+    let (contested, _) = checked().await;
+    assert!(contested > 0, "a new execution's row is asked for");
+    for tick in 1..=2 {
+        assert_eq!(checked().await, (0, 0), "contested row tick {tick}");
+    }
+    owned_by(channel).await;
     sessions("sessions", "sessions_away").await;
-    let (failed, _) = checked().await;
-    assert!(failed > 0, "a new execution's row is asked for");
+    asked_again("a contested row is read again").await;
     for tick in 1..=2 {
         assert_eq!(checked().await, (0, 0), "unread row tick {tick}");
     }
     sessions("sessions_away", "sessions").await;
-    poll_within(
-        async || match checked().await {
-            (0, _) => Err("the row is not asked for again yet".to_owned()),
-            _ => Ok(()),
-        },
-        WAIT_CAP,
-        "a failed row read is retried",
-    )
-    .await
-    .unwrap();
+    asked_again("a failed row read is retried").await;
     for tick in 1..=2 {
         assert_eq!(checked().await, (0, 1), "running tick {tick}");
     }
@@ -1052,6 +1071,139 @@ async fn an_input_that_arrives_while_an_exit_waits_for_output_is_not_ended_with_
     );
     drop(state);
     writer.abort();
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn an_exit_with_an_unbound_input_beside_the_cut_transcript_ends_its_turn_pg() {
+    use super::native_redesign_red::{r3_context, r3_reserve_at};
+    use super::terminal::{ended_fixture, serve_writer, settled_by_its_writer};
+    use crate::services::session_host::herdr_socket_rig_tests::PROVIDER;
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().canonicalize().unwrap();
+    let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared = r3_boot(&root, &authority, &pool, 1);
+    shared
+        .turn_view_reconciler
+        .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
+    let rig = HerdrRig::start();
+    let _registry = rig.registry_on_this_thread();
+    let channel = 940_000_000_009_056;
+    ended_fixture(&pool, &shared, &rig, channel, "running").await;
+    rig.exists(PROVIDER, true);
+    let (f, id, owner) = effect_fixture(
+        &shared,
+        &root.join("runtime/unbound.json"),
+        channel,
+        true,
+        target(rig.socket(), "fixture-pane", "running"),
+    )
+    .await;
+    let (_turn, _actor) = b2b_active(&f, &shared).await;
+    let source = f.ticket.source.clone().unwrap();
+    let mut transcript = File::create(&source.transcript).unwrap();
+    writeln!(transcript, "{}", user("own", FRAME)).unwrap();
+    let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
+    native_poll(&mut capture, &shared).await;
+    assert!(!owned_receipts(&owner, &id).await.is_empty());
+
+    let context = r3_context(channel, channel + 2, "next input", &source);
+    let input = (channel + 2, "next input", context);
+    let (unbound, key) =
+        r3_reserve_at(&shared, channel, input, "a-next", &source, true, true).await;
+    r3_keyed(&shared, channel, &unbound, &key).await;
+    assert!(unbound < id, "the unbound input is listed first");
+
+    let finish_writer = serve_writer(
+        channel,
+        &shared,
+        ShadowProvider::Claude,
+        capture.writer,
+        capture.bindings,
+    );
+    crate::services::tui_o::writer::host::drained(channel, WAIT_CAP)
+        .await
+        .unwrap();
+    write!(transcript, "{{\"type\":\"").unwrap();
+    rig.exists(PROVIDER, false);
+    settled_by_its_writer(&owner, &id).await;
+    finish_writer().await;
+    retired(&owner, &id, ResultKind::Cancelled).await;
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn a_mark_discord_refuses_is_not_asked_for_every_second_pg() {
+    use crate::services::discord::turn_view_reconciler::TurnViewDelivery;
+    use crate::services::tui_o::writer::binding::ChannelBindingLog;
+    use crate::services::turn_orchestrator::native_settlement::{Delivery, DeliveryEvent};
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().canonicalize().unwrap();
+    let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared = r3_boot(&root, &authority, &pool, 1);
+    let view = &shared.turn_view_reconciler;
+    view.record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
+    view.queue_test_deliveries(vec![TurnViewDelivery::Failed]);
+    let channel = crate::test_support::synthetic_channel_id();
+    let owners = shared.restart.native_channel_owners.get().unwrap();
+    let owner = owners.channel(channel).await.unwrap();
+    let delivery = Delivery {
+        channel,
+        primary: channel + 1,
+        execution: "claude".into(),
+        evidence: "answer".into(),
+        messages: [channel + 1].into(),
+        stopped: false,
+    };
+    for event in [
+        DeliveryEvent::Import(delivery.clone()),
+        DeliveryEvent::Receipt(delivery),
+    ] {
+        owner.lock().await.delivery_event(event).await.unwrap();
+    }
+    let bindings = Arc::new(ChannelBindingLog::new(channel, ShadowProvider::Claude));
+    let port = port_for_tests(channel, shared.clone(), bindings);
+    assert!(port.inner.retry_pending());
+    port.inner.retry().await;
+    poll_within(
+        async || {
+            (!view.ops().is_empty())
+                .then_some(())
+                .ok_or_else(|| "no request yet".to_owned())
+        },
+        WAIT_CAP,
+        "the owed mark is asked for",
+    )
+    .await
+    .unwrap();
+    for tick in 1..=2 {
+        assert!(!port.inner.retry_pending(), "tick {tick} leaves it alone");
+        port.inner.retry().await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let owed = owner.lock().await.pending_reactions();
+        assert_eq!(owed.len(), 1, "tick {tick} asked again");
+    }
+    poll_within(
+        async || {
+            if port.inner.retry_pending() {
+                port.inner.retry().await;
+            }
+            let owed = owner.lock().await.pending_reactions();
+            owed.is_empty()
+                .then_some(())
+                .ok_or_else(|| format!("owed reactions: {owed:?}"))
+        },
+        WAIT_CAP,
+        "the refused mark is asked for again later",
+    )
+    .await
+    .unwrap();
     pool.close().await;
     db.drop().await;
 }

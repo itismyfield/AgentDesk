@@ -2508,6 +2508,62 @@ async fn an_ended_input_offers_no_receipt_and_never_holds_the_next_one_pg() {
     db.drop().await;
 }
 
+#[tokio::test]
+async fn a_stopped_input_seen_twice_never_holds_the_next_one_pg() {
+    use super::native_redesign_red::{r3_boot, r3_keyed, r3_reserve_at};
+    use serde_json::json;
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().canonicalize().unwrap();
+    let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared = r3_boot(&root, &authority, &pool, 1);
+    let channel = 84_680_049;
+    let frames = root.join("runtime/stopped.json");
+    let (f, stopped, owner) =
+        effect_fixture(&shared, &frames, channel, true, effect_target(&root)).await;
+    b2b_active(&f, &shared).await;
+    let mut source = f.ticket.source.clone().unwrap();
+    let user = |id: &str, text: &str| json!({"type":"user","uuid":id,"sessionId":"native","message":{"content":text}});
+    let prompts = format!("{OWN_ROW}\n{}\n", user("foreign", "외부 입력"));
+    fs::write(&source.transcript, &prompts).unwrap();
+    let through = prompts.len() as u64;
+    exact_member(&owner, &stopped, &f, OWN_ROW.len() as u64 + 1, through).await;
+    let mut capture = SupplyCapture::new(&f, &root.join("stopped-store"), true);
+    capture.poll(&shared).await;
+    let phase = async |id: &settlement::AttemptId| {
+        let store = owner.lock().await;
+        store.settlement().attempt(id).unwrap().phase.clone()
+    };
+    assert!(phase(&stopped).await.barrier().is_some());
+
+    source.offset = through;
+    let input = (channel + 2, "next input", None);
+    let (next, key) = r3_reserve_at(&shared, channel, input, "next", &source, false, true).await;
+    let owners = shared.restart.native_channel_owners.get().unwrap();
+    owners
+        .bind_source_for_tests(channel, &next, source.clone(), 1)
+        .await
+        .unwrap();
+    r3_keyed(&shared, channel, &next, &key).await;
+    let again = json!({"type":"attachment","uuid":"own-command","sessionId":"native","attachment":{
+        "type":"queued_command","prompt":"한국어 원본 입력","commandMode":"prompt","origin":{"kind":"human"}
+    }});
+    let mut transcript = File::options()
+        .append(true)
+        .open(&source.transcript)
+        .unwrap();
+    writeln!(transcript, "{again}\n{}", user("next", "next input")).unwrap();
+    capture.poll(&shared).await;
+    let phase = phase(&next).await;
+    assert!(
+        matches!(phase, settlement::AttemptPhase::Receipted { .. }),
+        "the next input is received: {phase:?}"
+    );
+    pool.close().await;
+    db.drop().await;
+}
+
 async fn restarted_hold(
     shared: &Arc<SharedData>,
     channel: u64,
