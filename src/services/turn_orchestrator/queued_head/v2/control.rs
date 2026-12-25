@@ -415,9 +415,11 @@ impl Owner {
         let mut next = self.snapshot.clone();
         let taken = (1 + followers).min(next.items.len());
         next.owe_queued(0..taken, outcome, super::origin::now_ms());
-        for _ in 0..taken {
-            next.items.remove(0);
+        if outcome == TerminalOutcome::Completed {
+            let members: Vec<_> = next.items[..taken].iter().map(sources::identity).collect();
+            next.deliver_hold_notices(&members);
         }
+        next.items.drain(..taken);
         self.commit(next)?;
         self.revoke_front();
         Ok(())
