@@ -300,6 +300,10 @@ fn codex(record: &Value, identity_version: u32) -> Vec<RecordFact> {
     let payload = record.get("payload").unwrap_or(&Value::Null);
     let turn_id = str_at(payload, "turn_id").map(str::to_owned);
     let fact = match (str_at(record, "type"), str_at(payload, "type")) {
+        (Some("response_item"), Some("reasoning")) => (identity_version
+            >= super::CODEX_REASONING_SUMMARY_VERSION)
+            .then(|| codex_thought(payload))
+            .flatten(),
         (Some("response_item"), Some(item_type)) => codex_item(payload, item_type),
         (Some("event_msg"), Some("task_started")) => Some(RecordFact::TurnStart(turn_id)),
         (Some("event_msg"), Some("task_complete")) => Some(RecordFact::Idle(turn_id)),
@@ -342,12 +346,9 @@ fn codex_item(item: &Value, item_type: &str) -> Option<RecordFact> {
             let texts: Vec<&str> = parts.filter_map(|part| str_at(part, "text")).collect();
             return Some(RecordFact::Prompt(false, texts.join("\n")));
         }
-        // Reasoning, other roles, inter-agent traffic, the session's tool list and harness
-        // configuration changes such as reasoning effort are not output.
-        (
-            "message" | "reasoning" | "agent_message" | "additional_tools" | "configuration_update",
-            _,
-        ) => return None,
+        ("message" | "agent_message" | "additional_tools" | "configuration_update", _) => {
+            return None;
+        }
         ("function_call" | "custom_tool_call" | "tool_search_call", _) => (
             UnitKind::Tool,
             tool_call(item, &["arguments", "input", "action"]),
@@ -364,6 +365,20 @@ fn codex_item(item: &Value, item_type: &str) -> Option<RecordFact> {
     Some(match str_at(item, "id").filter(|id| !id.is_empty()) {
         Some(id) => RecordFact::Unit(id.to_owned(), kind, content),
         None => blocked(&format!("response_item {item_type} without payload.id")),
+    })
+}
+
+fn codex_thought(item: &Value) -> Option<RecordFact> {
+    let id = str_at(item, "id").filter(|id| !id.is_empty())?;
+    let summary = item.get("summary")?.as_array()?;
+    let texts: Vec<&str> = summary
+        .iter()
+        .filter_map(|part| str_at(part, "text").map(str::trim))
+        .filter(|text| !text.is_empty())
+        .collect();
+    (!texts.is_empty()).then(|| {
+        let content = UnitContent::Thinking(texts.join("\n\n"));
+        RecordFact::Unit(id.to_owned(), UnitKind::Body, content)
     })
 }
 
