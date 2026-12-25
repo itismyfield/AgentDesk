@@ -210,6 +210,7 @@ async fn a_global_stop_plans_no_run_and_calls_no_tool_until_resume_pg() {
         api: String::new(),
         cancelled: Default::default(),
         called: Default::default(),
+        launching: Default::default(),
     });
     world.project("code", headless()).await;
     world.add("code", "fix", "초안").await;
