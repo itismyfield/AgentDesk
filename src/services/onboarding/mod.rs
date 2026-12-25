@@ -1543,6 +1543,7 @@ fn write_agentdesk_config(
     }
 
     apply_discord_config(&mut config, body, provider)?;
+    let _ = crate::config::session_hosts::configure_onboarding_core(&mut config, provider);
     crate::config::save_to_path(&config_path, &config)
         .map_err(|e| format!("Failed to write config {}: {e}", config_path.display()))
 }
@@ -2118,6 +2119,127 @@ mod canonical_status_tests {
 #[cfg(test)]
 mod role_map_retirement_tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn onboarding_writers_persist_core_default_and_preserve_channel_hosts() {
+        use crate::config::session_hosts;
+        use crate::domain::host_observation::HostKind;
+        use crate::services::session_host::{registry, thread_host};
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let hc = root.path().join("hc.sock");
+        let rex = root.path().join("rex socket.sock");
+        let _hc = root.set_value("HC_SOCKET", hc.to_str().unwrap());
+        let uri = url::Url::from_file_path(&rex).unwrap();
+        let _rex = root.set_value(
+            "REX_SERVER",
+            &uri.as_str().replacen("file://", "unix://", 1),
+        );
+        let binary = root.path().join("fake-core");
+        std::fs::write(&binary, "#!/bin/sh\nexit 77\n").unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let cli_id = 918734100002;
+        let web_id = 918734100003;
+        let cli = |dir: &Path, reconfigure| {
+            init::PrimaryBot {
+                guild_id: "918734100000",
+                token: "onboarding-fixture",
+                provider: "claude",
+                owner_id: None,
+            }
+            .write_config(
+                dir,
+                &[init::InitChannel {
+                    id: cli_id.to_string(),
+                    name: "cli".into(),
+                    role: "cli".into(),
+                }],
+                &Default::default(),
+                &crate::config::DatabaseConfig::default(),
+                reconfigure,
+            )
+            .unwrap()
+        };
+        let read = |path: &Path| crate::config::load_from_path(path).unwrap();
+        let missing = read(&cli(&root.path().join("missing"), false));
+        assert_eq!(missing.session_hosts, Default::default());
+        registry::use_core_binary_for_test(hc.clone(), binary.clone());
+        let cli_dir = root.path().join("cli");
+        let cli_file = cli(&cli_dir, false);
+        let mut saved = read(&cli_file);
+        let policy = |config: &crate::config::Config, channel| {
+            let _guard = session_hosts::force_config_for_test(config);
+            thread_host::parent_policy(channel)
+        };
+        let web_dir = root.path().join("web");
+        let body: CompleteBody = serde_json::from_value(json!({
+            "token": "onboarding-fixture", "guild_id": "918734100000", "channels": []
+        }))
+        .unwrap();
+        write_agentdesk_config(
+            &web_dir,
+            &body,
+            "codex",
+            &[ResolvedChannelMapping {
+                channel_id: web_id.to_string(),
+                channel_name: "web".into(),
+                requested_channel_name: "web".into(),
+                role_id: "web".into(),
+                kind: None,
+                description: None,
+                system_prompt: None,
+                secretary_answers: None,
+                created: false,
+                resolution: ChannelResolutionKind::ProvidedId,
+            }],
+        )
+        .unwrap();
+        let web = read(&onboarding_config_path(&web_dir));
+        let policies = [policy(&saved, cli_id), policy(&web, web_id)];
+        for (config, policy) in [(&saved, &policies[0]), (&web, &policies[1])] {
+            let thread_host::PolicyHost::Hosted { endpoint, .. } = policy else {
+                panic!("CLI and web must select a host, got {policies:?}");
+            };
+            assert_eq!(endpoint.host, HostKind::HerdrCore);
+            assert_eq!(endpoint.socket_path, hc);
+            assert_eq!(
+                config.cluster.instance_id.as_deref(),
+                Some(endpoint.execution_node.as_str())
+            );
+        }
+        for provider in [ProviderKind::Claude, ProviderKind::Codex] {
+            assert!(registry::takes_turns(HostKind::HerdrCore, &provider));
+        }
+
+        registry::use_core_binary_for_test(rex.clone(), binary);
+        let ambiguous = read(&cli(&root.path().join("ambiguous"), false));
+        assert_eq!(ambiguous.session_hosts, Default::default());
+        let reopened = read(&cli(&cli_dir, true));
+        assert_eq!(reopened.session_hosts, saved.session_hosts);
+        assert_eq!(reopened.cluster.instance_id, saved.cluster.instance_id);
+        assert_eq!(policy(&reopened, cli_id), policies[0]);
+
+        saved.runtime.herdr_turn_enabled = Some(false);
+        let core = &mut saved.session_hosts.herdr_core;
+        let key = core.default_endpoint.take().unwrap();
+        core.channels.insert(cli_id.to_string(), key);
+        crate::config::save_to_path(&cli_file, &saved).unwrap();
+        let no_hc = root.path().join("not-installed.sock");
+        let _no_hc = root.set_value("HC_SOCKET", no_hc.to_str().unwrap());
+        let reopened = read(&cli(&cli_dir, true));
+        let core = &reopened.session_hosts.herdr_core;
+        assert_eq!(core, &saved.session_hosts.herdr_core);
+        assert_eq!(reopened.runtime.herdr_turn_enabled, Some(false));
+        assert_eq!(reopened.cluster.instance_id, saved.cluster.instance_id);
+        assert_eq!(policy(&reopened, cli_id), policies[0]);
+        let rex_section = &reopened.session_hosts.rex;
+        assert_eq!(
+            rex_section.endpoints[rex_section.default_endpoint.as_ref().unwrap()].socket_path,
+            rex
+        );
+    }
 
     #[tokio::test(flavor = "current_thread")]
     async fn completion_reloads_secretary_kind_and_distinguishes_omission_from_general() {
