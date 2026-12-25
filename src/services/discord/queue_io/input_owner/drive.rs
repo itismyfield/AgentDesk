@@ -11,9 +11,11 @@ use tokio::sync::Notify;
 use tokio::time::{Instant, sleep_until};
 
 use super::hold_once;
+use super::origin::joins_acp_turn;
 use super::refusal::{Attempt, Cause, Refusal};
 use crate::logging::observation::{Change, Observations};
 use crate::services::discord::grant_fence::GrantFence;
+use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::queued_head::v2_types::{DriveBlock, FrontState};
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
 use adk_failure_policy::{Alarm, Disposition, Failure, RetryBudget, resolve};
@@ -727,10 +729,18 @@ async fn grant(drive: &Drive, stalled: bool, pass: Pass) -> Option<(Front, bool)
             if (stalled || recheck) && owner.front_outstanding() {
                 return Ok(Err(owner.front_state()));
             }
+            let acp = owner.is_for(&ProviderKind::Antigravity);
             if running
-                && let Some(waiting) = front.as_ref().filter(|_| owner.front_waits_for_turn())
+                && let Some(waiting) = front.as_ref().filter(|_| {
+                    owner.front_waits_for_turn() || (acp && !owner.front_joins(joins_acp_turn))
+                })
             {
-                if !owner.prefer_person(waiting)? {
+                let preferred = if acp {
+                    owner.prefer(waiting, joins_acp_turn)?
+                } else {
+                    owner.prefer_person(waiting)?
+                };
+                if !preferred {
                     return Ok(Err(Some(FrontState {
                         source: (waiting.1.message_id, waiting.1.queued_generation),
                         blocked: Some(DriveBlock::TurnRunning),

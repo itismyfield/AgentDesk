@@ -30,7 +30,7 @@ mod recorded {
         header: &Header,
         (provider, token): (&str, &str),
         message: u64,
-        original: &str,
+        (original, origins): (&str, &[String]),
     ) -> Result<Joined, sqlx::Error> {
         if message == key.id.get() {
             return Ok(Joined::AlreadyOwned);
@@ -57,8 +57,8 @@ mod recorded {
         }
         let inserted = sqlx::query(
             "INSERT INTO agy_acp_steering
-                (channel_id, message_id, turn_id, turn_nonce, execution_nonce, relay_log, original)
-             SELECT channel_id, $2, $3, $4, $5, $6, $7 FROM sessions
+                (channel_id, message_id, turn_id, turn_nonce, execution_nonce, relay_log, original, origin_ids)
+             SELECT channel_id, $2, $3, $4, $5, $6, $7, $13 FROM sessions
               WHERE provider=$12 AND identity_kind='discord_channel'
                 AND channel_id=$1 AND discord_token_hash=$8 AND active_turn_nonce=$9
                 AND hosted_execution->>'execution_nonce'=$10 AND instance_id=$11
@@ -77,6 +77,7 @@ mod recorded {
         .bind(header.execution_nonce.simple().to_string())
         .bind(header.owner_node.as_deref())
         .bind(provider)
+        .bind(origins)
         .execute(&mut *tx)
         .await?;
         let joined = if inserted.rows_affected() == 1 {
@@ -130,6 +131,21 @@ mod recorded {
          .fetch_one(pool).await
     }
 
+    pub async fn turn_joined_by(
+        pool: &PgPool,
+        channel: u64,
+        origin: &str,
+    ) -> Result<Option<String>, sqlx::Error> {
+        sqlx::query_scalar(
+            "SELECT turn_id FROM agy_acp_steering
+              WHERE channel_id=$1 AND origin_ids @> ARRAY[$2]::TEXT[] LIMIT 1",
+        )
+        .bind(channel.to_string())
+        .bind(origin)
+        .fetch_optional(pool)
+        .await
+    }
+
     pub async fn members<'a>(
         executor: impl sqlx::PgExecutor<'a>,
         key: TurnKey,
@@ -166,6 +182,17 @@ mod recorded {
             origins.push(discord_turn_id(key.destination.get(), message));
             origins.push(discord_delivery_origin(key.destination.get(), message));
         }
+        let callers: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT unnest(origin_ids) FROM agy_acp_steering
+              WHERE channel_id=$1 AND turn_id=$2 AND turn_nonce=$3 AND execution_nonce=$4",
+        )
+        .bind(&channel)
+        .bind(key.id.to_string())
+        .bind(key.nonce)
+        .bind(execution)
+        .fetch_all(&mut *conn)
+        .await?;
+        origins.extend(callers);
         crate::db::turns::record_turn_receipt_checked(
             &mut *conn,
             &TurnReceipt {
@@ -192,4 +219,4 @@ mod recorded {
 }
 
 pub(crate) use recorded::{Joined, join, retract};
-pub use recorded::{delivered, members, owns_message};
+pub use recorded::{delivered, members, owns_message, turn_joined_by};

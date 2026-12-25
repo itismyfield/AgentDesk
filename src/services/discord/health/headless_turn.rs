@@ -299,14 +299,6 @@ impl HttpStart {
             }
             None => {}
         }
-        #[cfg(unix)]
-        if *provider == ProviderKind::Antigravity
-            && crate::services::agy_acp::steering::owns_message(pool, channel.get(), message.get())
-                .await
-                .map_err(|error| error.to_string())?
-        {
-            return Ok(Some((turn, "injected")));
-        }
         Ok(None)
     }
 

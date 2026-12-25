@@ -30,23 +30,6 @@ pub(in crate::services::turn_orchestrator) fn clear_channel(
     persistence: &QueuePersistenceContext,
     active: ActivePolicy,
 ) -> Option<ClearChannelResult> {
-    let temporary = super::super::compat::ownerless(&persistence.provider);
-    if temporary && state.queued_head.v2.is_some() {
-        return Some(refused("queue_read_only"));
-    }
-    let result = clear_with_owner(state, channel, persistence, active);
-    if temporary {
-        state.queued_head.v2 = None;
-    }
-    result
-}
-
-fn clear_with_owner(
-    state: &mut ChannelMailboxState,
-    channel: ChannelId,
-    persistence: &QueuePersistenceContext,
-    active: ActivePolicy,
-) -> Option<ClearChannelResult> {
     let (path, namespace) = actor::v2_queue(persistence, channel).ok()?;
     let slot = &mut state.queued_head.v2;
     let adoption = if slot.is_none() {

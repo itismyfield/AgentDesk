@@ -10,7 +10,9 @@ pub(super) async fn host(
     provider: &ProviderKind,
     channel: ChannelId,
 ) -> Result<bool, HumanInputError> {
-    if !crate::services::discord::owner_takes_start(provider, channel.get()) {
+    if *provider == ProviderKind::Antigravity
+        || !crate::services::discord::owner_takes_start(provider, channel.get())
+    {
         return Ok(false);
     }
     let key = || {
