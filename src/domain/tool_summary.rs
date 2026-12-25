@@ -1,3 +1,4 @@
+use crate::utils::redact::ESCAPE_END;
 use regex::Regex;
 use serde_json::Value;
 use std::sync::LazyLock;
@@ -331,7 +332,7 @@ fn redact_urls(input: &str) -> String {
 
 pub fn redact_token_prefixes(input: &str) -> String {
     static KNOWN: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)(^|[^a-z0-9_-])(?:gh[pousr]_[a-z0-9_]+|github_pat_[a-z0-9_]+|sk-(?:ant-)?[a-z0-9_-]+|xox[bp]-[a-z0-9-]+|(?:AKIA|ASIA)[a-z0-9]+|AIza[a-z0-9_-]+|eyJ[a-z0-9_-]+(?:\.[a-z0-9_-]+){0,2})").expect("known token prefixes")
+        Regex::new(&format!(r"(?i)(^|[^a-z0-9_-]|{ESCAPE_END})(?:gh[pousr]_[a-z0-9_]+|github_pat_[a-z0-9_]+|sk-(?:ant-)?[a-z0-9_-]+|xox[bp]-[a-z0-9-]+|(?:AKIA|ASIA)[a-z0-9]+|AIza[a-z0-9_-]+|eyJ[a-z0-9_-]+(?:\.[a-z0-9_-]+){{0,2}})")).expect("known token prefixes")
     });
     let masked = redact_extra_tokens(input);
     KNOWN.replace_all(&masked, "${1}***").into_owned()

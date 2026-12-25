@@ -2,16 +2,19 @@ use regex::Regex;
 use std::sync::{LazyLock, RwLock};
 use url::Url;
 
+pub const ESCAPE_END: &str = r"(?:\\[nrt]|(?:\x1b|\\u001[bB])\[[0-9;]*m)";
+pub const VALUE_UNIT: &str =
+    r#"(?-i:[^\s"'\\,\x1b]|\\*["'][^\s,:}\]\\\x1b]|\\[^\snrtu"']|\\u(?:[^\s0]|0[^\s0]|00[^\s01]))"#;
 static AUTH_HEADER_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"(?i)\b(authorization[ \t]*:[ \t]*(?:[a-z][a-z0-9._~+/-]*[ \t]+)?)(?:[^\r\n]+(?:\r?\n[ \t]+[^\r\n]+)*|(?:\r?\n[ \t]+[^\r\n]+)+)",
-    )
+    Regex::new(&format!(
+        r"(?i)((?:\b|{ESCAPE_END})authorization[ \t]*:[ \t]*(?:[a-z][a-z0-9._~+/-]*[ \t]+)?)(?:[^\r\n]+(?:\r?\n[ \t]+[^\r\n]+)*|(?:\r?\n[ \t]+[^\r\n]+)+)",
+    ))
     .unwrap()
 });
 static COOKIE_HEADER_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r#"(?im)((?:^|[^"!#$%&'*+.^_`|~a-z0-9=\-\r\n])(?:set-cookie|cookie)[ \t]*:[ \t]*)(?:[^\r\n]+(?:\r?\n[ \t]+[^\r\n]+)*|(?:\r?\n[ \t]+[^\r\n]+)+)"#,
-    )
+    Regex::new(&format!(
+        r#"(?im)((?:^|{ESCAPE_END}|[^"!#$%&'*+.^_`|~a-z0-9=\-\r\n])(?:set-cookie|cookie)[ \t]*:[ \t]*)(?:[^\r\n]+(?:\r?\n[ \t]+[^\r\n]+)*|(?:\r?\n[ \t]+[^\r\n]+)+)"#,
+    ))
     .unwrap()
 });
 const HEADER_OPTION_PATTERN: &str =
@@ -84,13 +87,13 @@ static CURL_COOKIE_OPTION_RES: LazyLock<[Regex; 4]> = LazyLock::new(|| {
 });
 static SENSITIVE_HEADER_PREFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r#"(?m)(?:^|[^!#$%&*+.^_`|~a-z0-9\-])(?:(?i:authorization|set-cookie|cookie)[ \t]*:|{}(?:\$?'|")?(?i:set-cookie|cookie)[ \t]*:)"#,
+        r#"(?m)(?:^|{ESCAPE_END}|[^!#$%&*+.^_`|~a-z0-9\-])(?:(?i:authorization|set-cookie|cookie)[ \t]*:|{}(?:\$?'|")?(?i:set-cookie|cookie)[ \t]*:)"#,
         HEADER_OPTION_PATTERN
     ))
     .unwrap()
 });
 static ASSIGNMENT_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)\b(['"]?[A-Z0-9_-]*(?:TOKEN|SECRET|PASSWORD|DATABASE_URL|API[_-]?KEY|PRIVATE[_-]?KEY)[A-Z0-9_-]*['"]?[ \t]*[:=][ \t]*)("(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|\S+)"#)
+    Regex::new(&format!(r#"(?i)\b(['"]?[A-Z0-9_-]*(?:TOKEN|SECRET|PASSWORD|DATABASE_URL|API[_-]?KEY|PRIVATE[_-]?KEY)[A-Z0-9_-]*['"]?[ \t]*[:=][ \t]*)("(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|(?:\\t|(?:\x1b|\\u001b)\[[0-9;]*m)*["']?(?:{VALUE_UNIT}|,)+)"#))
         .unwrap()
 });
 static PRIVATE_KEY_BLOCK_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -98,7 +101,7 @@ static PRIVATE_KEY_BLOCK_RE: LazyLock<Regex> = LazyLock::new(|| {
         .unwrap()
 });
 static POSTGRES_DSN_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"postgres(?:ql)?://[^\s]+").unwrap());
+    LazyLock::new(|| Regex::new(&format!(r"postgres(?:ql)?://(?:{VALUE_UNIT}|,)+")).unwrap());
 static KNOWN_SECRETS: LazyLock<RwLock<Vec<String>>> = LazyLock::new(|| RwLock::new(Vec::new()));
 
 const MIN_REGISTERED_SECRET_LEN: usize = 6;
@@ -519,6 +522,17 @@ mod tests {
             redacted,
             "Authorization: Bearer [REDACTED]\nCookie: [REDACTED]"
         );
+        for lead in [r"key\n", "\x1b[31m"] {
+            for header in ["Authorization: Bearer", "Cookie:"] {
+                assert_eq!(
+                    redact_sensitive_headers(
+                        &format!("{lead}{header} fixture-value"),
+                        "[REDACTED]"
+                    ),
+                    format!("{lead}{header} [REDACTED]")
+                );
+            }
+        }
     }
 
     #[test]
@@ -870,6 +884,7 @@ curl --cookie 'session='adjacent-four https://four.test"#,
     #[test]
     fn sensitive_header_prefix_detector_distinguishes_suffix_names() {
         assert!(contains_sensitive_header_prefix("Cookie: partial"));
+        assert!(contains_sensitive_header_prefix(r"key\nCookie: partial"));
         assert!(contains_sensitive_header_prefix("curl -H'Cookie: partial"));
         assert!(contains_sensitive_header_prefix("curl -sHCookie: partial"));
         assert!(contains_sensitive_header_prefix(
@@ -938,6 +953,20 @@ curl --cookie 'session='adjacent-four https://four.test"#,
             redacted.contains("PRIVATE_KEY=***"),
             "key/sep lost: {redacted}"
         );
+        for (input, expected) in [
+            (
+                r#"{"a":"api_key: x\npassword: y","b":"token: z"}"#,
+                r#"{"a":"api_key: ***\npassword: ***","b":"token: ***"}"#,
+            ),
+            (
+                r#"["postgres://u:one@h/d","postgres://u:two@h/d\npostgres://u:six@h/d"]"#,
+                r#"["postgres://u:***@h/d","postgres://u:***@h/d\npostgres://u:***@h/d"]"#,
+            ),
+            (r#"PASSWORD=ab"cd"ef\gh\u002Bij"#, "PASSWORD=***"),
+            ("token: \x1b[31mone\x1b[0m", "token: ***\x1b[0m"),
+        ] {
+            assert_eq!(redact_known_secrets(input), expected);
+        }
         let json = redact_known_secrets("{\"api_key\": \"abc\", \"id\": 7}");
         assert!(!json.contains("abc"), "json value leak: {json}");
         assert!(json.contains("\"id\": 7"), "delimiter corrupted: {json}");
