@@ -74,6 +74,9 @@ fn external_thread_http_start_and_deliver_use_live_child_pg() {
         .join("prompts/agentdesk-runtime-guide.md");
     std::fs::create_dir_all(guide.parent().unwrap()).unwrap();
     std::fs::write(guide, "Thread guide.").unwrap();
+    let mut config = (*crate::config_live_reload::current().unwrap()).clone();
+    config.agents[0].kind = Some(crate::config::AgentKind::Secretary);
+    crate::config_live_reload::install(config);
     let heads = answer_input(&fx, &intake, &started);
     intake.runtime.block_on(async {
         let app = thread_app(&fx, &intake).await;
@@ -162,6 +165,21 @@ fn external_thread_http_start_and_deliver_use_live_child_pg() {
                 )
             );
         }
+        let policies: (i64, i64) = sqlx::query_as(
+            "SELECT COUNT(*) FILTER (WHERE l.layer_name = 'secretary_policy'),
+                    COUNT(*) FILTER (WHERE l.full_content LIKE '%접수를 알린%')
+               FROM turns t JOIN prompt_manifests m USING (turn_id)
+               JOIN prompt_manifest_layers l ON l.manifest_id = m.id
+              WHERE array_to_string(t.consumed_origin_ids, ' ') LIKE '%external-thread-%'",
+        )
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            policies,
+            (cases.len() as i64, 0),
+            "an API turn keeps the secretary policy without the human acknowledgement"
+        );
         assert!(intake.posts.to(THREAD_PARENT).is_empty());
         assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
     });
