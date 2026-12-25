@@ -1,12 +1,14 @@
 use super::*;
+use crate::domain::host_observation::EffortResume;
 use crate::services::discord::commands::{SayProbe, restart_channel_probed_for_tests};
 use crate::services::discord::commands::{
-    probe_restart_seed_admitted_for_tests, probe_restart_seed_for_tests, restart_channel_for_tests,
-    switch_terminal_for_tests,
+    clear_channel_session_state, probe_restart_seed_admitted_for_tests,
+    probe_restart_seed_for_tests, restart_channel_for_tests, switch_terminal_for_tests,
 };
 use crate::services::discord::previous_provider_session;
 use crate::services::discord::queue_io::cancel_backstop_test_support as wake_probe;
 
+use crate::services::discord::queue_io::input_owner::drive::{self, Drive, Handoff};
 use crate::services::discord::queue_io::input_owner::restart_gate;
 use crate::services::discord::queue_io::input_owner::restart_seed::{
     Admitted, Seed, SeedStatus, Target,
@@ -14,6 +16,14 @@ use crate::services::discord::queue_io::input_owner::restart_seed::{
 use crate::services::discord::router::message_handler::{
     install_root_recovery_launch, owner_drive_for_test, start_idle_for_test, wake_drive_for_test,
 };
+use crate::services::discord::runtime_store::channel_prefs::{
+    TerminalMove, begin_terminal_move, terminal_moves,
+};
+use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
+use crate::services::session_host::thread_host::{
+    begin_switch, end_switch, switch_resume, switching,
+};
+use crate::services::session_host::{HostKind, registry::session_core_rig_tests::FakeCore};
 use crate::services::turn_orchestrator::restart_operation::Operation;
 use poise::serenity_prelude as serenity;
 
@@ -260,25 +270,27 @@ fn restart_common_retires_disconnects_keeps_selector_and_wakes_owner_pg() {
     });
 }
 
-#[test]
-fn terminal_ends_the_old_session_and_hands_a_waiting_input_on_without_a_greeting_pg() {
-    use crate::domain::host_observation::EffortResume;
-    use crate::services::discord::queue_io::input_owner::drive::{self, Drive, Handoff};
-    use crate::services::discord::runtime_store::channel_prefs::{
-        TerminalMove, begin_terminal_move, terminal_moves,
-    };
-    use crate::services::session_host::thread_host::{
-        begin_switch, end_switch, switch_resume, switching,
-    };
-    use crate::services::session_host::{HostKind, registry::session_core_rig_tests::FakeCore};
-    let Some((rig, _)) = rig_child(
-        "restart_channel_tests::terminal_ends_the_old_session_and_hands_a_waiting_input_on_without_a_greeting_pg",
-    ) else {
-        return;
-    };
-    let _root = crate::config::TestRuntimeRootGuard::new();
+type Cores = [FakeCore; 2];
+
+fn terminal_child(
+    name: &str,
+    parent: Option<u64>,
+) -> Option<(
+    herdr::P11TerminationRig,
+    Cores,
+    tokio::runtime::Runtime,
+    crate::config::TestRuntimeRootGuard,
+)> {
+    let (rig, _) = rig_child(name)?;
+    let root = crate::config::TestRuntimeRootGuard::new();
     let [hc, rex] = [HostKind::HerdrCore, HostKind::Rex].map(FakeCore::start);
-    let configured = CHANNEL.to_string();
+    let relate = move || {
+        if let Some(parent) = parent {
+            std::mem::forget(force_relation_for_test(CHANNEL, Relation::Child { parent }));
+        }
+    };
+    relate();
+    let configured = parent.unwrap_or(CHANNEL).to_string();
     let at = (herdr::NODE, &*configured, &ProviderKind::Claude);
     let (rig_threads, core_threads) = (rig.thread_installer(), hc.thread_installer(at, &[&rex]));
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -286,21 +298,167 @@ fn terminal_ends_the_old_session_and_hands_a_waiting_input_on_without_a_greeting
         .on_thread_start(move || {
             rig_threads();
             core_threads();
+            relate();
         })
         .build()
         .unwrap();
+    Some((rig, [hc, rex], runtime, root))
+}
+
+async fn terminal_node(
+    rig: &herdr::P11TerminationRig,
+    [hc, rex]: &Cores,
+    parent: Option<u64>,
+) -> (Node, impl Drop) {
+    let node = Node::bind(rig, herdr::HostedState::Bound, None).await;
+    seed_selector(&node).await;
+    let row = (&*node.shared.token_hash, &*node.key);
+    let mut record = rig.record_as(row, herdr::HostedState::Bound, "claude");
+    let hosts = hc.take_over_stored(&node.pool, &mut record, &[rex]).await;
+    if let Some(parent) = parent {
+        let parent = parent.to_string();
+        hc.thread_installer((herdr::NODE, &parent, &ProviderKind::Claude), &[rex])();
+    }
+    install_owner(&node).await;
+    node.start(51, "terminal-turn").await;
+    (node, hosts)
+}
+
+async fn clear_drops_the_moved_conversation(node: &Node) {
+    let mut moved = TerminalMove {
+        host: "rex".into(),
+        resume: Some(EffortResume {
+            operation: "terminal-switch".into(),
+            native_session: SELECTOR.into(),
+            retired_nonce: herdr::EXECUTION.into(),
+            required: true,
+        }),
+    };
+    begin_terminal_move(&node.pool, CHANNEL, &moved)
+        .await
+        .unwrap();
+    begin_switch(CHANNEL, HostKind::Rex, moved.resume.take());
+    let replies = text_clear(node).await;
+    let kept = (switching(CHANNEL), switch_resume(CHANNEL));
+    assert_eq!(kept, (Some(HostKind::Rex), None), "{replies:?}");
+    let stored = terminal_moves(&node.pool).await.unwrap();
+    assert_eq!(stored, [(CHANNEL, moved)]);
+    assert!(
+        matches!(replies.as_slice(), [reply] if reply.contains("세션을 초기화했어요.")),
+        "{replies:?}"
+    );
+    end_switch(CHANNEL, false);
+}
+
+type Handed = Arc<Mutex<Vec<(String, Option<HostKind>)>>>;
+
+fn hand_waiting_inputs(node: &Node) -> (Handed, Option<WakeHook>) {
+    let handed = Handed::default();
+    let seen = handed.clone();
+    let handoff: Handoff = Arc::new(move |front| {
+        let at = (front.1.text.clone(), switching(CHANNEL));
+        seen.lock().unwrap().push(at);
+        end_switch(CHANNEL, false);
+        Box::pin(async { Err("this fixture starts no session".into()) })
+    });
+    let drive = Arc::new(Drive {
+        shutdown: None,
+        mailbox: node.shared.mailbox(channel()),
+        channel: CHANNEL,
+        handoff,
+        settled: None,
+        notice: None,
+    });
+    let token = node.shared.token_hash.clone();
+    let wake = move || {
+        if switching(CHANNEL).is_some() && !restart_gate::inflight("claude", &token, CHANNEL) {
+            drive::wake(drive.clone());
+        }
+    };
+    let previous = wake_probe::set_owner_wake_for_tests(channel(), Some(Arc::new(wake)));
+    (handed, previous)
+}
+
+#[test]
+fn clear_in_a_thread_after_terminal_drops_the_moved_conversation_pg() {
+    let parent = Some(CHANNEL - 1);
+    let Some((rig, cores, runtime, _root)) = terminal_child(
+        "restart_channel_tests::clear_in_a_thread_after_terminal_drops_the_moved_conversation_pg",
+        parent,
+    ) else {
+        return;
+    };
     runtime.block_on(async {
-        let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
-        seed_selector(&node).await;
-        let row = (&*node.shared.token_hash, &*node.key);
-        let mut record = rig.record_as(row, herdr::HostedState::Bound, "claude");
-        let _hosts = hc.take_over_stored(&node.pool, &mut record, &[&rex]).await;
+        let (node, _hosts) = terminal_node(&rig, &cores, parent).await;
+        let data = data(&node);
+        let asked = switch_terminal_for_tests(&data, channel(), "rex", "900812821");
+        let told = tokio::time::timeout(WAIT, asked).await.unwrap().unwrap();
+        assert_eq!(switching(CHANNEL), Some(HostKind::Rex), "{told:?}");
+        assert_eq!(herdr::row(&node.pool, &node.key).await, retired());
+        clear_drops_the_moved_conversation(&node).await;
+        node.finish().await;
+    });
+}
+
+#[test]
+fn clear_while_terminal_ends_the_old_session_is_done_before_a_waiting_input_is_handed_on_pg() {
+    let Some((rig, cores, runtime, _root)) = terminal_child(
+        "restart_channel_tests::clear_while_terminal_ends_the_old_session_is_done_before_a_waiting_input_is_handed_on_pg",
+        None,
+    ) else {
+        return;
+    };
+    runtime.block_on(async {
+        let (node, _hosts) = terminal_node(&rig, &cores, None).await;
+        waiting(&node).await;
+        let (handed, previous) = hand_waiting_inputs(&node);
+        let shared = node.shared.clone();
+        let (asked, clearing) = tokio::sync::oneshot::channel();
+        probe_restart_seed_admitted_for_tests(Box::new(move || {
+            Box::pin(async move {
+                let mut clear = Box::pin(async move {
+                    let http = Arc::new(serenity::Http::new(""));
+                    let provider = &ProviderKind::Claude;
+                    clear_channel_session_state(&http, &shared, provider, channel(), "test").await
+                });
+                assert!(futures::poll!(clear.as_mut()).is_pending());
+                assert!(asked.send(tokio::spawn(clear)).is_ok());
+            })
+        }));
+        let data = data(&node);
+        let switched = switch_terminal_for_tests(&data, channel(), "rex", "900812822");
+        let told = tokio::time::timeout(WAIT, switched).await.unwrap().unwrap();
+        let handed = handed.lock().unwrap().clone();
+        assert!(handed.is_empty(), "{handed:?} {told:?}");
+        let clear = clearing.await.unwrap();
+        clear.await.unwrap().unwrap();
+        let next = "다음 입력부터 rex에서 이어 가요.";
+        assert_eq!(told.last().map(String::as_str), Some(next), "{told:?}");
+        assert_eq!(switching(CHANNEL), Some(HostKind::Rex));
+        assert!(
+            items(&node).await.is_empty(),
+            "the clear discards the input"
+        );
+        wake_probe::set_owner_wake_for_tests(channel(), previous);
+        end_switch(CHANNEL, false);
+        node.finish().await;
+    });
+}
+
+#[test]
+fn terminal_ends_the_old_session_and_hands_a_waiting_input_on_without_a_greeting_pg() {
+    let Some((rig, cores, runtime, _root)) = terminal_child(
+        "restart_channel_tests::terminal_ends_the_old_session_and_hands_a_waiting_input_on_without_a_greeting_pg",
+        None,
+    ) else {
+        return;
+    };
+    runtime.block_on(async {
+        let (node, _hosts) = terminal_node(&rig, &cores, None).await;
+        let [hc, rex] = &cores;
         let live = || hc.world().sessions[0].live;
         let data = data(&node);
         let ask = |engine, id| switch_terminal_for_tests(&data, channel(), engine, id);
-
-        install_owner(&node).await;
-        node.start(51, "terminal-turn").await;
 
         let told = ask("hc", "900812811").await.unwrap();
         assert_eq!(
@@ -353,28 +511,7 @@ fn terminal_ends_the_old_session_and_hands_a_waiting_input_on_without_a_greeting
         assert!(rex.world().sessions.is_empty());
 
         end_switch(CHANNEL, false);
-        let handed = Arc::new(Mutex::new(Vec::new()));
-        let seen = handed.clone();
-        let handoff: Handoff = Arc::new(move |front| {
-            let at = (front.1.text.clone(), switching(CHANNEL));
-            seen.lock().unwrap().push(at);
-            end_switch(CHANNEL, false);
-            Box::pin(async { Err("this fixture starts no session".into()) })
-        });
-        let drive = Arc::new(Drive {
-            shutdown: None,
-            mailbox: node.shared.mailbox(channel()),
-            channel: CHANNEL,
-            handoff,
-            settled: None,
-            notice: None,
-        });
-        let wake = move || {
-            if switching(CHANNEL).is_some() {
-                drive::wake(drive.clone());
-            }
-        };
-        let previous = wake_probe::set_owner_wake_for_tests(channel(), Some(Arc::new(wake)));
+        let (handed, previous) = hand_waiting_inputs(&node);
         waiting(&node).await;
         let told = tokio::time::timeout(WAIT, ask("rex", "900812814"))
             .await
@@ -393,25 +530,7 @@ fn terminal_ends_the_old_session_and_hands_a_waiting_input_on_without_a_greeting
         assert!(rig.writes().is_empty(), "{:?}", rig.writes());
         assert!(test_turn::active(&node.shared, channel()).await.is_none());
 
-        let mut moved = TerminalMove {
-            host: "rex".into(),
-            resume: Some(EffortResume {
-                operation: "terminal-switch".into(),
-                native_session: SELECTOR.into(),
-                retired_nonce: herdr::EXECUTION.into(),
-                required: true,
-            }),
-        };
-        begin_terminal_move(&node.pool, CHANNEL, &moved)
-            .await
-            .unwrap();
-        begin_switch(CHANNEL, HostKind::Rex, moved.resume.take());
-        text_clear(&node).await;
-        let kept = (switching(CHANNEL), switch_resume(CHANNEL));
-        assert_eq!(kept, (Some(HostKind::Rex), None), "/clear keeps the engine");
-        let stored = terminal_moves(&node.pool).await.unwrap();
-        assert_eq!(stored, [(CHANNEL, moved)]);
-        end_switch(CHANNEL, false);
+        clear_drops_the_moved_conversation(&node).await;
         node.finish().await;
     });
 }
@@ -925,7 +1044,6 @@ async fn text_clear(node: &Node) -> Vec<String> {
 
 /// Waits for one real owner pass to finish, including its no-front path.
 async fn owner_pass(node: &Node) {
-    use crate::services::discord::queue_io::input_owner::drive::{self, Handoff};
     let shared = node.shared.clone();
     let idle: Handoff = Arc::new(move |front| {
         let shared = shared.clone();
