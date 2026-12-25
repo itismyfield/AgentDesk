@@ -535,6 +535,51 @@ async fn a_capped_reservation_leaves_the_idle_lane_to_other_projects_pg() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn unconsumed_reservations_over_the_project_cap_hold_no_extra_lane_pg() {
+    let world = world::World::with(|source| {
+        source["projects"]["paused_build_nodes"] = json!(["mac", "wsl"]);
+        source["projects"]["resources"]["lane"] = json!(2);
+        source["workspaces"]["lab"]["nodes"] = json!(["mac", "wsl"]);
+    })
+    .await;
+    let mut config = (*world.site.config).clone();
+    config.cluster.enabled = true;
+    sqlx::query("INSERT INTO worker_nodes (instance_id, last_heartbeat_at) VALUES ('mac', NOW())")
+        .execute(&world.site.pool)
+        .await
+        .unwrap();
+    world
+        .shaped("code", world::headless(), |body| {
+            body["project"]["max_active_items"] = json!(1);
+            observes(body);
+            world::commits(body);
+        })
+        .await;
+    let engine = tick_engine(&world, None);
+    for id in ["first", "second"] {
+        world.add("code", id, "초안").await;
+        engine.tick(&config).await.unwrap();
+        assert_eq!(item_runs(&world, "code", id).await[0]["state"], "reserved");
+    }
+
+    config
+        .projects
+        .paused_build_nodes
+        .retain(|node| node == "mac");
+    world.shaped("probe", world::headless(), observes).await;
+    for id in ["p1", "p2"] {
+        world.add("probe", id, "초안").await;
+    }
+    engine.tick(&config).await.unwrap();
+    let mut held = item_runs(&world, "probe", "p1").await;
+    held.extend(item_runs(&world, "probe", "p2").await);
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0]["state"], "reserved");
+    world.site.close().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn a_capped_thread_reservation_leaves_its_slot_to_the_next_project_pg() {
     let (world, config) = overbooked_after_pause(world::thread()).await;
     world.shaped("talk", world::thread(), observes).await;
