@@ -1,4 +1,3 @@
-//! Input lifetime evidence, separate from the provider's submission observation.
 use super::CancelToken;
 use super::cancel_token_claude_interrupt::{
     HerdrInterruptState, HerdrSubmission, HerdrTurnStart, OwnStart, herdr_stop_settlement_available,
@@ -22,7 +21,6 @@ pub struct HerdrInputState {
     pub phase: InputPhase,
     #[cfg(not(any(test, feature = "test-support")))]
     pub(crate) phase: InputPhase,
-    /// The execution nonce this input went to, recorded under this lock before any write.
     pub execution: Option<String>,
 }
 
@@ -36,14 +34,12 @@ impl Default for HerdrInputState {
     }
 }
 
-/// A Closed result never invokes the host input runner.
 pub enum InputRun<T> {
     Ran(T),
     Closed,
 }
 
 impl HerdrInterruptState {
-    /// Caller holds the input lock. Own-start is only negative evidence.
     pub(crate) fn close_before_start(&self, input: &mut HerdrInputState) -> bool {
         if !herdr_stop_settlement_available() {
             return false;
@@ -113,7 +109,6 @@ pub fn finish_execution(token: Option<&CancelToken>) {
     state.close_before_start(&mut input);
 }
 
-/// Runs one execution after its prelaunch check and settles its input phase whatever it returns.
 pub(crate) fn observed_execution(
     token: Option<&CancelToken>,
     run: impl FnOnce() -> Result<(), String>,
@@ -140,7 +135,6 @@ pub fn prelaunch_closed(token: Option<&CancelToken>) -> Result<bool, String> {
     Ok(state.close_before_start(&mut input))
 }
 
-/// Whether this token's input ended before its first key reached the pane.
 #[cfg(unix)]
 fn ended_untouched_locked(input: &HerdrInputState) -> bool {
     input.submission == HerdrSubmission::Unsubmitted

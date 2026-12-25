@@ -90,7 +90,7 @@ pub(super) async fn record_metadata(
         None => Vec::new(),
     };
     note_last_turn(shared, chrono::Utc::now());
-    crate::services::observability::emit_turn_finished_with_dispatch_kind(
+    crate::services::observability::emit_turn_finished(
         shared.provider.as_str(),
         turn.channel_id,
         turn.session_key.as_deref(),
@@ -101,7 +101,6 @@ pub(super) async fn record_metadata(
         TerminalOutcome::Completed.as_str(),
         duration,
         false,
-        None,
     );
     let memory = record_effects(shared, turn, session, (friction, pending), events).await;
     let measured = TurnMeasurement {

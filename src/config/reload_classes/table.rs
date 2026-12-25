@@ -83,7 +83,6 @@ pub const FIELDS: &[FieldReload] = &[
     row("cluster.labels", Restart, "`src/services/cluster/node_registry.rs` bootstrap (labels JSON captured into spawn_heartbeat_loop)"),
     row("cluster.capabilities", Restart, "`src/services/cluster/node_registry.rs` bootstrap (base_capabilities captured into heartbeat)"),
     row("cluster.nodes", Restart, "`src/services/cluster/node_registry.rs` bootstrap and forwarding trust from boot AppState"),
-    row("cluster.intake_routing.capacity_aware", Live, "`src/config/runtime_profile.rs` ignore_retired_capacity_aware (retired; the value is ignored)"),
     row("cluster.intake_routing.enabled", Restart, "`src/services/discord/runtime_bootstrap/intake.rs` run_bot_maybe_spawn_intake_worker (worker consumer spawned only if effective mode != disabled at bot boot)"),
     row("cluster.intake_routing.mode", Restart, "`src/services/discord/runtime_bootstrap/intake.rs` run_bot_maybe_spawn_intake_worker"),
     row("cluster.intake_routing.owner_authority_channel_ids", Live, "`src/services/cluster/intake_routing_config.rs` effective_intake_routing_config (config::snapshot)"),

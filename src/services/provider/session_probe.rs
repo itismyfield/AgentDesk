@@ -1,10 +1,7 @@
 use crate::services::session_host::HostLiveness;
 
-/// Callbacks for session status checks during output file polling.
 pub struct SessionProbe {
-    /// Returns true if the session process is still running.
     pub is_alive: Box<dyn Fn() -> bool + Send>,
-    /// Returns true if the session is idle and ready for new input.
     pub is_ready_for_input: Box<dyn Fn() -> bool + Send>,
 }
 
@@ -24,12 +21,10 @@ impl SessionProbe {
     }
 }
 
-/// Host-aware liveness. Only `Missing` is a death verdict.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionLiveness {
     Alive,
     Missing,
-    /// Unresolved host, or a host this build cannot observe.
     Unknown,
     ProbeFailed,
 }

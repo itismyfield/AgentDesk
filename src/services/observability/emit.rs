@@ -12,8 +12,7 @@ use super::{
     QueuedQualityEvent, WorkerMessage, runtime,
 };
 
-#[allow(clippy::too_many_arguments)]
-pub fn emit_turn_finished_with_dispatch_kind(
+pub fn emit_turn_finished(
     provider: &str,
     channel_id: u64,
     session_key: Option<&str>,
@@ -21,14 +20,12 @@ pub fn emit_turn_finished_with_dispatch_kind(
     outcome: &str,
     duration_ms: i64,
     tmux_handoff: bool,
-    dispatch_kind: Option<&str>,
 ) {
     let draft = turn_finished(
         (provider, channel_id, session_key),
         turn_id,
         (outcome, duration_ms),
         tmux_handoff,
-        dispatch_kind,
     );
     if let Some(draft) = draft {
         draft.emit();
@@ -40,10 +37,8 @@ fn turn_finished(
     turn_id: Option<&str>,
     (outcome, duration_ms): (&str, i64),
     tmux_handoff: bool,
-    dispatch_kind: Option<&str>,
 ) -> Option<EventDraft> {
     let normalized_outcome = normalize_string(outcome);
-    let dispatch_kind = dispatch_kind.and_then(normalize_string);
     let is_success = matches!(
         normalized_outcome.as_deref(),
         Some("completed") | Some("tmux_handoff")
@@ -61,7 +56,7 @@ fn turn_finished(
         json!({
             "duration_ms": duration_ms.max(0),
             "tmux_handoff": tmux_handoff,
-            "dispatch_kind": dispatch_kind.as_deref(),
+            "dispatch_kind": null,
         }),
     )
 }
@@ -88,13 +83,7 @@ pub async fn record_turn_completion(
     session: (&str, u64, Option<&str>),
     ended: (&str, i64),
 ) -> anyhow::Result<RecordedTurnCompletion> {
-    let finished = turn_finished(
-        session,
-        quality.source_event_id.as_deref(),
-        ended,
-        false,
-        None,
-    );
+    let finished = turn_finished(session, quality.source_event_id.as_deref(), ended, false);
     store_turn_completion(
         conn,
         queued_quality_event(&quality).as_ref(),

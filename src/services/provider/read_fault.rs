@@ -1,4 +1,3 @@
-//! One-shot fault at the actual reader boundary; never compiled in production.
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 

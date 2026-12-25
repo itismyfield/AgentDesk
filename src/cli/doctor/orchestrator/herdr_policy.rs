@@ -1,5 +1,3 @@
-//! Health observations describe readiness without fixing config or controlling a server.
-
 use super::discord_checks;
 use super::runtime_checks::{check_degraded_reasons, check_runtime_root, check_server_running};
 use super::service_manager::check_service_manager;

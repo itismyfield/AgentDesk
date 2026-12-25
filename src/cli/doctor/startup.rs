@@ -216,8 +216,6 @@ fn startup_doctor_summary_json(path: &PathBuf, report: &Value, detailed: bool) -
     } else {
         startup_doctor_status(failed_count, warned_count)
     };
-    // Use "doctor_status" (not "status") to avoid conflicting with the top-level
-    // "status" field in /api/health when the no-jq regex fallback takes the first match.
     let mut summary = json!({
         "available": true,
         "doctor_status": doctor_status,
@@ -232,7 +230,6 @@ fn startup_doctor_summary_json(path: &PathBuf, report: &Value, detailed: bool) -
     });
 
     if detailed {
-        // artifact_path and boot_id are internal metadata; expose only on protected paths.
         summary["artifact_path"] = Value::String(path.display().to_string());
         summary["boot_id"] = report.get("boot_id").cloned().unwrap_or(Value::Null);
         summary["run_context"] = report.get("run_context").cloned().unwrap_or(Value::Null);
@@ -245,11 +242,6 @@ fn startup_doctor_summary_json(path: &PathBuf, report: &Value, detailed: bool) -
     summary
 }
 
-/// Counts startup doctor checks that should still worsen live `/api/health`.
-/// A provider deferred-hook backlog found during startup is transient if the
-/// current live provider snapshot has already drained it; keep the artifact
-/// visible, but do not let that recovered boot-time check latch top-level
-/// health forever.
 pub(crate) fn latest_startup_doctor_effective_counts(
     suppress_recovered_provider_deferred_hooks_backlog: bool,
 ) -> (u64, u64) {
@@ -337,7 +329,6 @@ pub(crate) fn latest_startup_doctor_health_json(detailed: bool) -> Value {
     }
 }
 
-/// The protected doctor response alone carries the retained checker streams.
 pub(crate) fn doctor_json(config: &crate::config::Config) -> Value {
     let mut response = latest_startup_doctor_response_json();
     let evidence = crate::services::session_host::policy::diagnostics::doctor_evidence(config);
@@ -386,33 +377,16 @@ pub(crate) fn latest_startup_doctor_response_json() -> Value {
     }
 }
 
-/// The one skip reason a later provider registration can falsify: the reconcile
-/// barrier released before any provider runtime had registered (#5449).
 pub(crate) const NO_PROVIDER_RUNTIMES_SKIP_REASON: &str = "no_provider_runtimes_registered";
 
 pub(crate) fn run_startup_diagnostic_once() -> Result<Option<PathBuf>, String> {
     write_startup_doctor_artifact(None, false)
 }
 
-/// Record an intentional startup doctor skip as the artifact for the current
-/// boot. The artifact path is keyed by pid+pidfile mtime and every writer here is
-/// idempotent, so this is terminal against all of them — the one exception is
-/// `rerun_startup_diagnostic_after_late_registration`, which replaces a
-/// `NO_PROVIDER_RUNTIMES_SKIP_REASON` skip whose premise a later provider
-/// registration falsified (#5449).
 pub(crate) fn record_startup_diagnostic_skipped(reason: &str) -> Result<Option<PathBuf>, String> {
     write_startup_doctor_artifact(Some(reason), false)
 }
 
-/// Run the real diagnostic for a boot whose artifact is the
-/// `no_provider_runtimes_registered` skip, replacing that skip in place (#5449).
-///
-/// The skip is recorded the moment the barrier observes an empty registry, so
-/// readers keyed on `skipped_reason` (the deploy-readiness rescue of #4348) still
-/// see it immediately. A provider runtime that registers after that decision
-/// falsifies the skip, so the doctor reruns and replaces it. ONLY that exact skip
-/// is replaced: a completed report, or a skip recorded for any other reason, is
-/// left alone — the artifact stays terminal for every other writer.
 pub(crate) fn rerun_startup_diagnostic_after_late_registration() -> Result<Option<PathBuf>, String>
 {
     write_startup_doctor_artifact(None, true)
@@ -467,7 +441,6 @@ fn write_startup_doctor_artifact(
             ));
         }
     };
-    // Remove lock on all exit paths (early error returns, panics).
     struct LockGuard(std::path::PathBuf);
     impl Drop for LockGuard {
         fn drop(&mut self) {
@@ -575,10 +548,6 @@ fn write_startup_doctor_artifact(
     fs::write(&tmp_path, json)
         .map_err(|error| format!("write startup doctor tmp {}: {error}", tmp_path.display()))?;
     if replacing_skip {
-        // `fs::rename` onto an existing path is not portable, so the skip is
-        // unlinked first. The gap is covered by the lock this write still holds:
-        // `load_latest_startup_doctor_artifact` reports
-        // `startup_doctor_artifact_in_progress` rather than a missing artifact.
         let _ = fs::remove_file(&artifact_path);
     }
     fs::rename(&tmp_path, &artifact_path).map_err(|error| {
@@ -661,10 +630,6 @@ mod tests {
         );
     }
 
-    /// #5449: the late-registration rerun is the ONLY writer allowed to replace an
-    /// existing artifact, and only when that artifact is the no-provider skip a
-    /// late registration falsifies. Any other artifact — a completed report, or a
-    /// skip recorded for a different reason — stays terminal for the boot.
     #[test]
     fn only_the_no_provider_skip_is_replaceable() {
         let _env_lock = env_lock();
@@ -679,7 +644,6 @@ mod tests {
             .expect("skip should write artifact");
         assert!(artifact_is_no_provider_skip(&artifact_path));
 
-        // A skip recorded for any other reason is not replaceable.
         std::fs::write(
             &artifact_path,
             serde_json::to_string(&json!({"skipped": true, "skipped_reason": "other_reason"}))
@@ -688,7 +652,6 @@ mod tests {
         .unwrap();
         assert!(!artifact_is_no_provider_skip(&artifact_path));
 
-        // Neither is a completed report, which carries no `skipped_reason`.
         std::fs::write(
             &artifact_path,
             serde_json::to_string(&json!({"ok": true, "summary": {"failed": 0}})).unwrap(),

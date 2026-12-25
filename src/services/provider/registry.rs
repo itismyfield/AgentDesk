@@ -1,5 +1,3 @@
-//! Canonical provider registry rows, aliases, and counterpart derivation.
-
 use crate::services::provider_auth::ProviderAuthSpec;
 
 use super::{ProviderCapabilities, ProviderDefaultBehavior, ProviderKind};
