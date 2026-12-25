@@ -4,6 +4,39 @@
 use super::*;
 use crate::services::tui_o::writer::reply_anchor::{PieceOwner, RunAnchor, anchor_of};
 
+fn codex_runs(
+    openers: &std::collections::HashMap<u64, u64>,
+    analysis: &Analysis,
+) -> Vec<RunAnchor> {
+    let ended = analysis.evidence.iter().filter_map(|e| {
+        let run = e.run.as_ref()?;
+        Some((run.start, Some(e.range.1), e.range.0, &e.ticket))
+    });
+    let open = analysis
+        .running
+        .iter()
+        .map(|r| (r.run, None, r.range.0, &r.ticket));
+    let mut runs: Vec<RunAnchor> = Vec::new();
+    for (start, end, at, ticket) in ended.chain(open) {
+        if runs.last().is_none_or(|run| run.start != start) {
+            runs.push(RunAnchor {
+                start,
+                end,
+                ..Default::default()
+            });
+        }
+        let (Some(run), Some(anchor)) = (runs.last_mut(), anchor_of(ticket)) else {
+            continue;
+        };
+        if openers.get(&start) == Some(&at) {
+            run.opener = Some(anchor);
+        } else {
+            run.joined.push((anchor, at));
+        }
+    }
+    runs
+}
+
 impl Projection {
     /// Every run so far with its opener and joined anchors, as the reduction's uniqueness rules
     /// place them; a member needs exact evidence, and a repeated body binds nothing.
@@ -98,6 +131,7 @@ impl Projection {
         }
         if self.binding.provider == ShadowProvider::Codex {
             analysis = self.rollout.analyze(&self.binding, &scoped, self.through);
+            runs = codex_runs(&self.rollout.openers(), &analysis);
         }
         let mut executed = analysis.evidence;
         executed.retain(|e| {
@@ -116,17 +150,10 @@ impl Projection {
             else {
                 continue;
             };
-            if self.binding.provider == ShadowProvider::Codex {
-                if runs.last().is_none_or(|r| r.start != run.start) {
-                    runs.push(RunAnchor {
-                        start: run.start,
-                        end: Some(e.range.1),
-                        ..Default::default()
-                    });
-                }
-                if let Some(anchor) = runs.last_mut() {
-                    anchor.pieces.push((start, PieceOwner::Registered));
-                }
+            if self.binding.provider == ShadowProvider::Codex
+                && let Some(anchor) = runs.iter_mut().find(|r| r.start == run.start)
+            {
+                anchor.pieces.push((start, PieceOwner::Registered));
             }
             let Some(message) = e.ticket.key.primary().filter(|id| {
                 crate::services::tui_input::input_key::is_real_discord_message_id_value(*id)
