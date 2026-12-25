@@ -992,13 +992,18 @@ impl HerdrTurnLines {
 pub(crate) fn prompt_recorded(transcript: &Path, before: u64) -> std::io::Result<bool> {
     let read = std::fs::File::open(transcript).and_then(|mut file| {
         file.seek(SeekFrom::Start(before))?;
-        for line in BufReader::new(file).split(b'\n') {
-            let row = serde_json::from_str(&String::from_utf8_lossy(&line?));
+        let (mut file, mut line) = (BufReader::new(file), Vec::new());
+        loop {
+            line.clear();
+            file.read_until(b'\n', &mut line)?;
+            if !line.ends_with(b"\n") {
+                return Ok(false);
+            }
+            let row = serde_json::from_str(&String::from_utf8_lossy(&line));
             if row.is_ok_and(|row| ClaudeRecord::new(&row).human_prompt()) {
                 return Ok(true);
             }
         }
-        Ok(false)
     });
     match read {
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),

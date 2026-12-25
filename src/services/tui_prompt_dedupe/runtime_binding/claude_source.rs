@@ -20,6 +20,7 @@ use binding_events::{BindingCause, Committed, SourceId};
 pub enum Record {
     /// The file on disk decides between Source and Pending.
     Stat,
+    Launched,
     /// A source the Claude check verified; recorded as this identity if the path still names it.
     Verified(SourceId),
     /// A restored exact path whose transcript is not verified yet: published, nothing logged.
@@ -58,7 +59,10 @@ impl Record {
             Committed::Recheck => Persisted::Recheck,
         };
         match self {
-            Self::Stat => binding_events::record_source(proposal).map(persisted),
+            Self::Launched if unwritten(proposal)? => {
+                binding_events::record_pending(proposal).map(|_| Persisted::Logged)
+            }
+            Self::Stat | Self::Launched => binding_events::record_source(proposal).map(persisted),
             Self::Verified(source) if binding_events::codex::source_file_matches(source) => {
                 binding_events::record_verified(proposal, source).map(persisted)
             }
@@ -86,11 +90,26 @@ impl Record {
     /// What publishing without a log leaves: only a stat has nothing further to wait for.
     pub(crate) fn unlogged(&self) -> Persisted {
         match self {
-            Self::Stat => Persisted::Logged,
+            Self::Stat | Self::Launched => Persisted::Logged,
             Self::Verified(_) | Self::AwaitFirst => Persisted::AwaitingExact,
             Self::Exact(_) | Self::RestoreLogged(_) => Persisted::Recheck,
         }
     }
+}
+
+fn unwritten(proposal: &Proposal) -> io::Result<bool> {
+    let Some(session) = proposal
+        .session_id
+        .filter(|_| proposal.provider == "claude")
+    else {
+        return Ok(false);
+    };
+    let pin = binding_events::pinned_source(proposal.channel_id, proposal.tmux_session)?;
+    let path = Path::new(proposal.path);
+    let opened = source_verify::observe_transcript(path);
+    let seen = source_verify::Observation::Opened(opened.as_ref());
+    let judged = source_verify::judge_pin(pin.as_ref(), None, session, path, seen);
+    Ok(judged == source_verify::PinJudgment::Pending)
 }
 
 /// What the check decided for a candidate.

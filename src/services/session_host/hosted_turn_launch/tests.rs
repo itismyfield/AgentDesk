@@ -72,7 +72,7 @@ pub struct Rig {
     owner: HostedOwner,
     cores: [FakeCore; 2],
     home: PathBuf,
-    opens_early: bool,
+    opened: Option<&'static str>,
     model: Option<&'static str>,
     effort: Option<&'static str>,
     fast: Option<bool>,
@@ -154,7 +154,7 @@ impl Rig {
             owner,
             cores,
             home,
-            opens_early: false,
+            opened: None,
             model: None,
             effort: None,
             fast: None,
@@ -383,7 +383,7 @@ struct Program {
     channel: u64,
     root: PathBuf,
     home: PathBuf,
-    opens_early: bool,
+    opened: Option<&'static str>,
     hooks: broadcast::Sender<HookEvent>,
 }
 
@@ -394,7 +394,7 @@ impl Program {
             channel: rig.channel,
             root: rig.root.path().to_owned(),
             home: rig.home.clone(),
-            opens_early: rig.opens_early,
+            opened: rig.opened,
             hooks: rig.hooks.clone(),
         }
     }
@@ -418,8 +418,9 @@ impl Program {
             session.conversation.clone_from(&id);
             session.resumes = ["claude", "--resume"];
             let path = claude_transcript_path(&self.home, &id, Some(&self.home)).unwrap();
-            if self.opens_early {
-                append(&path, &[json!({"type": "system", "subtype": "init"})]);
+            if let Some(opened) = self.opened {
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, opened).unwrap();
             }
             let payload = json!({"source": context.launch_mode.replace("fresh", "startup"),
                 "session_id": id, "transcript_path": path});
@@ -819,15 +820,17 @@ async fn an_interrupt_ends_a_session_as_it_ends_its_provider() {
 async fn a_first_prompt_its_session_lost_goes_to_the_next_session_once() {
     let (claude, codex) = (ProviderKind::Claude, ProviderKind::Codex);
     let parent = Some(7_583_110);
-    for (kind, provider, channel, parent, early) in [
-        (HostKind::HerdrCore, &claude, 7_583_111, None, false),
-        (HostKind::Rex, &codex, 7_583_112, None, false),
-        (HostKind::Rex, &claude, 7_583_113, None, true),
-        (HostKind::HerdrCore, &claude, 7_583_114, parent, true),
+    let init = Some("{\"type\":\"system\",\"subtype\":\"init\"}\n");
+    for (kind, provider, channel, parent, opened) in [
+        (HostKind::HerdrCore, &claude, 7_583_111, None, None),
+        (HostKind::Rex, &codex, 7_583_112, None, None),
+        (HostKind::Rex, &claude, 7_583_113, None, init),
+        (HostKind::HerdrCore, &claude, 7_583_114, parent, init),
+        (HostKind::HerdrCore, &claude, 7_583_115, parent, Some("")),
     ] {
-        let case = format!("{provider:?} under {parent:?}, transcript first: {early}");
+        let case = format!("{provider:?} under {parent:?}, transcript first: {opened:?}");
         let mut rig = Rig::open(kind, provider.clone(), channel, parent).await;
-        rig.opens_early = early;
+        rig.opened = opened;
         rig.swallows();
         assert!(rig.turn().is_err(), "{case}: nothing was delivered");
         assert_eq!(rig.record().state, HostedState::Retired, "{case}");
