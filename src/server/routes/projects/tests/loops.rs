@@ -1672,7 +1672,7 @@ async fn deployment_receipt_starts_the_headless_verifier_without_a_coordinator_p
     );
     world.answers(
         "deploy_receipt-release",
-        &json!({"status": "ok", "outputs": {"rollout": {"commit": commit}}}),
+        &json!({"status": "ok", "outputs": {"rollout": {"deployed": commit}}}),
     );
     world.answers("lane-release", &json!({"status": "ok", "criteria": [{"id": "done", "pass": true, "reason": "fixture receipt"}]}));
     world.flag("deploy_receipt-release.hold");
@@ -1690,7 +1690,7 @@ async fn deployment_receipt_starts_the_headless_verifier_without_a_coordinator_p
         "reports": {
             "make": {"status": "ok", "outputs": {"doc": {"text": "draft"}}},
             "merge": {"status": "ok", "outputs": {"main_commit": commit}},
-            "deploy": {"status": "ok", "outputs": {"rollout": {"commit": "b".repeat(40)}}}},
+            "deploy": {"status": "ok", "outputs": {"rollout": {"deployed": "b".repeat(40)}}}},
         "expected": "fail"});
     let evals = "/projects/release/evals";
     let asked = json!({"stage": "verify", "candidate": headless(), "samples": vec![sample; 5]});
@@ -1726,7 +1726,7 @@ async fn deployment_receipt_starts_the_headless_verifier_without_a_coordinator_p
     assert_eq!(assignment["base"], commit);
     let input = &lane[0]["runs"][0]["inputs"];
     assert_eq!(input["merge"]["main_commit"]["hash"], commit);
-    assert_eq!(input["deploy"]["rollout"]["value"]["commit"], commit);
+    assert_eq!(input["deploy"]["rollout"]["value"]["deployed"], commit);
     assert!(world.quiet());
     world.close(server).await;
 }

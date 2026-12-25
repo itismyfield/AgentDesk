@@ -13,7 +13,7 @@ vi.mock("../../contexts/WorkspaceContext", () => ({ useWorkspaceAgents: () => []
 const thread = "1585000000000000001";
 const guild = "1585000000000000002";
 const commit = "a".repeat(40);
-const rollout = { hash: "sha256:" + "c".repeat(64), value: { commit: "d".repeat(40), path: "/private/receipt" } };
+const rollout = { hash: "sha256:" + "c".repeat(64), kind: "data", value: { deployed: "d".repeat(40) } };
 const stamp = "2026-01-02T03:04:05Z";
 const run = (id: string, provider = "claude") => ({
   id, item_uid: `uid-${id}`, stage_id: "implement", instance_key: "one", attempt: 3, kind: "work",
@@ -84,6 +84,7 @@ it("opens only the selected stage and reads its commit and public events without
   expect(container.textContent).toContain("writer");
   expect(container.textContent).toContain("exit turn=1 code=0");
   expect(container.textContent).toContain("관측 모델확인 불가");
+  expect(container.textContent).toContain("레인에서 관측값을 제공하지 않음");
   expect(container.textContent).not.toContain("private");
   await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
   expect(calls.filter((call) => call.includes("project-runs"))).toEqual(["GET /api/project-runs/make"]);
@@ -111,15 +112,64 @@ it("keeps the retry verdict, observed model and log when an earlier verifier rep
   for (const fact of ["failed", "observed-model", "2 / 3", "중복 제출", "required_failed = 1", "dispatch turn=1"]) expect(container.textContent).toContain(fact);
 });
 
+it("keeps review evidence and masks credentials within the reason", async () => {
+  const reason = "src/domain/tool_text.rs:7 계정 전환 뒤 중복 제출";
+  const unavailable = "사용 가능한 계정 또는 레인 자리가 없습니다.";
+  const credential = ["private", "credential"].join("-");
+  respond = (id) => ({ ...run(id, "codex"), outcome: "failed",
+    failures: [{ class: "default", keys: [], reasons: [reason], tests: ["tests/submit.rs"], from: null }],
+    verdict: { report: { reason: unavailable, criteria: [{ id: "correct", pass: false, reason: `${reason} Bearer ${credential}` }] } },
+  });
+  await show("failed-review");
+  await expand();
+  expect(container.textContent).toContain(`correct ✗ ${reason} Bearer [REDACTED]`);
+  expect(container.textContent).toContain(unavailable);
+  const reasons = Array.from(container.querySelectorAll("dt")).find((term) => term.textContent === "판정 이유")?.nextElementSibling;
+  expect(reasons?.textContent).toContain(reason);
+  expect(reasons?.textContent).toContain("tests/submit.rs");
+  expect(container.textContent).not.toContain("private");
+});
+
+it("shows the human reason for an accepted decision", async () => {
+  respond = (id) => ({ ...run(id), executor: { type: "decision" }, handle: null,
+    verdict: { choice: "approve", comment: "운영자 확인 후 승인" } });
+  await show("decision");
+  await expand();
+  expect(container.textContent).toContain("approve");
+  expect(container.textContent).toContain("판정 이유운영자 확인 후 승인");
+});
+
+it("opens the design file and shows the confirmed exit after inspection", async () => {
+  const hash = "sha256:" + "b".repeat(64);
+  respond = (id) => ({ ...run(id), handle: { ...run(id).handle,
+    log: [`${stamp} exit turn=1 code=71`, `${stamp} inspect turn=1 code=0`, `${stamp} inspect turn=1 code=0 account=private`] },
+    outputs: [{ name: "draft", outputs: { design: { kind: "file", hash }, invalid: { kind: "file", hash: "../private" } } }] });
+  await show("design");
+  await expand();
+  expect(container.querySelector("a")?.getAttribute("href")).toBe(`/api/project-artifacts/${hash}`);
+  expect(container.textContent).toContain("inspect turn=1 code=0");
+  expect(container.innerHTML).not.toContain("private");
+});
+
 it("shows only the referenced deployment receipt when a historical run has no log", async () => {
   respond = (id) => ({ ...run(id), handle: { ...run(id).handle, log: undefined },
     input: { refs: [{ stage: "deploy", output: "rollout", hash: rollout.hash }, { stage: "merge", output: "main_commit", hash: commit }] } });
   await show("archive");
   await expand();
-  expect(container.textContent).toContain(rollout.value.commit);
+  expect(container.textContent).toContain(rollout.value.deployed);
   expect(container.textContent).toContain(commit);
   expect(container.textContent).toContain("실행 로그확인 불가");
   expect(container.textContent).not.toContain("private");
+});
+
+it("shows the deployed revision alongside the receipt digest in deployment outputs", async () => {
+  respond = (id) => ({ ...run(id), executor: { type: "tool", tool: "deploy_seen" }, handle: null,
+    outputs: [{ name: "release", outputs: { rollout } }] });
+  await show("deploy");
+  await expand();
+  expect(container.textContent).toContain(rollout.hash);
+  expect(container.textContent).toContain(rollout.value.deployed);
+  expect(container.querySelector("a")).toBeNull();
 });
 
 it("withholds evidence from a different item, instance, stage, run or round", async () => {
