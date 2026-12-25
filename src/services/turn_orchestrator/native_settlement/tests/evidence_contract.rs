@@ -996,6 +996,7 @@ async fn native_receipt_hold_warns_only_when_a_keyed_input_ends_unreceipted() {
             .with_max_level(tracing::Level::DEBUG)
             .with_writer(log.reopen().unwrap())
             .finish();
+        let _subscriber = tracing::subscriber::set_default(subscriber);
         let mut store = open_native(&root, channel);
         let epoch = store.settlement().epoch();
         let parent = if case.starts_with("clear_") {
@@ -1167,7 +1168,6 @@ async fn native_receipt_hold_warns_only_when_a_keyed_input_ends_unreceipted() {
                 .owning_episode
                 .is_none()
         );
-        let _subscriber = tracing::subscriber::set_default(subscriber);
         assert!(matches!(
             store.settlement().attempt(&attempt).unwrap().phase,
             AttemptPhase::Keyed { .. }
@@ -1200,7 +1200,9 @@ async fn native_receipt_hold_warns_only_when_a_keyed_input_ends_unreceipted() {
         let early = std::fs::read_to_string(log.path()).unwrap();
         assert!(
             early.lines().any(|line| {
-                line.contains("DEBUG") && line.contains("native membership receipt held")
+                line.contains("DEBUG")
+                    && line.contains("native membership receipt held")
+                    && line.contains("no_exact_row")
             }),
             "{case}: {early}"
         );
@@ -1316,13 +1318,16 @@ async fn native_receipt_hold_warns_only_when_a_keyed_input_ends_unreceipted() {
                     && line.contains("status=Cancelled")
             })
             .collect();
+        let parent = case.starts_with("clear_").then_some(940_000_000_905_469);
+        let joined = matches!(case, "clear_joined" | "clear_exact").then_some(message);
+        let debug_inputs: Vec<_> = parent.into_iter().chain(joined).collect();
         assert_eq!(
             debug_cancellations.len(),
-            usize::from(matches!(case, "clear_joined" | "clear_exact")),
+            debug_inputs.len(),
             "{case}: {content}"
         );
-        if let Some(line) = debug_cancellations.first() {
-            assert!(line.contains(&format!("user_msg_id={message}")));
+        for (line, input) in debug_cancellations.iter().zip(debug_inputs) {
+            assert!(line.contains(&format!("user_msg_id={input}")));
             assert!(line.contains(&format!("channel_id={channel}")));
         }
         receipt_note::held(channel, (None, 2), "snapshot", &"no message");

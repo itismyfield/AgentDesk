@@ -16,11 +16,11 @@ use serde::{Deserialize, Serialize};
 use super::queued_head::v2_types::ReplayEvidence;
 use super::queued_head::{QueueIdentity, v2_types::AttemptRef};
 use crate::services::tui_input::input_key::is_synthetic_headless_message_id_raw;
-use control::NativeControls;
 pub use control::{
     ClearAck, ClearEpisode, ClearEvent, ClearFence, ClearHostResult, ClearHostTarget, ClearPermit,
     ClearProgress, ClearTargets, SelectorExpectation, SelectorResult,
 };
+use control::{ClearHostResult::Ended, ClearHostResult::ExactEnd, NativeControls};
 pub use control::{
     ControlFence, NativeControlEvent, NativeControlKind, NativeControlPermit, NativeControlResult,
 };
@@ -664,12 +664,12 @@ impl ChannelSettlement {
                 && live.receipts.is_empty()
                 && live.absorbed_membership.is_none()
             {
-                use ClearHostResult::{Ended, ExactEnd};
                 if let Some(clear) = &next.clear
-                    && let Some(Ended(_) | ExactEnd(_)) = clear.host_result()
                     && let Some(episode) = &clear.fence().episode
-                    && episode.target == live.key.attempt.target
                     && matches!(entry.phase.control(), Some(Control::Cancelled { .. }))
+                    && (!clear.confirmed() && clear.covers(id)
+                        || matches!(clear.host_result(), Some(Ended(_) | ExactEnd(_)))
+                            && episode.target == live.key.attempt.target)
                 {
                     tracing::debug!(channel_id = self.channel, user_msg_id = entry.ticket.input, status = ?outcome.disposition, "native membership receipt held");
                 } else {
