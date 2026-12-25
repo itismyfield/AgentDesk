@@ -31,7 +31,6 @@ pub(in crate::services::codex_tui::rollout_tail) fn reply(text: &str) -> String 
     }))
 }
 
-/// A rollout whose turn `t1` has streamed text and no terminal record yet.
 pub(in crate::services::codex_tui::rollout_tail) fn running_turn() -> String {
     let meta = record(json!({"type": "session_meta", "payload": {"id": "herdr-session"}}));
     meta + &event("task_started", Some("t1")) + &reply("partial")
@@ -199,7 +198,6 @@ fn a_tail_without_its_stop_state_is_refused_before_reading() {
     }
 }
 
-/// A Herdr reply takes a fallback body only from its own turn's completion, never another turn's.
 #[test]
 fn a_herdr_reply_never_takes_another_turns_fallback_body() {
     let dir = tempfile::tempdir().unwrap();
