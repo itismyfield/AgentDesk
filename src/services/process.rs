@@ -98,9 +98,18 @@ pub(crate) fn run_simple_cancellable_command(
         .map_err(|e| format!("Failed to start {provider}: {e}"))?;
     let pid = child.id();
     crate::services::provider::register_child_pid(token.as_deref(), pid);
+    let generation = token.as_ref().map(|token| token.child_reap_generation());
+    let note_end = || {
+        if let (Some(token), Some(generation)) = (&token, generation) {
+            token.note_child_exit(generation);
+        }
+    };
     let cancelled = || format!("{provider} request cancelled");
     if cancel_requested(token.as_deref()) {
         kill_child_tree(&mut child);
+        if child.try_wait().is_ok_and(|status| status.is_some()) {
+            note_end();
+        }
         return Err(cancelled());
     }
     let watcher = spawn_simple_cancel_watcher(token.clone(), pid);
@@ -113,6 +122,7 @@ pub(crate) fn run_simple_cancellable_command(
     watcher.disarm();
     let was_cancelled = cancel_requested(token.as_deref());
     let output = result.map_err(|e| format!("{read_error}: {e}"))?;
+    note_end();
     if was_cancelled {
         return Err(cancelled());
     }

@@ -42,6 +42,9 @@ prepare는 기본 파이프라인 정책 파일 없이 인스턴스를 생성한
 }
 ```
 
+비서/일반을 한 인스턴스에서 비교하려면 `features`에 `"claude_agent": {"kind":"secretary","model":"sonnet","role_file":"tests/fixtures/dev_instance_roles/secretary.md"}, "peer_agents": true`를 넣는다. Claude만 비서가 되며 두 시험 에이전트만 동료 목록에 참여한다.
+`kind`는 `general`(기본)·`secretary`, Claude 모델은 `haiku`(기본)·`sonnet`이다. 역할 파일은 같은 폴더의 해당 HEAD에 커밋된 64 KiB 이하 일반 UTF-8 Markdown만 인스턴스로 복사하며, 항목 생략 시 기존 역할과 설정을 유지한다.
+
 비밀 아닌 기능 env도 위 일곱 키만 허용한다. 채널 플래그는 시험 채널의 부분집합만
 허용하며 wildcard를 거부한다. tui writer/turn은 실제 config
 필드로 생성한다. preferred execution node는 DB 값이므로 config에 가짜 필드를

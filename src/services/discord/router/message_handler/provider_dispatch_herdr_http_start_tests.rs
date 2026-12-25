@@ -560,6 +560,7 @@ fn routine_long_prompt_accepts_once_and_replays_after_claim_closes_pg() {
             discord_thread_id: None,
             timeout_secs: None,
             post_prompt: Some(false),
+            source_message_url: None,
         }, Some(&definition), 3).await.unwrap();
         let claimed = store.claim_run_now(&routine.id).await.unwrap().unwrap();
         let run_id = claimed.run_id.clone();

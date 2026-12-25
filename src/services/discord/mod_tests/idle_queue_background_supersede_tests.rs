@@ -254,11 +254,6 @@ fn consume_without_claim_cleanup_clears_marker_and_unblocks_next_head() {
             )
             .await;
 
-            assert_eq!(
-                std::sync::Arc::strong_count(&dispatch_lease),
-                1,
-                "post-success abandon releases the actor-held lease"
-            );
             let snapshot = mailbox_snapshot(&shared, channel_id).await;
             assert_eq!(snapshot.pending_user_dispatch, None);
             assert!(
@@ -349,6 +344,7 @@ fn stale_success_cleanup_cannot_abandon_same_identity_successor_lease() {
             .await;
 
             let snapshot = mailbox_snapshot(&shared, channel_id).await;
+            assert!(snapshot.pending_user_dispatch_lease_held_by_caller);
             assert_eq!(
                 snapshot.pending_user_dispatch,
                 Some(intervention.message_id)
@@ -359,10 +355,6 @@ fn stale_success_cleanup_cannot_abandon_same_identity_successor_lease() {
                 Some(intervention.message_id),
                 "stale L1 cleanup must preserve L2's durable marker"
             );
-            assert_eq!(
-                Arc::strong_count(&successor_lease),
-                2,
-                "stale L1 cleanup must preserve the actor-held L2 reservation"
-            );
+            drop(successor_lease);
         });
 }

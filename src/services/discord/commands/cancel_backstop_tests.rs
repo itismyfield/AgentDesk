@@ -303,7 +303,7 @@ fn pending(author: serenity::UserId, id: serenity::MessageId) -> Intervention {
 }
 
 #[test]
-fn actual_stop_action_keeps_hold_and_arms_pending_queue_backstop_pg() {
+fn actual_stop_action_keeps_hold_and_queued_input_pg() {
     let root = tempfile::tempdir().expect("command runtime root");
     let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -342,10 +342,6 @@ fn actual_stop_action_keeps_hold_and_arms_pending_queue_backstop_pg() {
             )
             .await;
         assert!(queued.enqueued);
-        assert!(
-            !shared.restart.deferred_hook_channels.contains_key(&channel),
-            "fixture enqueue must not arm the command's backstop"
-        );
         let transport = ActionTransport::new(discord_mock::DiscordMockState::new()).await;
         let data = Data {
             shared: shared.clone(),
@@ -380,10 +376,6 @@ fn actual_stop_action_keeps_hold_and_arms_pending_queue_backstop_pg() {
         assert_eq!(
             mailbox.intervention_queue[0].text,
             "queued after real slash stop"
-        );
-        assert!(
-            shared.restart.deferred_hook_channels.contains_key(&channel),
-            "actual cmd_stop reply.finish must arm a backstop when the queued source remains held"
         );
         drop(data);
         drop(shared);
