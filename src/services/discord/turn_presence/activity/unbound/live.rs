@@ -303,6 +303,7 @@ pub struct Snapshot {
     registration: Option<u64>,
     policy_host: PolicyHost,
     nameless_session_free: bool,
+    pane_may_run: Option<bool>,
     pub files: Files,
     pub exact: HostedLookup,
     pub canonical: HostedLookup,
@@ -312,6 +313,33 @@ pub struct Snapshot {
     pub ownership: Option<ownership::OwnerInputs>,
     db_digest: Option<publication::UnboundDbDigest>,
     ports: Arc<LivePorts>,
+}
+async fn unrecorded_pane(provider: &ProviderKind, channel: u64) -> bool {
+    #[cfg(unix)]
+    use crate::services::tui_prompt_dedupe::binding_context::{
+        BindingContext, context_of_env_path, execution_context,
+    };
+    #[cfg(unix)]
+    use session_host::autostart::presence::{HostOs, Presence, classify};
+    #[cfg(unix)]
+    if let Some(host) = session_host::herdr_endpoints().launch_host() {
+        let provider = provider.clone();
+        let read = move || {
+            let ours = |context: BindingContext| {
+                context.provider == provider.as_str() && context.channel_id == Some(channel)
+            };
+            host.launch_may_run(
+                |nonce| execution_context(provider.as_str(), nonce).is_ok_and(ours),
+                |context| {
+                    context_of_env_path(context).map_or(true, |context| context.is_some_and(ours))
+                },
+                |socket| matches!(classify(socket, &HostOs), Presence::Absent(_)),
+            )
+        };
+        return tokio::task::spawn_blocking(read).await.unwrap_or(true);
+    }
+    let _ = (provider, channel);
+    false
 }
 impl Snapshot {
     pub async fn collect(
@@ -363,6 +391,15 @@ impl Snapshot {
             )
             .await
             .is_ok_and(|saved| !saved);
+        let herdr_trace =
+            |trace: &LocalTrace| trace.marker == HostKindMarker::Known(HostKind::Herdr);
+        let rowless = matches!(canonical, HostedLookup::Missing)
+            && files.pristine_child.is_none()
+            && (nameless_session_free || files.traces.values().any(herdr_trace));
+        let pane_may_run = match rowless {
+            true => Some(unrecorded_pane(provider, channel.get()).await),
+            false => None,
+        };
         let recoverable = files.nameless_canonical_recoverable(&config, effective);
         let mut canonical_target = if recoverable
             && !matches!(
@@ -455,6 +492,7 @@ impl Snapshot {
             registration,
             policy_host,
             nameless_session_free,
+            pane_may_run,
             files,
             exact,
             canonical,
@@ -517,6 +555,7 @@ impl Snapshot {
             && self.registration == other.registration
             && self.policy_host == other.policy_host
             && self.nameless_session_free == other.nameless_session_free
+            && self.pane_may_run == other.pane_may_run
             && (!self.nameless_session_free || self.core_basis == other.core_basis)
             && self.files.same(&other.files)
             && self.exact == other.exact
@@ -851,7 +890,15 @@ impl Quiet {
         let stamp = entry.stamp.clone();
         let local = tokio::task::spawn_blocking(move || stamp.local_poll_unchanged());
         let snapshot = entry.stamp.snapshot.as_deref();
-        if !local.await.unwrap_or(false) || !snapshot.is_some_and(Snapshot::policy_current) {
+        let Some(snapshot) = snapshot.filter(|snapshot| snapshot.policy_current()) else {
+            return false;
+        };
+        if !local.await.unwrap_or(false) {
+            return false;
+        }
+        if let Some(may_run) = snapshot.pane_may_run
+            && may_run != unrecorded_pane(&snapshot.provider, channel).await
+        {
             return false;
         }
         let expired = now.saturating_duration_since(entry.read_at) >= FALLBACK;
