@@ -2287,8 +2287,17 @@ mod tests {
             };
             attempt(waiting[0], error).await;
         }
-        for _ in 0..6 {
+        for charged in 1..=6 {
             attempt(waiting[0], "session_mismatch".into()).await;
+            if charged < 6 {
+                attempt(waiting[0], "session_mismatch".into()).await;
+                let due = mailbox.v2_request(|slot| {
+                    let owner = slot.as_mut().unwrap();
+                    let due = owner.deadline_due().ok_or("no retry due")?;
+                    owner.tick(due)
+                });
+                due.await.unwrap();
+            }
         }
         let (next, _result) = OwnerTurn::claimed_for_test(&shared, channel).await;
         assert_eq!(next.front().1.message_id, waiting[1].get());
