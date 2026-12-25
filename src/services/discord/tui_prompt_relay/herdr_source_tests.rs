@@ -993,7 +993,15 @@ impl Herdr {
 
 #[test]
 fn a_message_after_a_first_turn_exit_resumes_only_a_written_transcript_pg() {
-    for written in [true, false] {
+    let unfinished = r#"{"type":"user","message":{"role":"user","content":"first message"}}"#;
+    let mut answered = Vec::new();
+    for (case, unusable) in [
+        ("written", None),
+        ("missing", Some(None)),
+        ("empty", Some(Some(""))),
+        ("unfinished first line", Some(Some(unfinished))),
+    ] {
+        let written = unusable.is_none();
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -1041,6 +1049,9 @@ fn a_message_after_a_first_turn_exit_resumes_only_a_written_transcript_pg() {
                 serde_json::to_vec(&cursor).unwrap(),
             )
             .unwrap();
+        }
+        if let Some(Some(body)) = unusable {
+            std::fs::write(&transcript, body).unwrap();
         }
         let reader = herdr.pane(&nonce, |_| {});
         let attached = herdr.rt.block_on(attach_launched_herdr_source(
@@ -1104,19 +1115,28 @@ fn a_message_after_a_first_turn_exit_resumes_only_a_written_transcript_pg() {
         drop(entered);
         let (_, raw) = herdr.row();
         let next = raw.unwrap()["execution_nonce"].as_str().unwrap().to_owned();
-        assert_ne!(next, nonce, "{error}");
         let context =
             crate::services::tui_prompt_dedupe::binding_context::execution_context("claude", &next)
                 .unwrap();
-        assert_eq!(
+        let relaunched = (next != nonce).then(|| {
             (
                 context.launch_mode == "resume",
                 context.expected_native_session_id.as_deref() == Some(session.as_str()),
-            ),
-            (written, written),
-            "saved={saved:?} {error}"
-        );
+            )
+        });
+        let notices = crate::services::claude::fresh_notice::posted_for_tests(&session);
+        answered.push((case, relaunched.ok_or(error), notices));
     }
+    let fresh = Ok((false, false));
+    assert_eq!(
+        answered,
+        [
+            ("written", Ok((true, true)), 0),
+            ("missing", fresh.clone(), 0),
+            ("empty", fresh.clone(), 0),
+            ("unfinished first line", fresh, 0),
+        ]
+    );
 }
 
 #[test]
