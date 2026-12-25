@@ -55,9 +55,19 @@ enum Restart {
     WithSpool,
     AfterGc,
     SameActorGc,
+    InflightGc,
 }
 
 const TURN_END: &[u8] = b"{\"type\":\"system\",\"subtype\":\"stop_hook_summary\"}\n";
+
+fn spool_segments(harness: &Harness) -> Vec<std::path::PathBuf> {
+    let dir = ledger_path(harness).with_file_name(crate::services::tui_o::store::SPOOL_DIR);
+    fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|ext| ext == "seg"))
+        .collect()
+}
 
 async fn collect_between_confirmations(
     harness: &Harness,
@@ -65,14 +75,7 @@ async fn collect_between_confirmations(
     bindings: &Arc<FakeBindings>,
     old: &SourceId,
 ) {
-    let dir = ledger_path(harness).with_file_name(crate::services::tui_o::store::SPOOL_DIR);
-    let segments = || {
-        fs::read_dir(&dir)
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .filter(|p| p.extension().is_some_and(|ext| ext == "seg"))
-            .collect::<Vec<_>>()
-    };
+    let segments = || spool_segments(harness);
     let [old_copy]: [_; 1] = segments().try_into().unwrap();
     let (_, latest) = transcript(&old.path, "latest.jsonl", "next", TURN_END);
     bindings.commit(bound(
@@ -126,6 +129,36 @@ async fn answer_receipts(pool: &PgPool) -> Vec<(i64, i64)> {
     .unwrap()
 }
 
+async fn first_confirmation(writer: &mut Writer, pool: &PgPool, io: &Io) -> PieceKey {
+    writer.repost_turn_for_test().await;
+    let answer = key("answer:0");
+    assert!(
+        load(pool, &answer).await.unwrap().is_some(),
+        "default path admits the uncertain original"
+    );
+    assert_eq!(
+        results(pool, &answer).await,
+        [Some(AttemptResult::Uncertain)]
+    );
+    assert_eq!(io.wire(), 0);
+    let reads = io.reads.load(Ordering::SeqCst);
+    tokio::time::advance(FIRST_PASS_AFTER - Duration::from_nanos(1)).await;
+    writer.repost_turn_for_test().await;
+    assert_eq!(
+        io.reads.load(Ordering::SeqCst),
+        reads,
+        "first confirmation cannot start early"
+    );
+    tokio::time::advance(Duration::from_nanos(1)).await;
+    writer.repost_turn_for_test().await;
+    assert!(
+        io.reads.load(Ordering::SeqCst) > reads,
+        "first confirmation actually reads history"
+    );
+    assert_eq!(io.wire(), 0, "first pass never creates a duplicate");
+    answer
+}
+
 async fn confirmation_case(found: bool, restart: Restart) {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -155,6 +188,16 @@ async fn confirmation_case(found: bool, restart: Restart) {
         .capture(&mut writer, &mut deriver, &mut owed)
         .unwrap();
     let [proof, original]: [_; 2] = Vec::from(owed).try_into().unwrap();
+    if restart == Restart::InflightGc {
+        drop(writer);
+        let [segment]: [_; 1] = spool_segments(&harness).try_into().unwrap();
+        fs::File::open(segment)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(8 * 86400))
+            .unwrap();
+        let hook = default_hook(&harness, pool.clone(), &io);
+        writer = harness.writer().with_repost(Some(Box::new(hook)));
+    }
     assert_eq!(writer.deliver(&proof).await, Step::Done);
     let posted = writer.store().ledger().piece(0).unwrap();
     assert_eq!(posted.payload.capacity(), 0);
@@ -179,40 +222,23 @@ async fn confirmation_case(found: bool, restart: Restart) {
     };
 
     tokio::time::pause();
-    let mut actor = Actor::new_for_test(writer, deriver, sources, bindings.clone());
     // Keep PG I/O from advancing the paused clock to its connection timeout.
     let clock = tokio::spawn(async {
         loop {
             tokio::task::yield_now().await;
         }
     });
-    let writer = actor.writer_mut_for_test();
-    writer.repost_turn_for_test().await;
-    let answer = key("answer:0");
-    assert!(
-        load(&pool, &answer).await.unwrap().is_some(),
-        "default path admits the uncertain original"
-    );
-    assert_eq!(
-        results(&pool, &answer).await,
-        [Some(AttemptResult::Uncertain)]
-    );
-    assert_eq!(io.wire(), 0);
-    let reads = io.reads.load(Ordering::SeqCst);
-    tokio::time::advance(FIRST_PASS_AFTER - Duration::from_nanos(1)).await;
-    writer.repost_turn_for_test().await;
-    assert_eq!(
-        io.reads.load(Ordering::SeqCst),
-        reads,
-        "first confirmation cannot start early"
-    );
-    tokio::time::advance(Duration::from_nanos(1)).await;
-    writer.repost_turn_for_test().await;
-    assert!(
-        io.reads.load(Ordering::SeqCst) > reads,
-        "first confirmation actually reads history"
-    );
-    assert_eq!(io.wire(), 0, "first pass never creates a duplicate");
+    if restart == Restart::InflightGc {
+        drop((sources, deriver));
+        inflight_cleanup(&harness, writer, &pool, &io, &bindings, &old).await;
+        clock.abort();
+        tokio::time::resume();
+        pool.close().await;
+        db.drop().await;
+        return;
+    }
+    let mut actor = Actor::new_for_test(writer, deriver, sources, bindings.clone());
+    let answer = first_confirmation(actor.writer_mut_for_test(), &pool, &io).await;
 
     let offline = path.with_extension("offline");
     if same_actor_gc || restart == Restart::AfterGc {
@@ -412,6 +438,157 @@ async fn same_actor_spool_cleanup_between_confirmations_preserves_the_answer_pg(
     for found in [true, false] {
         confirmation_case(found, Restart::SameActorGc).await;
     }
+}
+
+async fn wall_wait<T>(what: &str, future: impl std::future::Future<Output = T>) -> T {
+    let started = std::time::Instant::now();
+    tokio::pin!(future);
+    loop {
+        tokio::select! {
+            result = &mut future => return result,
+            () = tokio::task::yield_now() => {
+                assert!(started.elapsed() < crate::test_support::wait::WAIT_CAP, "{what}");
+            }
+        }
+    }
+}
+
+async fn inflight_cleanup(
+    harness: &Harness,
+    mut writer: Writer,
+    pool: &PgPool,
+    io: &Arc<Io>,
+    bindings: &Arc<FakeBindings>,
+    old: &SourceId,
+) {
+    use crate::services::tui_o::store::wake_writer;
+
+    let [old_copy]: [_; 1] = spool_segments(harness).try_into().unwrap();
+    let answer = first_confirmation(&mut writer, pool, io).await;
+    let admitted = load(pool, &answer).await.unwrap().unwrap();
+    assert_eq!(admitted.payload, "one answer");
+    tokio::time::advance(SECOND_PASS_AFTER - Duration::from_nanos(1)).await;
+    writer.repost_turn_for_test().await;
+    assert_eq!(io.wire(), 0, "second confirmation cannot grant early");
+    io.hold.store(true, Ordering::SeqCst);
+    tokio::time::advance(Duration::from_nanos(1)).await;
+
+    let (stop, stopped) = watch::channel(false);
+    let (resumed, mut running) = watch::channel(false);
+    let actor = tokio::spawn(run_projecting(
+        writer,
+        ShadowProvider::Claude,
+        bindings.clone(),
+        stopped,
+        resumed,
+        watch::channel(None).0,
+    ));
+    wall_wait("second confirmation entered transport", async {
+        let _ = running.wait_for(|ready| *ready).await.unwrap();
+        wake_writer(CHANNEL);
+        io.waiting.notified().await;
+    })
+    .await;
+    assert_eq!(io.active.load(Ordering::SeqCst), 1);
+    assert_eq!(io.wire(), 1);
+    assert_eq!(io.bodies.lock().unwrap()[0]["content"], "one answer");
+    let checkpoint = harness.store.peek_binding_checkpoint(CHANNEL).unwrap();
+    assert_eq!(checkpoint, Some(1));
+
+    let (_, latest) = transcript(&old.path, "latest.jsonl", "next", TURN_END);
+    bindings.commit(bound(
+        2,
+        Some(old),
+        BindingTarget::Source(latest.clone()),
+        BindingCause::Clear,
+        Some(old),
+    ));
+    wake_writer(CHANNEL);
+    tokio::task::yield_now().await;
+    assert!(answer_receipts(pool).await.is_empty());
+    assert!(!actor.is_finished());
+    assert_eq!(io.active.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        harness.store.peek_binding_checkpoint(CHANNEL).unwrap(),
+        checkpoint
+    );
+    assert!(
+        old_copy.is_file(),
+        "collection must wait for the in-flight response"
+    );
+
+    io.hold.store(false, Ordering::SeqCst);
+    io.release.notify_one();
+    wall_wait("deferred replacement captured after response", async {
+        while !harness.store.peek_cursors(CHANNEL).is_ok_and(|cursors| {
+            cursors.iter().any(|cursor| {
+                cursor.source == latest && cursor.captured_through == TURN_END.len() as u64
+            })
+        }) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert_eq!(io.active.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        harness.store.peek_binding_checkpoint(CHANNEL).unwrap(),
+        Some(2)
+    );
+    assert_eq!(answer_receipts(pool).await.len(), 1);
+    wake_writer(CHANNEL);
+    wall_wait("old spool collected by the still-running actor", async {
+        while old_copy.try_exists().unwrap() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert!(!actor.is_finished());
+    assert_eq!(fs::read(&latest.path).unwrap(), TURN_END);
+
+    for _ in 0..3 {
+        let _ = running.borrow_and_update();
+        wake_writer(CHANNEL);
+        wall_wait("actor processed next confirmation tick", running.changed())
+            .await
+            .unwrap();
+        assert_eq!(io.wire(), 1);
+    }
+    stop.send_replace(true);
+    assert!(
+        wall_wait("actor stop after collection", actor)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    let hook = default_hook(harness, pool.clone(), io);
+    let mut replay = harness.writer().with_repost(Some(Box::new(hook)));
+    assert_eq!(replay.store().ledger().violation(), None);
+    assert_eq!(replay.store().retained_segments(old), 0);
+    assert_eq!(replay.store().retained_segments(&latest), 1);
+    assert_eq!(
+        replay.deliver(&piece("answer:0", "one answer")).await,
+        Step::Done
+    );
+    replay.repost_turn_for_test().await;
+    let history = harness.port.history.lock().unwrap().clone();
+    let [proof, sent]: [_; 2] = history.try_into().unwrap();
+    assert_eq!(proof.content, "read permission\n\"확인\"");
+    assert_eq!(sent.content, "one answer");
+    assert_eq!(sent.author_id, BOT);
+    assert_eq!(answer_receipts(pool).await, [(sent.id as i64, BOT as i64)]);
+    assert_eq!(
+        results(pool, &answer).await,
+        [Some(AttemptResult::Uncertain), Some(AttemptResult::Created)]
+    );
+    assert_eq!(io.wire(), 1);
+    assert_eq!(io.bodies.lock().unwrap().len(), 1);
+    assert_eq!(harness.port.posts(), [proof.content.as_str(), "one answer"]);
+}
+
+#[tokio::test]
+async fn repost_inflight_source_cleanup_waits_for_response_and_keeps_receipt_pg() {
+    confirmation_case(false, Restart::InflightGc).await;
 }
 
 /// Idle channels share one 30 s PG check, discover remote admissions at 30 s, and wake on signals.
