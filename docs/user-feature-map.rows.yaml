@@ -47,7 +47,8 @@ features:
   owner: src/services/discord/router/intake_gate/busy_inject.rs
   chart: '해당 없음: 이 행은 관측 계약이며 M1에 상태 전이 구현 없음'
   needs_live: true
-  test_names: []
+  test_names:
+  - tests/e2e/smoke_test.rs::fake_discord_direct_injection_joins_with_only_plus_pg
   applicable:
   - host: herdr
     provider: claude
@@ -103,7 +104,8 @@ features:
   owner: src/services/discord/router/intake_queue_transaction.rs
   chart: '해당 없음: 이 행은 관측 계약이며 M1에 상태 전이 구현 없음'
   needs_live: true
-  test_names: []
+  test_names:
+  - tests/e2e/smoke_test.rs::fake_discord_direct_injection_joins_with_only_plus_pg
   applicable:
   - host: herdr
     provider: claude
@@ -222,7 +224,9 @@ features:
   owner: src/services/cluster/intake_router_hook/placement.rs
   chart: '해당 없음: 이 행은 관측 계약이며 M1에 상태 전이 구현 없음'
   needs_live: true
-  test_names: []
+  test_names:
+  - tests/e2e/smoke_test.rs::fake_discord_default_node_new_thread_pg
+  - tests/e2e/smoke_test.rs::fake_discord_herdr_parent_new_thread_claude_pg
   applicable:
   - host: herdr
     provider: claude

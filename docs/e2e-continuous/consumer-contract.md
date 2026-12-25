@@ -29,6 +29,9 @@ python3 -m scripts.e2e.continuous.consumer --status-file /mirror/status.json --h
 - 요약 내부 필드의 타입 오류도 예외 없이 `UNKNOWN`, `MALFORMED_SUMMARY`다.
 - freshness 한도를 지난 결과: `UNKNOWN`, `STALE`, `stale=1`. 다른 head의 결과가 만료되면 `STALE_HEAD`를 유지하고 `stale=1`만 더한다.
 
+서버가 떠 있으면 같은 두 파일의 마지막 실행을 `GET /api/e2e/continuous/latest`로도 읽는다. 이 API는 파일 값만 옮기고
+head 비교·만료·heartbeat 판정을 하지 않으므로, 판정이 필요한 소비자는 위 명령을 쓴다([응답 칸](release-host.md#최근-결과-읽기)).
+
 배포 companion은 다음 명령으로 비밀 없는 요청만 남긴다.
 
 ```sh
